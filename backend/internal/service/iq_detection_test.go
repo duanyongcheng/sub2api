@@ -35,6 +35,7 @@ func (r *iqDetectionRepoMemoryStub) GetConfig(_ context.Context) (*IQDetectionCo
 	defer r.mu.Unlock()
 	copied := r.cfg
 	copied.GroupIDs = append([]int64(nil), r.cfg.GroupIDs...)
+	copied.GroupModels = cloneIQGroupModels(r.cfg.GroupModels)
 	return &copied, nil
 }
 
@@ -47,9 +48,11 @@ func (r *iqDetectionRepoMemoryStub) UpdateConfig(_ context.Context, cfg IQDetect
 	cfg.Version = expectedVersion + 1
 	cfg.UpdatedAt = time.Now().UTC()
 	cfg.GroupIDs = append([]int64(nil), cfg.GroupIDs...)
+	cfg.GroupModels = cloneIQGroupModels(cfg.GroupModels)
 	r.cfg = cfg
 	copied := r.cfg
 	copied.GroupIDs = append([]int64(nil), r.cfg.GroupIDs...)
+	copied.GroupModels = cloneIQGroupModels(r.cfg.GroupModels)
 	return &copied, nil
 }
 
@@ -63,6 +66,7 @@ func (r *iqDetectionRepoMemoryStub) ClaimScheduledWindow(_ context.Context, now 
 	r.cfg.LastScheduledAt = &now
 	copied := r.cfg
 	copied.GroupIDs = append([]int64(nil), r.cfg.GroupIDs...)
+	copied.GroupModels = cloneIQGroupModels(r.cfg.GroupModels)
 	return &copied, true, nil
 }
 
@@ -272,6 +276,8 @@ func TestIQDetection_ServiceConfigValidationAndGroupSampling(t *testing.T) {
 		groups: map[int64]*Group{
 			10: {ID: 10, Name: "codex-pro", Platform: PlatformOpenAI, Status: StatusActive, RequireOAuthOnly: true},
 			20: {ID: 20, Name: "claude-team", Platform: PlatformAnthropic, Status: StatusActive},
+			30: {ID: 30, Name: "composite-mix", Platform: PlatformComposite, Status: StatusActive},
+			40: {ID: 40, Name: "typesafe-guard", Platform: PlatformTypeSafe, Status: StatusActive},
 		},
 	}
 	accountRepo := &iqDetectionAccountRepoStub{
@@ -348,17 +354,19 @@ func TestIQDetection_ServiceConfigValidationAndGroupSampling(t *testing.T) {
 		require.ErrorIs(t, normErr, ErrIQDetectionInvalidConfig, "expected interval_minutes=%d to be rejected", invalid)
 	}
 
-	// 1. 拒绝非 openai 平台分组
-	_, err = svc.UpdateConfig(ctx, IQDetectionConfig{
-		Version:         1,
-		Enabled:         false,
-		IntervalMinutes: 720,
-		GroupIDs:        []int64{20},
-		Model:           "gpt-5.4",
-		ReasoningEffort: "medium",
-		TestsPerGroup:   1,
-	}, 1, 99)
-	require.ErrorIs(t, err, ErrIQDetectionInvalidConfig)
+	// 1. 拒绝不支持的 composite 与 typesafe 平台分组
+	for _, unsupportedGID := range []int64{30, 40} {
+		_, err = svc.UpdateConfig(ctx, IQDetectionConfig{
+			Version:         1,
+			Enabled:         false,
+			IntervalMinutes: 720,
+			GroupIDs:        []int64{unsupportedGID},
+			Model:           "gpt-5.4",
+			ReasoningEffort: "medium",
+			TestsPerGroup:   1,
+		}, 1, 99)
+		require.ErrorIs(t, err, ErrIQDetectionInvalidConfig, "expected group %d to be rejected", unsupportedGID)
+	}
 
 	// 2. 保存合法 openai 分组配置（30 分钟巡检周期）+ 乐观锁递增
 	saved, err := svc.UpdateConfig(ctx, IQDetectionConfig{
@@ -374,6 +382,7 @@ func TestIQDetection_ServiceConfigValidationAndGroupSampling(t *testing.T) {
 	require.Equal(t, int64(2), saved.Version)
 	require.Equal(t, 30, saved.IntervalMinutes)
 	require.Equal(t, []int64{10}, saved.GroupIDs)
+	require.Equal(t, map[int64]string{10: "gpt-5.4"}, saved.GroupModels)
 
 	// 旧版本号再次提交应触发 409 冲突错误
 	_, err = svc.UpdateConfig(ctx, *saved, 1, 99)

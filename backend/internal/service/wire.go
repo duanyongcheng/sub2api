@@ -1000,21 +1000,31 @@ var ProviderSet = wire.NewSet(
 	ProvideUsageBillingRepository,
 )
 
-// ProvideIQDetectionProber 组装智商检测出站执行器并绑定为 IQDetectionProber 接口。
+// ProvideIQDetectionProber 组装全平台智商检测出站执行器并绑定为 IQDetectionProber 接口。
 func ProvideIQDetectionProber(
 	accountRepo AccountRepository,
 	openaiTokenProvider *OpenAITokenProvider,
+	claudeTokenProvider *ClaudeTokenProvider,
+	geminiTokenProvider *GeminiTokenProvider,
+	grokTokenProvider *GrokTokenProvider,
+	antigravityTokenProvider *AntigravityTokenProvider,
 	httpUpstream HTTPUpstream,
 	cfg *config.Config,
+	settingService *SettingService,
 	tlsFPProfileService *TLSFingerprintProfileService,
 	pluginManager *PluginManager,
 	openaiGatewayService *OpenAIGatewayService,
 ) IQDetectionProber {
-	return NewOpenAIIQDetectionProber(
+	return NewMultiPlatformIQDetectionProber(
 		accountRepo,
 		openaiTokenProvider,
+		claudeTokenProvider,
+		geminiTokenProvider,
+		grokTokenProvider,
+		antigravityTokenProvider,
 		httpUpstream,
 		cfg,
+		settingService,
 		tlsFPProfileService,
 		pluginManager,
 		openaiGatewayService,

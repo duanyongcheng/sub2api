@@ -25,6 +25,10 @@ type handlerIQRepoStub struct {
 func (r *handlerIQRepoStub) GetConfig(_ context.Context) (*service.IQDetectionConfig, error) {
 	c := r.cfg
 	c.GroupIDs = append([]int64(nil), r.cfg.GroupIDs...)
+	c.GroupModels = make(map[int64]string, len(r.cfg.GroupModels))
+	for k, v := range r.cfg.GroupModels {
+		c.GroupModels[k] = v
+	}
 	return &c, nil
 }
 
@@ -34,6 +38,11 @@ func (r *handlerIQRepoStub) UpdateConfig(_ context.Context, cfg service.IQDetect
 	}
 	cfg.Version = expectedVersion + 1
 	cfg.UpdatedAt = time.Now().UTC()
+	copiedModels := make(map[int64]string, len(cfg.GroupModels))
+	for k, v := range cfg.GroupModels {
+		copiedModels[k] = v
+	}
+	cfg.GroupModels = copiedModels
 	r.cfg = cfg
 	c := r.cfg
 	return &c, nil
@@ -129,6 +138,8 @@ func setupIQDetectionTestRouter() (*gin.Engine, *handlerIQRepoStub) {
 		groups: map[int64]*service.Group{
 			11: {ID: 11, Name: "codex-group", Platform: service.PlatformOpenAI, Status: service.StatusActive},
 			22: {ID: 22, Name: "gemini-group", Platform: service.PlatformGemini, Status: service.StatusActive},
+			33: {ID: 33, Name: "composite-group", Platform: service.PlatformComposite, Status: service.StatusActive},
+			44: {ID: 44, Name: "typesafe-group", Platform: service.PlatformTypeSafe, Status: service.StatusActive},
 		},
 	}
 	accountRepo := &handlerIQAccountRepoStub{
@@ -165,25 +176,40 @@ func TestIQDetectionHandler_ConfigOverviewRunsAndRunNow(t *testing.T) {
 	router.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusBadRequest, rec.Code)
 
-	// 3. PUT /config with non-openai group -> 400
+	// 3. PUT /config with unsupported composite or typesafe group -> 400
+	for _, payload := range []string{
+		`{"version":1,"enabled":false,"interval_minutes":720,"group_ids":[33],"model":"gpt-5.4","reasoning_effort":"medium","tests_per_group":1}`,
+		`{"version":1,"enabled":false,"interval_minutes":720,"group_ids":[44],"model":"gpt-5.4","reasoning_effort":"medium","tests_per_group":1}`,
+	} {
+		rec = httptest.NewRecorder()
+		req = httptest.NewRequest(http.MethodPut, "/api/v1/admin/iq-detection/config", bytes.NewBufferString(payload))
+		req.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+	}
+
+	// 3a. PUT /config with concrete non-openai group (gemini) and per-group model -> 200
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPut, "/api/v1/admin/iq-detection/config", bytes.NewBufferString(`{
 		"version": 1,
 		"enabled": false,
 		"interval_minutes": 720,
-		"group_ids": [22],
+		"group_ids": [11, 22],
+		"group_models": {"11": "gpt-5.4", "22": "gemini-3.5-flash"},
 		"model": "gpt-5.4",
 		"reasoning_effort": "medium",
 		"tests_per_group": 1
 	}`))
 	req.Header.Set("Content-Type", "application/json")
 	router.ServeHTTP(rec, req)
-	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), `"22":"gemini-3.5-flash"`)
 
+	// Reset version expectation back to current (version is now 2)
 	// 3b. PUT /config with unsupported interval_minutes -> 400
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPut, "/api/v1/admin/iq-detection/config", bytes.NewBufferString(`{
-		"version": 1,
+		"version": 2,
 		"enabled": true,
 		"interval_minutes": 45,
 		"group_ids": [11],
@@ -198,7 +224,7 @@ func TestIQDetectionHandler_ConfigOverviewRunsAndRunNow(t *testing.T) {
 	// 4. PUT /config with valid openai group and 30-minute interval -> 200
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPut, "/api/v1/admin/iq-detection/config", bytes.NewBufferString(`{
-		"version": 1,
+		"version": 2,
 		"enabled": true,
 		"interval_minutes": 30,
 		"group_ids": [11],
@@ -214,7 +240,7 @@ func TestIQDetectionHandler_ConfigOverviewRunsAndRunNow(t *testing.T) {
 	// 4b. PUT /config with 60-minute (1h) interval -> 200
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPut, "/api/v1/admin/iq-detection/config", bytes.NewBufferString(`{
-		"version": 2,
+		"version": 3,
 		"enabled": true,
 		"interval_minutes": 60,
 		"group_ids": [11],
@@ -230,7 +256,7 @@ func TestIQDetectionHandler_ConfigOverviewRunsAndRunNow(t *testing.T) {
 	// 4c. PUT /config legacy interval_hours fallback -> 200
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPut, "/api/v1/admin/iq-detection/config", bytes.NewBufferString(`{
-		"version": 3,
+		"version": 4,
 		"enabled": true,
 		"interval_hours": 6,
 		"group_ids": [11],
@@ -299,7 +325,7 @@ func TestIQDetectionHandler_ConfigOverviewRunsAndRunNow(t *testing.T) {
 	// PUT /config with pelican_svg -> 200
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPut, "/api/v1/admin/iq-detection/config", bytes.NewBufferString(`{
-		"version": 4,
+		"version": 5,
 		"enabled": false,
 		"interval_minutes": 720,
 		"benchmark_type": "pelican_svg",
@@ -316,7 +342,7 @@ func TestIQDetectionHandler_ConfigOverviewRunsAndRunNow(t *testing.T) {
 	// PUT /config with invalid benchmark_type -> 400
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPut, "/api/v1/admin/iq-detection/config", bytes.NewBufferString(`{
-		"version": 5,
+		"version": 6,
 		"enabled": false,
 		"interval_minutes": 720,
 		"benchmark_type": "unknown",

@@ -87,25 +87,56 @@ func (h *IQDetectionHandler) GetConfig(c *gin.Context) {
 func (h *IQDetectionHandler) UpdateConfig(c *gin.Context) {
 	var req struct {
 		service.IQDetectionConfig
-		IntervalMinutesPtr  *int  `json:"interval_minutes"`
-		LegacyIntervalHours *int  `json:"interval_hours"`
-		UserVisiblePtr      *bool `json:"user_visible"`
+		IntervalMinutesPtr  *int             `json:"interval_minutes"`
+		LegacyIntervalHours *int             `json:"interval_hours"`
+		UserVisiblePtr      *bool            `json:"user_visible"`
+		GroupModelsPtr      map[int64]string `json:"group_models"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, "invalid iq detection config payload")
 		return
 	}
 	input := req.IQDetectionConfig
+	var current *service.IQDetectionConfig
+	loadCurrent := func() (*service.IQDetectionConfig, error) {
+		if current != nil {
+			return current, nil
+		}
+		cfg, err := h.svc.GetConfig(c.Request.Context())
+		if err != nil {
+			return nil, err
+		}
+		current = cfg
+		return current, nil
+	}
 	if req.UserVisiblePtr != nil {
 		input.UserVisible = *req.UserVisiblePtr
 	} else {
 		// 旧版前端未携带 user_visible 时保持当前值；若期间被他人修改，乐观锁 version 校验会返回 409。
-		current, err := h.svc.GetConfig(c.Request.Context())
+		cur, err := loadCurrent()
 		if err != nil {
 			response.ErrorFrom(c, err)
 			return
 		}
-		input.UserVisible = current.UserVisible
+		input.UserVisible = cur.UserVisible
+	}
+	if req.GroupModelsPtr != nil {
+		input.GroupModels = req.GroupModelsPtr
+	} else {
+		// 旧版前端未携带 group_models 时：仅在未变更全局 model 时保留既有分组模型映射；
+		// 若旧客户端修改了全局 model，则交由服务层重新解析。
+		cur, err := loadCurrent()
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		if len(cur.GroupModels) > 0 && (strings.TrimSpace(input.Model) == "" || strings.TrimSpace(input.Model) == strings.TrimSpace(cur.Model)) {
+			copied := make(map[int64]string, len(cur.GroupModels))
+			for k, v := range cur.GroupModels {
+				copied[k] = v
+			}
+			input.GroupModels = copied
+		}
 	}
 	switch {
 	case req.IntervalMinutesPtr != nil:

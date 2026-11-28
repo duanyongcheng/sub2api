@@ -20,7 +20,7 @@ func TestIQDetectionRepository_ConfigAndScheduledWindowIntervalMinutes(t *testin
 	now := time.Date(2026, time.November, 15, 10, 30, 0, 0, time.UTC)
 	actorID := int64(1)
 
-	// 1. UpdateConfig with 30 minutes interval and dual benchmarks enabled
+	// 1. UpdateConfig with 30 minutes interval, dual benchmarks, and per-group models enabled
 	mock.ExpectQuery(`UPDATE iq_detection_config\s+SET version = version \+ 1,\s+enabled = \$1,\s+interval_minutes = \$2,\s+interval_hours = \$3,\s+benchmark_type = \$4,\s+benchmark_types = \$5`).
 		WithArgs(
 			true,
@@ -28,26 +28,23 @@ func TestIQDetectionRepository_ConfigAndScheduledWindowIntervalMinutes(t *testin
 			0,
 			service.IQBenchmarkCandyLogic,
 			pq.Array([]string{service.IQBenchmarkCandyLogic, service.IQBenchmarkPelicanSVG}),
-			pq.Array([]int64{10}),
+			pq.Array([]int64{10, 20}),
 			"gpt-5.4",
 			"medium",
 			3,
 			&actorID,
 			int64(1),
 			false,
+			[]byte(`{"10":"gpt-5.4","20":"claude-sonnet-4-6"}`),
 		).
 		WillReturnRows(
-			sqlmock.NewRows([]string{
-				"version", "enabled", "interval_minutes", "benchmark_type", "benchmark_types", "group_ids",
-				"model", "reasoning_effort", "tests_per_group",
-				"last_scheduled_at", "updated_at", "updated_by", "user_visible",
-			}).AddRow(
+			sqlmock.NewRows(iqDetectionConfigRowColumns()).AddRow(
 				int64(2),
 				true,
 				30,
 				service.IQBenchmarkCandyLogic,
 				pq.Array([]string{service.IQBenchmarkCandyLogic, service.IQBenchmarkPelicanSVG}),
-				pq.Array([]int64{10}),
+				pq.Array([]int64{10, 20}),
 				"gpt-5.4",
 				"medium",
 				3,
@@ -55,6 +52,7 @@ func TestIQDetectionRepository_ConfigAndScheduledWindowIntervalMinutes(t *testin
 				now,
 				actorID,
 				false,
+				[]byte(`{"10":"gpt-5.4","20":"claude-sonnet-4-6"}`),
 			),
 		)
 
@@ -62,7 +60,8 @@ func TestIQDetectionRepository_ConfigAndScheduledWindowIntervalMinutes(t *testin
 		Enabled:         true,
 		IntervalMinutes: 30,
 		BenchmarkTypes:  []string{service.IQBenchmarkCandyLogic, service.IQBenchmarkPelicanSVG},
-		GroupIDs:        []int64{10},
+		GroupIDs:        []int64{10, 20},
+		GroupModels:     map[int64]string{10: "gpt-5.4", 20: "claude-sonnet-4-6"},
 		Model:           "gpt-5.4",
 		ReasoningEffort: "medium",
 		TestsPerGroup:   3,
@@ -71,23 +70,20 @@ func TestIQDetectionRepository_ConfigAndScheduledWindowIntervalMinutes(t *testin
 	require.NoError(t, err)
 	require.Equal(t, 30, updated.IntervalMinutes)
 	require.Equal(t, []string{service.IQBenchmarkCandyLogic, service.IQBenchmarkPelicanSVG}, updated.BenchmarkTypes)
+	require.Equal(t, map[int64]string{10: "gpt-5.4", 20: "claude-sonnet-4-6"}, updated.GroupModels)
 	require.Equal(t, int64(2), updated.Version)
 
-	// 2. ClaimScheduledWindow uses interval_minutes * INTERVAL '1 minute' and returns benchmark_types
+	// 2. ClaimScheduledWindow uses interval_minutes * INTERVAL '1 minute' and returns benchmark_types + group_models
 	mock.ExpectQuery(`last_scheduled_at \+ \(interval_minutes \* INTERVAL '1 minute'\) <= \$1`).
 		WithArgs(now).
 		WillReturnRows(
-			sqlmock.NewRows([]string{
-				"version", "enabled", "interval_minutes", "benchmark_type", "benchmark_types", "group_ids",
-				"model", "reasoning_effort", "tests_per_group",
-				"last_scheduled_at", "updated_at", "updated_by", "user_visible",
-			}).AddRow(
+			sqlmock.NewRows(iqDetectionConfigRowColumns()).AddRow(
 				int64(2),
 				true,
 				60,
 				service.IQBenchmarkCandyLogic,
 				pq.Array([]string{service.IQBenchmarkCandyLogic, service.IQBenchmarkPelicanSVG}),
-				pq.Array([]int64{10}),
+				pq.Array([]int64{10, 20}),
 				"gpt-5.4",
 				"medium",
 				3,
@@ -95,6 +91,7 @@ func TestIQDetectionRepository_ConfigAndScheduledWindowIntervalMinutes(t *testin
 				now,
 				actorID,
 				false,
+				[]byte(`{"10":"gpt-5.4","20":"claude-sonnet-4-6"}`),
 			),
 		)
 
@@ -103,6 +100,7 @@ func TestIQDetectionRepository_ConfigAndScheduledWindowIntervalMinutes(t *testin
 	require.True(t, claimed)
 	require.Equal(t, 60, claimedCfg.IntervalMinutes)
 	require.Equal(t, []string{service.IQBenchmarkCandyLogic, service.IQBenchmarkPelicanSVG}, claimedCfg.BenchmarkTypes)
+	require.Equal(t, map[int64]string{10: "gpt-5.4", 20: "claude-sonnet-4-6"}, claimedCfg.GroupModels)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
@@ -110,7 +108,7 @@ func iqDetectionConfigRowColumns() []string {
 	return []string{
 		"version", "enabled", "interval_minutes", "benchmark_type", "benchmark_types", "group_ids",
 		"model", "reasoning_effort", "tests_per_group",
-		"last_scheduled_at", "updated_at", "updated_by", "user_visible",
+		"last_scheduled_at", "updated_at", "updated_by", "user_visible", "group_models",
 	}
 }
 
@@ -122,26 +120,27 @@ func TestIQDetectionRepository_UserVisibleRoundTrip(t *testing.T) {
 	repo := NewIQDetectionRepository(db)
 	now := time.Date(2026, time.November, 20, 9, 0, 0, 0, time.UTC)
 
-	mock.ExpectQuery(`SELECT version, enabled, interval_minutes,[\s\S]+updated_by, user_visible\s+FROM iq_detection_config`).
+	mock.ExpectQuery(`SELECT version, enabled, interval_minutes,[\s\S]+updated_by, user_visible,[\s\S]+group_models[\s\S]+FROM iq_detection_config`).
 		WillReturnRows(sqlmock.NewRows(iqDetectionConfigRowColumns()).AddRow(
 			int64(3), false, 720, service.IQBenchmarkCandyLogic,
 			pq.Array([]string{service.IQBenchmarkCandyLogic}), pq.Array([]int64{10}),
-			"gpt-5.4", "medium", 1, nil, now, nil, true,
+			"gpt-5.4", "medium", 1, nil, now, nil, true, []byte(`{"10":"gpt-5.4"}`),
 		))
 	cfg, err := repo.GetConfig(context.Background())
 	require.NoError(t, err)
 	require.True(t, cfg.UserVisible)
+	require.Equal(t, map[int64]string{10: "gpt-5.4"}, cfg.GroupModels)
 
-	mock.ExpectQuery(`UPDATE iq_detection_config[\s\S]+user_visible = \$12,[\s\S]+WHERE id = 1 AND version = \$11[\s\S]+updated_by, user_visible`).
+	mock.ExpectQuery(`UPDATE iq_detection_config[\s\S]+user_visible = \$12,[\s\S]+group_models = \$13,[\s\S]+WHERE id = 1 AND version = \$11[\s\S]+updated_by, user_visible`).
 		WithArgs(
 			false, 720, 12, service.IQBenchmarkCandyLogic,
 			pq.Array([]string{service.IQBenchmarkCandyLogic}), pq.Array([]int64{10}),
-			"gpt-5.4", "medium", 1, nil, int64(3), true,
+			"gpt-5.4", "medium", 1, nil, int64(3), true, []byte(`{}`),
 		).
 		WillReturnRows(sqlmock.NewRows(iqDetectionConfigRowColumns()).AddRow(
 			int64(4), false, 720, service.IQBenchmarkCandyLogic,
 			pq.Array([]string{service.IQBenchmarkCandyLogic}), pq.Array([]int64{10}),
-			"gpt-5.4", "medium", 1, nil, now, nil, true,
+			"gpt-5.4", "medium", 1, nil, now, nil, true, []byte(`{}`),
 		))
 	updated, err := repo.UpdateConfig(context.Background(), service.IQDetectionConfig{
 		UserVisible:     true,
@@ -154,6 +153,7 @@ func TestIQDetectionRepository_UserVisibleRoundTrip(t *testing.T) {
 	}, 3)
 	require.NoError(t, err)
 	require.True(t, updated.UserVisible)
+	require.Equal(t, map[int64]string{}, updated.GroupModels)
 	require.Equal(t, int64(4), updated.Version)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
