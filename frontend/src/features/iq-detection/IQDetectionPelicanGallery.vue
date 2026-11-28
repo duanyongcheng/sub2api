@@ -66,11 +66,18 @@
         <!-- Cell header -->
         <div class="flex items-start justify-between gap-2 border-b border-edge px-4 py-2.5">
           <div class="min-w-0">
-            <div class="flex items-center gap-1.5">
+            <div class="flex flex-wrap items-center gap-1.5">
               <h3 class="truncate text-[13px] font-semibold text-ink">
                 {{ item.run.group_name }}
               </h3>
               <span class="shrink-0 font-mono text-[11px] text-ink-3">#{{ item.run.group_id }}</span>
+              <span
+                v-if="item.run.platform"
+                class="shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-medium"
+                :class="platformBadgeClass(item.run.platform)"
+              >
+                {{ platformLabel(item.run.platform) }}
+              </span>
             </div>
             <div class="mt-0.5 truncate font-mono text-[11px] tabular-nums text-ink-2">
               {{ item.run.response_model || item.run.requested_model }} · {{ formatDateTime(item.run.completed_at) }}
@@ -191,6 +198,7 @@
 import { computed, reactive } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
+import { platformBadgeClass, platformLabel } from '@/utils/platformColors'
 import type { IQDetectionPelicanEval, IQDetectionRun } from './types'
 import { pickPrimaryPelicanSample } from './sandboxHtml'
 import IQDetectionPelicanStage from './IQDetectionPelicanStage.vue'

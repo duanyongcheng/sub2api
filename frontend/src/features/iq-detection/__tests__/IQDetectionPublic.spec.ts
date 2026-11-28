@@ -38,6 +38,7 @@ const adminApiMocks = vi.hoisted(() => ({
   getIQDetectionOverview: vi.fn(),
   listIQDetectionRuns: vi.fn(),
   runIQDetectionNow: vi.fn(),
+  fetchAllIQDetectionGroups: vi.fn(),
   fetchAllOpenAIGroups: vi.fn()
 }))
 
@@ -380,6 +381,30 @@ describe('IQDetectionPublicView', () => {
     expect(wrapper.get('[data-testid="iq-public-gallery-empty"]').exists()).toBe(true)
   })
 
+  it('displays per-group configured models and multi-model summary when groups span platforms', async () => {
+    const multi = sampleOverview()
+    multi.groups = [
+      {
+        ...multi.groups[0],
+        platform: 'openai',
+        configured_model: 'gpt-5.4'
+      },
+      {
+        ...multi.groups[1],
+        platform: 'anthropic',
+        configured_model: 'claude-opus-4-6'
+      }
+    ]
+    publicApiMocks.getIQDetectionPublicOverview.mockResolvedValue(multi)
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="iq-public-about"]').text()).toContain('按分组独立配置（2 个模型）')
+    expect(wrapper.get('[data-testid="iq-public-model-10"]').text()).toBe('gpt-5.4')
+    expect(wrapper.get('[data-testid="iq-public-model-20"]').text()).toBe('claude-opus-4-6')
+    expect(wrapper.get('[data-testid="iq-public-group-20"]').text()).toContain('Anthropic')
+  })
+
   it('keeps the page usable when one history request fails', async () => {
     publicApiMocks.getIQDetectionPublicOverview.mockResolvedValue(sampleOverview())
     publicApiMocks.listIQDetectionPublicRuns.mockReset()
@@ -467,7 +492,7 @@ describe('Admin "visible to users" switch', () => {
   beforeEach(() => {
     resetAll()
     authState.value = null
-    adminApiMocks.fetchAllOpenAIGroups.mockResolvedValue([])
+    adminApiMocks.fetchAllIQDetectionGroups.mockResolvedValue([])
     adminApiMocks.updateIQDetectionConfig.mockImplementation(async (cfg: IQDetectionConfig) => ({
       ...cfg,
       version: cfg.version + 1

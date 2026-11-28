@@ -135,8 +135,8 @@
           >
             <div class="min-w-0 px-4 py-2.5 sm:px-5">
               <dt class="text-[11.5px] font-semibold text-ink-3">{{ t('iqDetection.public.about.model') }}</dt>
-              <dd class="mt-0.5 truncate text-[13px] font-semibold text-ink" :title="overview.model">
-                {{ overview.model || '—' }}
+              <dd class="mt-0.5 truncate text-[13px] font-semibold text-ink" :title="aboutModelLabel">
+                {{ aboutModelLabel }}
               </dd>
             </div>
             <div class="min-w-0 px-4 py-2.5 sm:px-5">
@@ -276,6 +276,21 @@ let controller: AbortController | null = null
 let disposed = false
 
 const benchmarks = computed(() => resolvePublicBenchmarks(overview.value))
+
+const aboutModelLabel = computed(() => {
+  const models = new Set<string>()
+  for (const g of overview.value?.groups ?? []) {
+    const m = g.configured_model?.trim()
+    if (m) models.add(m)
+  }
+  if (models.size === 1) {
+    return Array.from(models)[0]
+  }
+  if (models.size > 1) {
+    return t('iqDetection.public.about.perGroupModels', { count: models.size })
+  }
+  return overview.value?.model || '—'
+})
 
 const cadenceLabel = computed(() => {
   const mins = overview.value?.interval_minutes ?? 0

@@ -1,6 +1,7 @@
 import { apiClient } from '@/api/client'
 import { adminAPI } from '@/api/admin'
 import type { AdminGroup, PaginatedResponse } from '@/types'
+import { isIQDetectionSupportedPlatform } from './platformModels'
 import type {
   IQDetectionConfig,
   IQDetectionOverview,
@@ -75,9 +76,10 @@ export async function runIQDetectionNow(
 }
 
 /**
- * 分页拉取全部 OpenAI 平台分组（含未启用分组），遵循 .trellis/spec/frontend/groups-workspace.md 目录规范。
+ * 分页拉取全部支持智商检测的具体 LLM 平台分组（排除 composite 与 typesafe，含未启用分组），
+ * 遵循 .trellis/spec/frontend/groups-workspace.md 目录规范。
  */
-export async function fetchAllOpenAIGroups(signal?: AbortSignal): Promise<AdminGroup[]> {
+export async function fetchAllIQDetectionGroups(signal?: AbortSignal): Promise<AdminGroup[]> {
   const collected: AdminGroup[] = []
   let page = 1
   let totalPages = 1
@@ -90,14 +92,17 @@ export async function fetchAllOpenAIGroups(signal?: AbortSignal): Promise<AdminG
       page,
       GROUP_CATALOG_PAGE_SIZE,
       {
-        platform: 'openai',
         sort_by: 'sort_order',
         sort_order: 'asc'
       },
       { signal }
     )
     if (Array.isArray(resp.items)) {
-      collected.push(...resp.items)
+      for (const item of resp.items) {
+        if (isIQDetectionSupportedPlatform(item.platform)) {
+          collected.push(item)
+        }
+      }
     }
     totalPages = Math.max(1, resp.pages || 1)
     page += 1
@@ -105,3 +110,6 @@ export async function fetchAllOpenAIGroups(signal?: AbortSignal): Promise<AdminG
 
   return collected
 }
+
+/** @deprecated 请改用 fetchAllIQDetectionGroups。 */
+export const fetchAllOpenAIGroups = fetchAllIQDetectionGroups

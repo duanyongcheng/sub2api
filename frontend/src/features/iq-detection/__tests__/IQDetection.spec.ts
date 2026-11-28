@@ -30,6 +30,7 @@ const apiMocks = vi.hoisted(() => ({
   getIQDetectionOverview: vi.fn(),
   listIQDetectionRuns: vi.fn(),
   runIQDetectionNow: vi.fn(),
+  fetchAllIQDetectionGroups: vi.fn(),
   fetchAllOpenAIGroups: vi.fn()
 }))
 
@@ -343,7 +344,7 @@ describe('IQDetectionView', () => {
       page_size: 20,
       pages: 0
     })
-    apiMocks.fetchAllOpenAIGroups.mockResolvedValue([])
+    apiMocks.fetchAllIQDetectionGroups.mockResolvedValue([])
     apiMocks.getIQDetectionConfig.mockResolvedValue({ ...sampleConfig(), group_ids: [] })
 
     const wrapper = mountView()
@@ -382,7 +383,7 @@ describe('IQDetectionSettingsPanel', () => {
     Object.values(apiMocks).forEach((fn) => fn.mockReset())
     Object.values(storeMocks).forEach((fn) => fn.mockReset())
 
-    apiMocks.fetchAllOpenAIGroups.mockResolvedValue([
+    apiMocks.fetchAllIQDetectionGroups.mockResolvedValue([
       {
         id: 10,
         name: 'Codex Pro Pool',
@@ -393,11 +394,19 @@ describe('IQDetectionSettingsPanel', () => {
       },
       {
         id: 15,
-        name: 'Codex Team Pool',
-        platform: 'openai',
+        name: 'Claude Opus Pool',
+        platform: 'anthropic',
         status: 'active',
         account_count: 3,
         active_account_count: 3
+      },
+      {
+        id: 25,
+        name: 'DeepSeek V4 Pool',
+        platform: 'deepseek',
+        status: 'active',
+        account_count: 2,
+        active_account_count: 2
       }
     ])
     apiMocks.updateIQDetectionConfig.mockImplementation(async (cfg: IQDetectionConfig) => ({
@@ -406,25 +415,45 @@ describe('IQDetectionSettingsPanel', () => {
     }))
   })
 
-  it('loads OpenAI group catalog, selects active groups, and saves updated config', async () => {
+  it('loads multi-platform group catalog, filters by platform, configures per-group models, and saves updated config', async () => {
     const wrapper = mount(IQDetectionSettingsPanel, {
       props: {
-        initialConfig: { ...sampleConfig(), group_ids: [10] }
+        initialConfig: { ...sampleConfig(), group_ids: [10], group_models: { '10': 'gpt-5.4' } }
       }
     })
     await flushPromises()
 
-    expect(apiMocks.fetchAllOpenAIGroups).toHaveBeenCalledTimes(1)
+    expect(apiMocks.fetchAllIQDetectionGroups).toHaveBeenCalledTimes(1)
     expect(wrapper.text()).toContain('Codex Pro Pool')
-    expect(wrapper.text()).toContain('Codex Team Pool')
+    expect(wrapper.text()).toContain('Claude Opus Pool')
+    expect(wrapper.text()).toContain('DeepSeek V4 Pool')
 
+    // Platform filter narrows visible groups cleanly
+    await wrapper.get('[data-testid="iq-platform-filter-anthropic"]').trigger('click')
+    expect(wrapper.text()).toContain('Claude Opus Pool')
+    expect(wrapper.text()).not.toContain('Codex Pro Pool')
+
+    // Select Anthropic group -> auto-prefills platform default model, then customize via preset
+    await wrapper.get('[data-testid="iq-group-checkbox-15"]').setValue(true)
+    const claudeInput = wrapper.get('[data-testid="iq-group-model-input-15"]')
+    expect((claudeInput.element as HTMLInputElement).value).toBe('claude-sonnet-4-6')
+    await wrapper.get('[data-testid="iq-group-model-preset-15-claude-opus-4-6"]').trigger('click')
+    expect((claudeInput.element as HTMLInputElement).value).toBe('claude-opus-4-6')
+
+    // Switch back to All Platforms and select remaining active groups
+    await wrapper.get('[data-testid="iq-platform-filter-all"]').trigger('click')
     await wrapper.get('[data-testid="iq-select-active-groups-btn"]').trigger('click')
     await wrapper.get('[data-testid="iq-save-config-btn"]').trigger('click')
     await flushPromises()
 
     expect(apiMocks.updateIQDetectionConfig).toHaveBeenCalledTimes(1)
     const submitted = apiMocks.updateIQDetectionConfig.mock.calls[0][0] as IQDetectionConfig
-    expect(submitted.group_ids).toEqual([10, 15])
+    expect(submitted.group_ids).toEqual([10, 15, 25])
+    expect(submitted.group_models).toEqual({
+      '10': 'gpt-5.4',
+      '15': 'claude-opus-4-6',
+      '25': 'deepseek-v4-pro'
+    })
     expect(storeMocks.showSuccess).toHaveBeenCalled()
   })
 

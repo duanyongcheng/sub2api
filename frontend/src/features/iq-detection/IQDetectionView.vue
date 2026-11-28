@@ -82,7 +82,7 @@
               class="items-center rounded-full border border-edge bg-surface px-2.5 py-0.5 font-mono text-xs tabular-nums text-ink-2"
               :class="activeTab === 'settings' ? 'hidden lg:inline-flex' : 'hidden 2xl:inline-flex'"
             >
-              {{ overview.config.model }} · {{ overview.config.reasoning_effort }}
+              {{ overviewModelSummaryLabel }} · {{ overview.config.reasoning_effort }}
             </span>
           </template>
         </div>
@@ -452,6 +452,13 @@
                         </span>
                         <span class="font-mono text-[11px] text-ink-3">#{{ group.group_id }}</span>
                         <span
+                          v-if="group.platform"
+                          class="rounded border px-1.5 py-0.5 text-[10px] font-medium"
+                          :class="platformBadgeClass(group.platform)"
+                        >
+                          {{ platformLabel(group.platform) }}
+                        </span>
+                        <span
                           class="rounded px-1.5 py-0.5 text-[10.5px] font-medium"
                           :class="groupStatusBadgeClasses(group.group_status)"
                         >
@@ -464,6 +471,9 @@
                             count: group.schedulable_account_count
                           })
                         }}
+                        <template v-if="group.configured_model">
+                          · {{ group.configured_model }}
+                        </template>
                       </div>
                     </td>
 
@@ -683,6 +693,13 @@
                       <span class="font-semibold text-ink">{{ group.group_name }}</span>
                       <span class="font-mono text-[11px] text-ink-3">#{{ group.group_id }}</span>
                       <span
+                        v-if="group.platform"
+                        class="rounded border px-1.5 py-0.5 text-[10px] font-medium"
+                        :class="platformBadgeClass(group.platform)"
+                      >
+                        {{ platformLabel(group.platform) }}
+                      </span>
+                      <span
                         class="rounded px-1.5 py-0.5 text-[10px] font-medium"
                         :class="groupStatusBadgeClasses(group.group_status)"
                       >
@@ -695,6 +712,9 @@
                           count: group.schedulable_account_count
                         })
                       }}
+                      <template v-if="group.configured_model">
+                        · {{ group.configured_model }}
+                      </template>
                       <template v-if="primaryGroupRun(group)">
                         · {{ formatDateTime(primaryGroupRun(group)!.completed_at) }}
                       </template>
@@ -1074,8 +1094,17 @@
                     </td>
 
                     <td class="whitespace-nowrap px-3 py-2.5">
-                      <span class="font-medium text-ink">{{ run.group_name }}</span>
-                      <span class="ml-1 font-mono text-[11px] text-ink-3">#{{ run.group_id }}</span>
+                      <div class="flex items-center gap-1.5">
+                        <span class="font-medium text-ink">{{ run.group_name }}</span>
+                        <span class="font-mono text-[11px] text-ink-3">#{{ run.group_id }}</span>
+                        <span
+                          v-if="run.platform"
+                          class="rounded border px-1.5 py-0.5 text-[10px] font-medium"
+                          :class="platformBadgeClass(run.platform)"
+                        >
+                          {{ platformLabel(run.platform) }}
+                        </span>
+                      </div>
                     </td>
 
                     <td class="whitespace-nowrap px-3 py-2.5">
@@ -1162,9 +1191,16 @@
               >
                 <div class="flex items-start justify-between gap-2">
                   <div class="min-w-0">
-                    <div class="flex items-center gap-1.5">
+                    <div class="flex flex-wrap items-center gap-1.5">
                       <span class="font-semibold text-ink">{{ run.group_name }}</span>
                       <span class="font-mono text-[11px] text-ink-3">#{{ run.group_id }}</span>
+                      <span
+                        v-if="run.platform"
+                        class="rounded border px-1.5 py-0.5 text-[10px] font-medium"
+                        :class="platformBadgeClass(run.platform)"
+                      >
+                        {{ platformLabel(run.platform) }}
+                      </span>
                     </div>
                     <div class="mt-0.5 font-mono text-[11px] tabular-nums text-ink-3">
                       {{ formatDateTime(run.completed_at) }} · {{ t(`iqDetection.trigger.${run.trigger_type}`) }}
@@ -1241,6 +1277,7 @@ import Select, { type SelectOption } from '@/components/common/Select.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
+import { platformBadgeClass, platformLabel } from '@/utils/platformColors'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import {
   getIQDetectionOverview,
@@ -1303,6 +1340,21 @@ const detailRun = ref<IQDetectionRun | null>(null)
 const enabledBenchmarks = computed<IQDetectionBenchmarkType[]>(() =>
   resolveConfigBenchmarkTypes(overview.value?.config)
 )
+
+const overviewModelSummaryLabel = computed(() => {
+  const models = new Set<string>()
+  for (const g of overview.value?.groups ?? []) {
+    const m = g.configured_model?.trim()
+    if (m) models.add(m)
+  }
+  if (models.size === 1) {
+    return Array.from(models)[0]
+  }
+  if (models.size > 1) {
+    return t('iqDetection.overview.multiModelBadge', { count: models.size })
+  }
+  return overview.value?.config.model || '—'
+})
 
 const isDualBenchmarkEnabled = computed(() => enabledBenchmarks.value.length > 1)
 
