@@ -59,10 +59,11 @@ type IQDetectionPublicRun struct {
 
 // IQDetectionPublicGroup 用户侧概览中的单个分组。
 type IQDetectionPublicGroup struct {
-	GroupID   int64   `json:"group_id"`
-	GroupName string  `json:"group_name"`
-	Platform  string  `json:"platform"`
-	Health    *string `json:"health"`
+	GroupID         int64   `json:"group_id"`
+	GroupName       string  `json:"group_name"`
+	Platform        string  `json:"platform"`
+	ConfiguredModel string  `json:"configured_model,omitempty"`
+	Health          *string `json:"health"`
 	// LatestRunsByBenchmark 每个有记录的题型对应的最新一条记录（恒为非 nil 对象）。
 	LatestRunsByBenchmark map[string]*IQDetectionPublicRun `json:"latest_runs_by_benchmark"`
 }
@@ -200,6 +201,7 @@ func (s *IQDetectionService) GetPublicOverview(ctx context.Context, allowedGroup
 			GroupID:               gid,
 			GroupName:             g.Name,
 			Platform:              g.Platform,
+			ConfiguredModel:       ResolveIQDetectionGroupModel(cfg, gid, g.Platform, ""),
 			LatestRunsByBenchmark: map[string]*IQDetectionPublicRun{},
 		}
 		if item.GroupName == "" {
@@ -237,6 +239,19 @@ func (s *IQDetectionService) GetPublicOverview(ctx context.Context, allowedGroup
 		}
 
 		out.Groups = append(out.Groups, item)
+	}
+	// 当所有用户可见分组均使用同一个探测模型时，同步更新顶层 model 摘要以保持一致。
+	if len(out.Groups) > 0 {
+		uniform := strings.TrimSpace(out.Groups[0].ConfiguredModel)
+		allSame := uniform != ""
+		for i := 1; i < len(out.Groups) && allSame; i++ {
+			if strings.TrimSpace(out.Groups[i].ConfiguredModel) != uniform {
+				allSame = false
+			}
+		}
+		if allSame {
+			out.Model = uniform
+		}
 	}
 	return out, nil
 }

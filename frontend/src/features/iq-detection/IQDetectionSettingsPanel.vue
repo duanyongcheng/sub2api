@@ -93,7 +93,7 @@
                 type="button"
                 class="btn btn-secondary btn-sm"
                 data-testid="iq-select-active-groups-btn"
-                :disabled="loadingGroups || openaiGroups.length === 0"
+                :disabled="loadingGroups || filteredGroups.length === 0"
                 @click="selectActiveGroups"
               >
                 {{ t('iqDetection.settings.selectActiveGroups') }}
@@ -108,9 +108,54 @@
                 {{ t('iqDetection.settings.clearGroups') }}
               </button>
             </div>
+
+            <!-- Platform filter tabs (only shown when groups span 2+ platforms) -->
+            <div
+              v-if="availablePlatforms.length > 1"
+              class="mt-2.5 flex flex-wrap items-center gap-1.5"
+              role="tablist"
+              aria-label="Platform filter"
+            >
+              <button
+                type="button"
+                role="tab"
+                data-testid="iq-platform-filter-all"
+                :aria-selected="selectedPlatformFilter === ''"
+                class="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors"
+                :class="
+                  selectedPlatformFilter === ''
+                    ? 'border-primary-500 bg-primary-600 text-white'
+                    : 'border-edge bg-surface text-ink-2 hover:border-edge-strong hover:text-ink'
+                "
+                @click="selectedPlatformFilter = ''"
+              >
+                <span>{{ t('iqDetection.settings.platformFilterAll') }}</span>
+                <span class="font-mono text-[10px] opacity-80">{{ catalogGroups.length }}</span>
+              </button>
+              <button
+                v-for="item in availablePlatforms"
+                :key="item.platform"
+                type="button"
+                role="tab"
+                :data-testid="`iq-platform-filter-${item.platform}`"
+                :aria-selected="selectedPlatformFilter === item.platform"
+                class="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors"
+                :class="
+                  selectedPlatformFilter === item.platform
+                    ? 'border-primary-500 bg-primary-600 text-white'
+                    : 'border-edge bg-surface text-ink-2 hover:border-edge-strong hover:text-ink'
+                "
+                @click="selectedPlatformFilter = item.platform"
+              >
+                <span>{{ platformLabel(item.platform) }}</span>
+                <span class="font-mono text-[10px] opacity-80">
+                  {{ item.selectedCount > 0 ? `${item.selectedCount}/${item.count}` : item.count }}
+                </span>
+              </button>
+            </div>
           </div>
 
-          <div class="max-h-[560px] overflow-y-auto p-4 sm:p-5">
+          <div class="max-h-[620px] overflow-y-auto p-4 sm:p-5">
             <div v-if="loadingGroups" class="py-10 text-center text-xs text-ink-3">
               {{ t('iqDetection.settings.loadingGroups') }}
             </div>
@@ -120,7 +165,7 @@
             >
               {{ t('iqDetection.settings.noMatchingGroups') }}
             </div>
-            <div v-else class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div v-else class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <!-- Stale group IDs that no longer exist in catalog -->
               <label
                 v-for="staleId in staleSelectedIds"
@@ -138,57 +183,108 @@
                 </span>
               </label>
 
-              <!-- Catalog OpenAI groups -->
-              <label
+              <!-- Supported multi-platform catalog groups -->
+              <div
                 v-for="group in filteredGroups"
                 :key="group.id"
                 :data-group-id="group.id"
-                class="flex cursor-pointer items-start gap-2.5 rounded-field border p-2.5 transition-colors"
+                class="flex flex-col rounded-field border transition-colors"
                 :class="
                   selectedSet.has(group.id)
-                    ? 'border-primary-500 bg-primary-50/60 dark:bg-primary-950/30'
+                    ? 'border-primary-500 bg-primary-50/50 dark:bg-primary-950/25'
                     : 'border-edge bg-surface hover:border-edge-strong hover:bg-surface-2'
                 "
               >
-                <input
-                  type="checkbox"
-                  class="mt-0.5 h-4 w-4 shrink-0 rounded border-edge-strong accent-primary-600"
-                  :checked="selectedSet.has(group.id)"
-                  @change="toggleGroup(group.id)"
-                />
-                <div class="min-w-0 flex-1">
-                  <div class="flex items-center justify-between gap-2">
-                    <span class="truncate text-[13px] font-semibold text-ink">
-                      {{ group.name }}
-                    </span>
-                    <span class="shrink-0 font-mono text-[11px] text-ink-3">#{{ group.id }}</span>
+                <label class="flex cursor-pointer items-start gap-2.5 p-2.5">
+                  <input
+                    type="checkbox"
+                    class="mt-0.5 h-4 w-4 shrink-0 rounded border-edge-strong accent-primary-600"
+                    :data-testid="`iq-group-checkbox-${group.id}`"
+                    :checked="selectedSet.has(group.id)"
+                    @change="toggleGroup(group.id, group.platform)"
+                  />
+                  <div class="min-w-0 flex-1">
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="truncate text-[13px] font-semibold text-ink">
+                        {{ group.name }}
+                      </span>
+                      <span class="shrink-0 font-mono text-[11px] text-ink-3">#{{ group.id }}</span>
+                    </div>
+                    <div class="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span
+                        class="inline-flex items-center rounded border px-1.5 py-0.5 text-[10.5px] font-medium"
+                        :class="platformBadgeClass(group.platform)"
+                      >
+                        {{ platformLabel(group.platform) }}
+                      </span>
+                      <span
+                        class="inline-flex items-center rounded px-1.5 py-0.5 font-medium"
+                        :class="
+                          group.status === 'active'
+                            ? 'bg-emerald-500/10 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                            : 'bg-surface-3 text-ink-3'
+                        "
+                      >
+                        {{
+                          group.status === 'active'
+                            ? t('iqDetection.groupStatus.active')
+                            : t('iqDetection.groupStatus.inactive')
+                        }}
+                      </span>
+                      <span class="font-mono tabular-nums text-ink-2">
+                        {{
+                          t('iqDetection.settings.accountCountBadge', {
+                            active: group.active_account_count ?? group.account_count ?? 0,
+                            total: group.account_count ?? 0
+                          })
+                        }}
+                      </span>
+                    </div>
                   </div>
-                  <div class="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
-                    <span
-                      class="inline-flex items-center rounded px-1.5 py-0.5 font-medium"
-                      :class="
-                        group.status === 'active'
-                          ? 'bg-emerald-500/10 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
-                          : 'bg-surface-3 text-ink-3'
-                      "
+                </label>
+
+                <!-- Per-group independent probe model editor -->
+                <div
+                  v-if="selectedSet.has(group.id)"
+                  class="space-y-1.5 border-t border-primary-500/20 bg-surface/80 px-2.5 pb-2.5 pt-2 dark:bg-surface/40"
+                >
+                  <div class="flex items-center justify-between gap-2">
+                    <label
+                      :for="`iq-group-model-${group.id}`"
+                      class="text-[11px] font-semibold text-ink-2"
                     >
-                      {{
-                        group.status === 'active'
-                          ? t('iqDetection.groupStatus.active')
-                          : t('iqDetection.groupStatus.inactive')
-                      }}
-                    </span>
-                    <span class="font-mono tabular-nums text-ink-2">
-                      {{
-                        t('iqDetection.settings.accountCountBadge', {
-                          active: group.active_account_count ?? group.account_count ?? 0,
-                          total: group.account_count ?? 0
-                        })
-                      }}
-                    </span>
+                      {{ t('iqDetection.settings.groupModelLabel') }}
+                    </label>
+                  </div>
+                  <input
+                    :id="`iq-group-model-${group.id}`"
+                    :data-testid="`iq-group-model-input-${group.id}`"
+                    type="text"
+                    maxlength="128"
+                    :value="getGroupModel(group.id, group.platform)"
+                    :placeholder="defaultIQDetectionModelForPlatform(group.platform, draft.model)"
+                    class="h-7 w-full rounded-md border border-edge-strong bg-surface px-2 font-mono text-[11.5px] text-ink placeholder:text-ink-3 focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500/15"
+                    @input="setGroupModel(group.id, ($event.target as HTMLInputElement).value)"
+                  />
+                  <div class="flex flex-wrap items-center gap-1">
+                    <button
+                      v-for="preset in getIQDetectionPlatformModelPresets(group.platform)"
+                      :key="`${group.id}-${preset}`"
+                      type="button"
+                      :data-testid="`iq-group-model-preset-${group.id}-${preset}`"
+                      class="rounded px-1.5 py-0.5 font-mono text-[10.5px] font-medium transition-colors"
+                      :class="
+                        getGroupModel(group.id, group.platform) === preset
+                          ? 'bg-primary-600 text-white'
+                          : 'bg-surface-3 text-ink-2 hover:text-ink'
+                      "
+                      @click="setGroupModel(group.id, preset)"
+                    >
+                      {{ preset }}
+                    </button>
                   </div>
                 </div>
-              </label>
+              </div>
             </div>
           </div>
         </div>
@@ -271,35 +367,15 @@
               </div>
             </div>
 
-            <!-- Model -->
-            <div class="space-y-2 px-4 py-3.5 sm:px-5">
-              <label for="iq-probe-model-input" class="block text-[13px] font-semibold text-ink">
-                {{ t('iqDetection.settings.modelLabel') }}
-              </label>
-              <input
-                id="iq-probe-model-input"
-                v-model.trim="draft.model"
-                type="text"
-                maxlength="128"
-                class="input !py-1.5 font-mono text-xs"
-                :placeholder="t('iqDetection.settings.modelPlaceholder')"
-              />
-              <div class="flex flex-wrap items-center gap-1.5">
-                <span class="text-[11px] text-ink-3">{{ t('iqDetection.settings.modelPresetsLabel') }}</span>
-                <button
-                  v-for="preset in MODEL_PRESETS"
-                  :key="preset"
-                  type="button"
-                  class="rounded-md px-2 py-0.5 font-mono text-[11.5px] font-medium transition-colors"
-                  :class="
-                    draft.model === preset
-                      ? 'bg-primary-600 text-white'
-                      : 'bg-surface-3 text-ink-2 hover:text-ink'
-                  "
-                  @click="draft.model = preset"
-                >
-                  {{ preset }}
-                </button>
+            <!-- Per-Group Model Info Note -->
+            <div class="px-4 py-3 sm:px-5">
+              <div class="rounded-field border border-edge bg-surface-2 px-3 py-2.5 text-xs">
+                <div class="font-semibold text-ink">
+                  {{ t('iqDetection.settings.perGroupModelNoteTitle') }}
+                </div>
+                <p class="mt-0.5 leading-relaxed text-ink-2">
+                  {{ t('iqDetection.settings.perGroupModelNote') }}
+                </p>
               </div>
             </div>
 
@@ -518,12 +594,18 @@ import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import Toggle from '@/components/common/Toggle.vue'
 import Icon from '@/components/icons/Icon.vue'
+import { listPlatformIds } from '@/constants/platformCatalog'
+import { platformBadgeClass, platformLabel } from '@/utils/platformColors'
 import type { AdminGroup } from '@/types'
 import {
-  fetchAllOpenAIGroups,
+  fetchAllIQDetectionGroups,
   getIQDetectionConfig,
   updateIQDetectionConfig
 } from './api'
+import {
+  defaultIQDetectionModelForPlatform,
+  getIQDetectionPlatformModelPresets
+} from './platformModels'
 import type {
   IQDetectionBenchmarkType,
   IQDetectionConfig,
@@ -539,7 +621,6 @@ import {
 } from './verdictMeta'
 import { setIQDetectionVisibility } from './user/useIQDetectionVisibility'
 
-const MODEL_PRESETS = ['gpt-5.4', 'gpt-5.5', 'gpt-5.6-sol', 'gpt-6', 'gpt-6.1-sol'] as const
 const EFFORT_OPTIONS: readonly IQDetectionEffort[] = ['low', 'medium', 'high', 'xhigh', 'max']
 const TESTS_PER_GROUP_OPTIONS = [1, 2, 3, 4, 5] as const
 
@@ -567,11 +648,12 @@ const saving = ref(false)
 const loadingGroups = ref(false)
 const showPromptPreview = ref(false)
 const groupSearch = ref('')
+const selectedPlatformFilter = ref('')
 
 const savedSnapshot = ref<string>('')
 const savedUserVisible = ref(false)
 const draft = ref<IQDetectionConfig | null>(null)
-const openaiGroups = ref<AdminGroup[]>([])
+const catalogGroups = ref<AdminGroup[]>([])
 const previewBenchmark = ref<IQDetectionBenchmarkType>('candy_logic')
 
 let groupsAbortController: AbortController | null = null
@@ -583,12 +665,27 @@ function formatIntervalOption(mins: IQDetectionIntervalMinutes): string {
   return t('iqDetection.settings.intervalHoursOption', { hours: mins / 60 })
 }
 
+function normalizedGroupModelsForComparable(cfg: IQDetectionConfig): Record<string, string> {
+  const out: Record<string, string> = {}
+  const sortedIds = [...cfg.group_ids].sort((a, b) => a - b)
+  const rawMap = cfg.group_models ?? {}
+  for (const id of sortedIds) {
+    const key = String(id)
+    const val = (rawMap[key] ?? '').trim()
+    if (val) {
+      out[key] = val
+    }
+  }
+  return out
+}
+
 function serializeComparable(cfg: IQDetectionConfig): string {
   return JSON.stringify({
     enabled: cfg.enabled,
     interval_minutes: cfg.interval_minutes,
     benchmark_types: resolveConfigBenchmarkTypes(cfg),
     group_ids: [...cfg.group_ids].sort((a, b) => a - b),
+    group_models: normalizedGroupModelsForComparable(cfg),
     model: cfg.model.trim(),
     reasoning_effort: cfg.reasoning_effort,
     tests_per_group: cfg.tests_per_group,
@@ -598,12 +695,21 @@ function serializeComparable(cfg: IQDetectionConfig): string {
 
 function applyServerConfig(cfg: IQDetectionConfig) {
   const benchTypes = resolveConfigBenchmarkTypes(cfg)
+  const clonedGroupModels: Record<string, string> = {}
+  if (cfg.group_models && typeof cfg.group_models === 'object') {
+    for (const [k, v] of Object.entries(cfg.group_models)) {
+      if (typeof v === 'string' && v.trim()) {
+        clonedGroupModels[k] = v.trim()
+      }
+    }
+  }
   const cloned: IQDetectionConfig = {
     ...cfg,
     interval_minutes: resolveConfigIntervalMinutes(cfg),
     benchmark_types: benchTypes,
     benchmark_type: benchTypes[0],
     group_ids: Array.isArray(cfg.group_ids) ? [...cfg.group_ids] : [],
+    group_models: clonedGroupModels,
     user_visible: cfg.user_visible === true
   }
   draft.value = cloned
@@ -674,27 +780,97 @@ const dirty = computed(() => {
 
 const selectedSet = computed(() => new Set<number>(draft.value?.group_ids ?? []))
 
+const groupPlatformMap = computed(() => {
+  const map = new Map<number, string>()
+  for (const g of catalogGroups.value) {
+    map.set(g.id, g.platform)
+  }
+  return map
+})
+
+const availablePlatforms = computed(() => {
+  const counts = new Map<string, { count: number; selectedCount: number }>()
+  for (const g of catalogGroups.value) {
+    const entry = counts.get(g.platform) ?? { count: 0, selectedCount: 0 }
+    entry.count += 1
+    if (selectedSet.value.has(g.id)) {
+      entry.selectedCount += 1
+    }
+    counts.set(g.platform, entry)
+  }
+  const order = listPlatformIds()
+  return Array.from(counts.entries())
+    .sort((a, b) => {
+      const ia = order.indexOf(a[0])
+      const ib = order.indexOf(b[0])
+      if (ia === -1 && ib === -1) return a[0].localeCompare(b[0])
+      if (ia === -1) return 1
+      if (ib === -1) return -1
+      return ia - ib
+    })
+    .map(([platform, info]) => ({ platform, ...info }))
+})
+
 const filteredGroups = computed(() => {
   const q = groupSearch.value.trim().toLowerCase()
-  if (!q) return openaiGroups.value
-  return openaiGroups.value.filter(
-    (g) => g.name.toLowerCase().includes(q) || String(g.id).includes(q)
-  )
+  const pf = selectedPlatformFilter.value
+  return catalogGroups.value.filter((g) => {
+    if (pf && g.platform !== pf) return false
+    if (!q) return true
+    return (
+      g.name.toLowerCase().includes(q) ||
+      String(g.id).includes(q) ||
+      g.platform.toLowerCase().includes(q) ||
+      platformLabel(g.platform).toLowerCase().includes(q)
+    )
+  })
 })
 
 const staleSelectedIds = computed(() => {
   if (!draft.value || loadingGroups.value) return []
-  const known = new Set(openaiGroups.value.map((g) => g.id))
+  const known = new Set(catalogGroups.value.map((g) => g.id))
   return draft.value.group_ids.filter((id) => !known.has(id))
 })
 
-function toggleGroup(groupId: number) {
+function ensureGroupModelMap(): Record<string, string> {
+  if (!draft.value) return {}
+  if (!draft.value.group_models) {
+    draft.value.group_models = {}
+  }
+  return draft.value.group_models
+}
+
+function getGroupModel(groupId: number, platform?: string): string {
+  if (!draft.value) return ''
+  const key = String(groupId)
+  const existing = draft.value.group_models?.[key]
+  if (typeof existing === 'string') {
+    return existing
+  }
+  return defaultIQDetectionModelForPlatform(platform ?? groupPlatformMap.value.get(groupId), draft.value.model)
+}
+
+function setGroupModel(groupId: number, value: string): void {
+  if (!draft.value) return
+  const map = ensureGroupModelMap()
+  map[String(groupId)] = value
+}
+
+function toggleGroup(groupId: number, platform?: string) {
   if (!draft.value) return
   const next = new Set(draft.value.group_ids)
+  const map = ensureGroupModelMap()
   if (next.has(groupId)) {
     next.delete(groupId)
   } else {
     next.add(groupId)
+    const key = String(groupId)
+    if (!map[key]?.trim()) {
+      map[key] = defaultIQDetectionModelForPlatform(
+        platform ?? groupPlatformMap.value.get(groupId),
+        draft.value.model
+      )
+    }
   }
   draft.value.group_ids = Array.from(next)
 }
@@ -702,9 +878,14 @@ function toggleGroup(groupId: number) {
 function selectActiveGroups() {
   if (!draft.value) return
   const next = new Set(draft.value.group_ids)
+  const map = ensureGroupModelMap()
   for (const g of filteredGroups.value) {
     if (g.status === 'active') {
       next.add(g.id)
+      const key = String(g.id)
+      if (!map[key]?.trim()) {
+        map[key] = defaultIQDetectionModelForPlatform(g.platform, draft.value.model)
+      }
     }
   }
   draft.value.group_ids = Array.from(next)
@@ -732,7 +913,7 @@ async function loadGroups() {
   groupsAbortController = new AbortController()
   loadingGroups.value = true
   try {
-    openaiGroups.value = await fetchAllOpenAIGroups(groupsAbortController.signal)
+    catalogGroups.value = await fetchAllIQDetectionGroups(groupsAbortController.signal)
   } catch (err) {
     if (!axios.isCancel(err)) {
       appStore.showError(extractApiErrorMessage(err))
@@ -749,7 +930,19 @@ async function persistDraft(): Promise<IQDetectionConfig | null> {
   }
   saving.value = true
   try {
-    const updated = await updateIQDetectionConfig(draft.value)
+    const cleanGroupModels: Record<string, string> = {}
+    for (const gid of draft.value.group_ids) {
+      const key = String(gid)
+      const raw = draft.value.group_models?.[key]?.trim()
+      const platform = groupPlatformMap.value.get(gid)
+      cleanGroupModels[key] =
+        raw || defaultIQDetectionModelForPlatform(platform, draft.value.model)
+    }
+    const payload: IQDetectionConfig = {
+      ...draft.value,
+      group_models: cleanGroupModels
+    }
+    const updated = await updateIQDetectionConfig(payload)
     applyServerConfig(updated)
     setIQDetectionVisibility(updated.user_visible === true)
     appStore.showSuccess(t('iqDetection.settings.savedSuccess'))

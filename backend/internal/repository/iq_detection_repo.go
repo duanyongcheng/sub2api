@@ -23,16 +23,18 @@ func NewIQDetectionRepository(db *sql.DB) service.IQDetectionRepository {
 
 func (r *iqDetectionRepository) GetConfig(ctx context.Context) (*service.IQDetectionConfig, error) {
 	var (
-		cfg       service.IQDetectionConfig
-		lastSched sql.NullTime
-		updatedBy sql.NullInt64
+		cfg            service.IQDetectionConfig
+		lastSched      sql.NullTime
+		updatedBy      sql.NullInt64
+		rawGroupModels []byte
 	)
 	err := r.db.QueryRowContext(ctx, `
 		SELECT version, enabled, interval_minutes,
 		       COALESCE(benchmark_type, 'candy_logic'),
 		       COALESCE(benchmark_types, ARRAY[COALESCE(benchmark_type, 'candy_logic')]::TEXT[]),
 		       COALESCE(group_ids, '{}'), model, reasoning_effort, tests_per_group,
-		       last_scheduled_at, updated_at, updated_by, user_visible
+		       last_scheduled_at, updated_at, updated_by, user_visible,
+		       COALESCE(group_models, '{}'::jsonb)
 		FROM iq_detection_config
 		WHERE id = 1`,
 	).Scan(
@@ -49,6 +51,7 @@ func (r *iqDetectionRepository) GetConfig(ctx context.Context) (*service.IQDetec
 		&cfg.UpdatedAt,
 		&updatedBy,
 		&cfg.UserVisible,
+		&rawGroupModels,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		_, _ = r.db.ExecContext(ctx, `INSERT INTO iq_detection_config (id) VALUES (1) ON CONFLICT (id) DO NOTHING`)
@@ -62,6 +65,7 @@ func (r *iqDetectionRepository) GetConfig(ctx context.Context) (*service.IQDetec
 	if cfg.GroupIDs == nil {
 		cfg.GroupIDs = []int64{}
 	}
+	cfg.GroupModels = unmarshalIQGroupModels(rawGroupModels)
 	if lastSched.Valid {
 		t := lastSched.Time
 		cfg.LastScheduledAt = &t
@@ -87,11 +91,13 @@ func (r *iqDetectionRepository) UpdateConfig(
 	}
 	cfg.BenchmarkTypes = service.EffectiveIQBenchmarkTypes(&cfg)
 	cfg.BenchmarkType = cfg.BenchmarkTypes[0]
+	groupModelsBytes := marshalIQGroupModels(cfg.GroupModels)
 
 	var (
-		updated   service.IQDetectionConfig
-		lastSched sql.NullTime
-		updatedBy sql.NullInt64
+		updated        service.IQDetectionConfig
+		lastSched      sql.NullTime
+		updatedBy      sql.NullInt64
+		rawGroupModels []byte
 	)
 	err := r.db.QueryRowContext(ctx, `
 		UPDATE iq_detection_config
@@ -111,13 +117,15 @@ func (r *iqDetectionRepository) UpdateConfig(
 		    END,
 		    updated_by = $10,
 		    user_visible = $12,
+		    group_models = $13,
 		    updated_at = NOW()
 		WHERE id = 1 AND version = $11
 		RETURNING version, enabled, interval_minutes,
 		          COALESCE(benchmark_type, 'candy_logic'),
 		          COALESCE(benchmark_types, ARRAY[COALESCE(benchmark_type, 'candy_logic')]::TEXT[]),
 		          COALESCE(group_ids, '{}'), model, reasoning_effort, tests_per_group,
-		          last_scheduled_at, updated_at, updated_by, user_visible`,
+		          last_scheduled_at, updated_at, updated_by, user_visible,
+		          COALESCE(group_models, '{}'::jsonb)`,
 		cfg.Enabled,
 		cfg.IntervalMinutes,
 		cfg.IntervalMinutes/60,
@@ -130,6 +138,7 @@ func (r *iqDetectionRepository) UpdateConfig(
 		cfg.UpdatedBy,
 		expectedVersion,
 		cfg.UserVisible,
+		groupModelsBytes,
 	).Scan(
 		&updated.Version,
 		&updated.Enabled,
@@ -144,6 +153,7 @@ func (r *iqDetectionRepository) UpdateConfig(
 		&updated.UpdatedAt,
 		&updatedBy,
 		&updated.UserVisible,
+		&rawGroupModels,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, service.ErrIQDetectionConfigConflict
@@ -154,6 +164,7 @@ func (r *iqDetectionRepository) UpdateConfig(
 	if updated.GroupIDs == nil {
 		updated.GroupIDs = []int64{}
 	}
+	updated.GroupModels = unmarshalIQGroupModels(rawGroupModels)
 	if lastSched.Valid {
 		t := lastSched.Time
 		updated.LastScheduledAt = &t
@@ -174,9 +185,10 @@ func (r *iqDetectionRepository) ClaimScheduledWindow(
 	now time.Time,
 ) (*service.IQDetectionConfig, bool, error) {
 	var (
-		cfg       service.IQDetectionConfig
-		lastSched sql.NullTime
-		updatedBy sql.NullInt64
+		cfg            service.IQDetectionConfig
+		lastSched      sql.NullTime
+		updatedBy      sql.NullInt64
+		rawGroupModels []byte
 	)
 	err := r.db.QueryRowContext(ctx, `
 		UPDATE iq_detection_config
@@ -192,7 +204,8 @@ func (r *iqDetectionRepository) ClaimScheduledWindow(
 		          COALESCE(benchmark_type, 'candy_logic'),
 		          COALESCE(benchmark_types, ARRAY[COALESCE(benchmark_type, 'candy_logic')]::TEXT[]),
 		          COALESCE(group_ids, '{}'), model, reasoning_effort, tests_per_group,
-		          last_scheduled_at, updated_at, updated_by, user_visible`,
+		          last_scheduled_at, updated_at, updated_by, user_visible,
+		          COALESCE(group_models, '{}'::jsonb)`,
 		now.UTC(),
 	).Scan(
 		&cfg.Version,
@@ -208,6 +221,7 @@ func (r *iqDetectionRepository) ClaimScheduledWindow(
 		&cfg.UpdatedAt,
 		&updatedBy,
 		&cfg.UserVisible,
+		&rawGroupModels,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
@@ -218,6 +232,7 @@ func (r *iqDetectionRepository) ClaimScheduledWindow(
 	if cfg.GroupIDs == nil {
 		cfg.GroupIDs = []int64{}
 	}
+	cfg.GroupModels = unmarshalIQGroupModels(rawGroupModels)
 	if lastSched.Valid {
 		t := lastSched.Time
 		cfg.LastScheduledAt = &t
@@ -231,6 +246,28 @@ func (r *iqDetectionRepository) ClaimScheduledWindow(
 	cfg.BuiltinPrompt = service.IQDetectionPromptForBenchmark(cfg.BenchmarkType)
 	cfg.BuiltinPrompts = service.BuiltinIQDetectionPrompts()
 	return &cfg, true, nil
+}
+
+func marshalIQGroupModels(groupModels map[int64]string) []byte {
+	if len(groupModels) == 0 {
+		return []byte("{}")
+	}
+	b, err := json.Marshal(groupModels)
+	if err != nil {
+		return []byte("{}")
+	}
+	return b
+}
+
+func unmarshalIQGroupModels(raw []byte) map[int64]string {
+	out := map[int64]string{}
+	if len(raw) == 0 {
+		return out
+	}
+	if err := json.Unmarshal(raw, &out); err != nil || out == nil {
+		return map[int64]string{}
+	}
+	return out
 }
 
 func (r *iqDetectionRepository) CreateRun(ctx context.Context, run *service.IQDetectionRun) error {

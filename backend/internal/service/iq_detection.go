@@ -66,6 +66,7 @@ type IQDetectionConfig struct {
 	BenchmarkType   string            `json:"benchmark_type"`
 	BenchmarkTypes  []string          `json:"benchmark_types"`
 	GroupIDs        []int64           `json:"group_ids"`
+	GroupModels     map[int64]string  `json:"group_models"`
 	Model           string            `json:"model"`
 	ReasoningEffort string            `json:"reasoning_effort"`
 	TestsPerGroup   int               `json:"tests_per_group"`
@@ -132,6 +133,7 @@ type IQDetectionGroupStatus struct {
 	GroupID                 int64                      `json:"group_id"`
 	GroupName               string                     `json:"group_name"`
 	Platform                string                     `json:"platform"`
+	ConfiguredModel         string                     `json:"configured_model,omitempty"`
 	GroupStatus             string                     `json:"group_status"`
 	SchedulableAccountCount int                        `json:"schedulable_account_count"`
 	InFlight                bool                       `json:"in_flight"`
@@ -222,6 +224,7 @@ func DefaultIQDetectionConfig() IQDetectionConfig {
 		BenchmarkType:   IQBenchmarkCandyLogic,
 		BenchmarkTypes:  []string{IQBenchmarkCandyLogic},
 		GroupIDs:        []int64{},
+		GroupModels:     map[int64]string{},
 		Model:           IQDetectionDefaultModel,
 		ReasoningEffort: IQDetectionDefaultEffort,
 		TestsPerGroup:   IQDetectionDefaultTestsPerGroup,
@@ -274,6 +277,11 @@ func NormalizeAndValidateIQDetectionConfig(input IQDetectionConfig) (IQDetection
 	}
 
 	cfg.GroupIDs = deduplicatePositiveInt64s(cfg.GroupIDs)
+	groupModels, err := NormalizeIQGroupModels(cfg.GroupModels)
+	if err != nil {
+		return cfg, err
+	}
+	cfg.GroupModels = groupModels
 	cfg.BuiltinPrompt = IQDetectionPromptForBenchmark(cfg.BenchmarkType)
 	cfg.BuiltinPrompts = BuiltinIQDetectionPrompts()
 	return cfg, nil
@@ -420,6 +428,9 @@ func (s *IQDetectionService) GetConfig(ctx context.Context) (*IQDetectionConfig,
 	if cfg.GroupIDs == nil {
 		cfg.GroupIDs = []int64{}
 	}
+	if cfg.GroupModels == nil {
+		cfg.GroupModels = map[int64]string{}
+	}
 	cfg.BenchmarkTypes = EffectiveIQBenchmarkTypes(cfg)
 	cfg.BenchmarkType = cfg.BenchmarkTypes[0]
 	cfg.BuiltinPrompt = IQDetectionPromptForBenchmark(cfg.BenchmarkType)
@@ -427,7 +438,7 @@ func (s *IQDetectionService) GetConfig(ctx context.Context) (*IQDetectionConfig,
 	return cfg, nil
 }
 
-// UpdateConfig 校验并持久化配置（带乐观锁 version 校验 + 目标分组平台合法性校验）。
+// UpdateConfig 校验并持久化配置（带乐观锁 version 校验 + 目标分组平台合法性校验与分组模型归一化）。
 func (s *IQDetectionService) UpdateConfig(
 	ctx context.Context,
 	input IQDetectionConfig,
@@ -442,17 +453,27 @@ func (s *IQDetectionService) UpdateConfig(
 		return nil, err
 	}
 
+	// 仅保留已选分组的模型映射，清理取消勾选分组的残留配置。
+	prunedModels := make(map[int64]string, len(normalized.GroupIDs))
 	if s.groupRepo != nil && len(normalized.GroupIDs) > 0 {
 		for _, gid := range normalized.GroupIDs {
 			group, getErr := s.groupRepo.GetByIDLite(ctx, gid)
 			if getErr != nil || group == nil {
 				return nil, fmt.Errorf("%w: group %d does not exist", ErrIQDetectionInvalidConfig, gid)
 			}
-			if group.Platform != PlatformOpenAI {
-				return nil, fmt.Errorf("%w: group %q (%d) platform is %s, only openai groups are supported", ErrIQDetectionInvalidConfig, group.Name, gid, group.Platform)
+			if !IsIQDetectionSupportedPlatform(group.Platform) {
+				return nil, fmt.Errorf("%w: group %q (%d) platform is %s, composite and typesafe groups are not supported", ErrIQDetectionInvalidConfig, group.Name, gid, group.Platform)
+			}
+			prunedModels[gid] = ResolveIQDetectionGroupModel(&normalized, gid, group.Platform, "")
+		}
+	} else {
+		for _, gid := range normalized.GroupIDs {
+			if m := strings.TrimSpace(normalized.GroupModels[gid]); m != "" {
+				prunedModels[gid] = m
 			}
 		}
 	}
+	normalized.GroupModels = prunedModels
 
 	if actorUserID > 0 {
 		normalized.UpdatedBy = &actorUserID
@@ -463,6 +484,9 @@ func (s *IQDetectionService) UpdateConfig(
 	}
 	if updated.GroupIDs == nil {
 		updated.GroupIDs = []int64{}
+	}
+	if updated.GroupModels == nil {
+		updated.GroupModels = map[int64]string{}
 	}
 	updated.BenchmarkTypes = EffectiveIQBenchmarkTypes(updated)
 	updated.BenchmarkType = updated.BenchmarkTypes[0]
@@ -538,11 +562,15 @@ func (s *IQDetectionService) GetOverview(ctx context.Context) (*IQDetectionOverv
 		item := IQDetectionGroupStatus{
 			GroupID:               gid,
 			GroupName:             fmt.Sprintf("#%d", gid),
-			Platform:              PlatformOpenAI,
+			Platform:              "",
+			ConfiguredModel:       strings.TrimSpace(cfg.GroupModels[gid]),
 			GroupStatus:           "missing",
 			InFlight:              s.isGroupInFlight(gid),
 			LatestRun:             primaryRun,
 			LatestRunsByBenchmark: benchMap,
+		}
+		if primaryRun != nil && item.Platform == "" {
+			item.Platform = primaryRun.Platform
 		}
 
 		if s.groupRepo != nil {
@@ -550,8 +578,9 @@ func (s *IQDetectionService) GetOverview(ctx context.Context) (*IQDetectionOverv
 				item.GroupName = g.Name
 				item.Platform = g.Platform
 				item.GroupStatus = g.Status
-				if s.accountRepo != nil && g.Platform == PlatformOpenAI {
-					eligible, _ := s.listEligibleGroupAccounts(ctx, g, cfg.Model)
+				item.ConfiguredModel = ResolveIQDetectionGroupModel(cfg, gid, g.Platform, "")
+				if s.accountRepo != nil && IsIQDetectionSupportedPlatform(g.Platform) {
+					eligible, _ := s.listEligibleGroupAccounts(ctx, g, item.ConfiguredModel)
 					item.SchedulableAccountCount = len(eligible)
 				}
 			}
@@ -664,12 +693,9 @@ func (s *IQDetectionService) RunNow(ctx context.Context, input IQDetectionRunNow
 		benchmarkTypes = EffectiveIQBenchmarkTypes(cfg)
 	}
 
-	model := strings.TrimSpace(input.Model)
-	if model == "" {
-		model = cfg.Model
-	}
-	if model == "" {
-		model = IQDetectionDefaultModel
+	overrideModel := strings.TrimSpace(input.Model)
+	if len(overrideModel) > 128 {
+		return nil, fmt.Errorf("%w: model exceeds 128 characters", ErrIQDetectionInvalidConfig)
 	}
 
 	effort := strings.ToLower(strings.TrimSpace(input.ReasoningEffort))
@@ -695,7 +721,7 @@ func (s *IQDetectionService) RunNow(ctx context.Context, input IQDetectionRunNow
 	batchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), IQDetectionBatchExecutionTimeout)
 	defer cancel()
 
-	return s.executeGroupBatch(batchCtx, targetGroupIDs, benchmarkTypes, model, effort, testsPerGroup, IQDetectionTriggerManual)
+	return s.executeGroupBatch(batchCtx, cfg, targetGroupIDs, benchmarkTypes, overrideModel, effort, testsPerGroup, IQDetectionTriggerManual)
 }
 
 // RunScheduledPatrol 由后台定时巡检调用：原子抢占巡检窗口后并发执行配置内所有分组及所有已启用题型。
@@ -712,15 +738,16 @@ func (s *IQDetectionService) RunScheduledPatrol(ctx context.Context, now time.Ti
 		}, true, nil
 	}
 	benchmarkTypes := EffectiveIQBenchmarkTypes(cfg)
-	res, runErr := s.executeGroupBatch(ctx, targetGroupIDs, benchmarkTypes, cfg.Model, cfg.ReasoningEffort, cfg.TestsPerGroup, IQDetectionTriggerScheduled)
+	res, runErr := s.executeGroupBatch(ctx, cfg, targetGroupIDs, benchmarkTypes, "", cfg.ReasoningEffort, cfg.TestsPerGroup, IQDetectionTriggerScheduled)
 	return res, true, runErr
 }
 
 func (s *IQDetectionService) executeGroupBatch(
 	ctx context.Context,
+	cfg *IQDetectionConfig,
 	groupIDs []int64,
 	benchmarkTypes []string,
-	model string,
+	overrideModel string,
 	effort string,
 	testsPerGroup int,
 	triggerType string,
@@ -768,7 +795,7 @@ func (s *IQDetectionService) executeGroupBatch(
 		eg.Go(func() error {
 			defer s.releaseInFlight(tk)
 			effectiveRounds := EffectiveTestsPerGroupForBenchmark(tk.benchmarkType, testsPerGroup)
-			run := s.probeSingleGroup(ctx, tk.groupID, tk.benchmarkType, model, effort, effectiveRounds, triggerType)
+			run := s.probeSingleGroup(ctx, cfg, tk.groupID, tk.benchmarkType, overrideModel, effort, effectiveRounds, triggerType)
 			if s.repo != nil {
 				if createErr := s.repo.CreateRun(ctx, &run); createErr == nil {
 					_ = s.repo.PruneGroupRuns(ctx, tk.groupID, IQDetectionMaxRetentionPerGroup)
@@ -791,9 +818,10 @@ func (s *IQDetectionService) executeGroupBatch(
 
 func (s *IQDetectionService) probeSingleGroup(
 	ctx context.Context,
+	cfg *IQDetectionConfig,
 	groupID int64,
 	benchmarkType string,
-	model string,
+	overrideModel string,
 	effort string,
 	testsPerGroup int,
 	triggerType string,
@@ -806,10 +834,10 @@ func (s *IQDetectionService) probeSingleGroup(
 	run := IQDetectionRun{
 		GroupID:         groupID,
 		GroupName:       fmt.Sprintf("#%d", groupID),
-		Platform:        PlatformOpenAI,
+		Platform:        "",
 		TriggerType:     triggerType,
 		BenchmarkType:   benchmarkType,
-		RequestedModel:  model,
+		RequestedModel:  strings.TrimSpace(overrideModel),
 		ReasoningEffort: effort,
 		TestsCount:      testsPerGroup,
 		Verdict:         IQVerdictError,
@@ -834,12 +862,15 @@ func (s *IQDetectionService) probeSingleGroup(
 	run.GroupName = group.Name
 	run.Platform = group.Platform
 
-	if group.Platform != PlatformOpenAI {
-		run.ErrorMessage = fmt.Sprintf("分组 %q 平台为 %s，仅支持 openai 平台分组", group.Name, group.Platform)
+	if !IsIQDetectionSupportedPlatform(group.Platform) {
+		run.ErrorMessage = fmt.Sprintf("分组 %q 平台为 %s，暂不支持组合分组或非生成式平台智商检测", group.Name, group.Platform)
 		run.CompletedAt = time.Now()
 		run.CreatedAt = run.CompletedAt
 		return run
 	}
+
+	model := ResolveIQDetectionGroupModel(cfg, group.ID, group.Platform, overrideModel)
+	run.RequestedModel = model
 
 	if !group.IsActive() {
 		run.ErrorMessage = fmt.Sprintf("分组 %q 当前未启用（status=%s）", group.Name, group.Status)
@@ -1026,10 +1057,11 @@ func (s *IQDetectionService) listEligibleGroupAccounts(ctx context.Context, grou
 	if s.accountRepo == nil || group == nil {
 		return nil, nil
 	}
-	accounts, err := s.accountRepo.ListSchedulableByGroupIDAndPlatform(ctx, group.ID, PlatformOpenAI)
+	accounts, err := s.accountRepo.ListSchedulableByGroupIDAndPlatform(ctx, group.ID, group.Platform)
 	if err != nil {
 		return nil, err
 	}
+	trimmedModel := strings.TrimSpace(model)
 	eligible := make([]Account, 0, len(accounts))
 	for _, acc := range accounts {
 		if !acc.IsSchedulable() {
@@ -1041,8 +1073,18 @@ func (s *IQDetectionService) listEligibleGroupAccounts(ctx context.Context, grou
 		if group.RequirePrivacySet && !acc.IsPrivacySet() {
 			continue
 		}
-		if strings.TrimSpace(model) != "" && !acc.IsModelSupported(model) {
-			continue
+		if trimmedModel != "" {
+			if !acc.IsModelSupported(trimmedModel) {
+				continue
+			}
+			if acc.IsBedrock() {
+				if _, ok := ResolveBedrockModelID(&acc, trimmedModel); !ok {
+					continue
+				}
+			}
+			if acc.IsOpenCodeGo() && IsOpenCodeUnsupportedModel(acc.GetMappedModel(trimmedModel)) {
+				continue
+			}
 		}
 		eligible = append(eligible, acc)
 	}

@@ -21,22 +21,35 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-const iqDetectionMaxErrorBodyBytes = 64 << 10
+const (
+	iqDetectionMaxErrorBodyBytes = 64 << 10
+	iqDetectionMaxOutputTokens   = 16384
+)
 
-// OpenAIIQDetectionProber 使用与真实网关一致的 Codex OAuth / OpenAI Responses / Chat Completions
-// 出站协议发起智商抽检，不产生 usage_logs 计费记录，也不修改账号调度状态。
+// OpenAIIQDetectionProber 使用与真实网关一致的全平台出站协议发起智商抽检
+// （覆盖 OpenAI/Codex、Anthropic、Gemini、Antigravity、Grok 及多协议国产/聚合供应商），
+// 不产生 usage_logs 计费记录，也不修改账号调度状态。
 type OpenAIIQDetectionProber struct {
-	accountRepo         AccountRepository
-	openaiTokenProvider *OpenAITokenProvider
-	httpUpstream        HTTPUpstream
-	cfg                 *config.Config
-	tlsFPProfileService *TLSFingerprintProfileService
-	pluginManager       *PluginManager
-	agentIdentityWS     agentIdentityWSConnectionInvalidator
-	agentIdentityTaskMu sync.Mutex
+	accountRepo              AccountRepository
+	openaiTokenProvider      *OpenAITokenProvider
+	claudeTokenProvider      *ClaudeTokenProvider
+	geminiTokenProvider      *GeminiTokenProvider
+	grokTokenProvider        *GrokTokenProvider
+	antigravityTokenProvider *AntigravityTokenProvider
+	httpUpstream             HTTPUpstream
+	cfg                      *config.Config
+	settingService           *SettingService
+	tlsFPProfileService      *TLSFingerprintProfileService
+	pluginManager            *PluginManager
+	openaiGatewayService     *OpenAIGatewayService
+	agentIdentityWS          agentIdentityWSConnectionInvalidator
+	agentIdentityTaskMu      sync.Mutex
 }
 
-// NewOpenAIIQDetectionProber 构造 OpenAIIQDetectionProber。
+// MultiPlatformIQDetectionProber 是 OpenAIIQDetectionProber 的多平台语义别名。
+type MultiPlatformIQDetectionProber = OpenAIIQDetectionProber
+
+// NewOpenAIIQDetectionProber 构造仅注入 OpenAI 依赖的探针实例（保留历史构造签名以兼容旧测试）。
 func NewOpenAIIQDetectionProber(
 	accountRepo AccountRepository,
 	openaiTokenProvider *OpenAITokenProvider,
@@ -46,13 +59,50 @@ func NewOpenAIIQDetectionProber(
 	pluginManager *PluginManager,
 	openaiGatewayService *OpenAIGatewayService,
 ) *OpenAIIQDetectionProber {
+	return NewMultiPlatformIQDetectionProber(
+		accountRepo,
+		openaiTokenProvider,
+		nil,
+		nil,
+		nil,
+		nil,
+		httpUpstream,
+		cfg,
+		nil,
+		tlsFPProfileService,
+		pluginManager,
+		openaiGatewayService,
+	)
+}
+
+// NewMultiPlatformIQDetectionProber 构造支持全部具体生成式 LLM 平台的智商检测探针。
+func NewMultiPlatformIQDetectionProber(
+	accountRepo AccountRepository,
+	openaiTokenProvider *OpenAITokenProvider,
+	claudeTokenProvider *ClaudeTokenProvider,
+	geminiTokenProvider *GeminiTokenProvider,
+	grokTokenProvider *GrokTokenProvider,
+	antigravityTokenProvider *AntigravityTokenProvider,
+	httpUpstream HTTPUpstream,
+	cfg *config.Config,
+	settingService *SettingService,
+	tlsFPProfileService *TLSFingerprintProfileService,
+	pluginManager *PluginManager,
+	openaiGatewayService *OpenAIGatewayService,
+) *MultiPlatformIQDetectionProber {
 	p := &OpenAIIQDetectionProber{
-		accountRepo:         accountRepo,
-		openaiTokenProvider: openaiTokenProvider,
-		httpUpstream:        httpUpstream,
-		cfg:                 cfg,
-		tlsFPProfileService: tlsFPProfileService,
-		pluginManager:       pluginManager,
+		accountRepo:              accountRepo,
+		openaiTokenProvider:      openaiTokenProvider,
+		claudeTokenProvider:      claudeTokenProvider,
+		geminiTokenProvider:      geminiTokenProvider,
+		grokTokenProvider:        grokTokenProvider,
+		antigravityTokenProvider: antigravityTokenProvider,
+		httpUpstream:             httpUpstream,
+		cfg:                      cfg,
+		settingService:           settingService,
+		tlsFPProfileService:      tlsFPProfileService,
+		pluginManager:            pluginManager,
+		openaiGatewayService:     openaiGatewayService,
 	}
 	if openaiGatewayService != nil {
 		p.agentIdentityWS = openaiGatewayService
@@ -60,7 +110,7 @@ func NewOpenAIIQDetectionProber(
 	return p
 }
 
-// ProbeAccount 对单个 OpenAI / Codex 账号发起一次标准推理题探测。
+// ProbeAccount 对单个账号按所属平台发起一次无副作用推理题探测。
 func (p *OpenAIIQDetectionProber) ProbeAccount(
 	ctx context.Context,
 	account *Account,
@@ -95,9 +145,17 @@ func (p *OpenAIIQDetectionProber) ProbeAccount(
 		return nil, errors.New("http upstream is not configured")
 	}
 
+	platform := strings.ToLower(strings.TrimSpace(account.Platform))
+	if platform == "" {
+		platform = PlatformOpenAI
+	}
+	if !IsIQDetectionSupportedPlatform(platform) {
+		return nil, fmt.Errorf("unsupported platform %q for iq detection", platform)
+	}
+
 	requestedModel := strings.TrimSpace(model)
 	if requestedModel == "" {
-		requestedModel = openai.DefaultTestModel
+		requestedModel = DefaultIQDetectionModelForPlatform(platform)
 	}
 	mappedModel := account.GetMappedModel(requestedModel)
 
@@ -115,13 +173,29 @@ func (p *OpenAIIQDetectionProber) ProbeAccount(
 		credentialAccount = resolved
 	}
 
-	if credentialAccount.IsOAuth() {
-		return p.probeCodexOAuth(ctx, account, credentialAccount, mappedModel, normalizedEffort, prompt, false)
+	switch platform {
+	case PlatformOpenAI:
+		if credentialAccount.IsOAuth() {
+			return p.probeCodexOAuth(ctx, account, credentialAccount, mappedModel, normalizedEffort, prompt, false)
+		}
+		if credentialAccount.Type == AccountTypeAPIKey {
+			return p.probeOpenAIAPIKey(ctx, account, credentialAccount, mappedModel, normalizedEffort, prompt)
+		}
+		return nil, fmt.Errorf("unsupported account type %q", credentialAccount.Type)
+	case PlatformAnthropic:
+		return p.probeAnthropicAccount(ctx, account, credentialAccount, requestedModel, mappedModel, normalizedEffort, prompt)
+	case PlatformGemini:
+		return p.probeGeminiAccount(ctx, account, credentialAccount, requestedModel, mappedModel, normalizedEffort, prompt)
+	case PlatformAntigravity:
+		return p.probeAntigravityAccount(ctx, account, credentialAccount, requestedModel, mappedModel, normalizedEffort, prompt)
+	case PlatformGrok:
+		return p.probeGrokAccount(ctx, account, credentialAccount, mappedModel, normalizedEffort, prompt)
+	default:
+		if credentialAccount.providerProfile() != nil || account.providerProfile() != nil {
+			return p.probeMultiProtocolAPIKeyAccount(ctx, account, credentialAccount, mappedModel, normalizedEffort, prompt)
+		}
+		return nil, fmt.Errorf("unsupported platform %q for iq detection", platform)
 	}
-	if credentialAccount.Type == AccountTypeAPIKey {
-		return p.probeOpenAIAPIKey(ctx, account, credentialAccount, mappedModel, normalizedEffort, prompt)
-	}
-	return nil, fmt.Errorf("unsupported account type %q", credentialAccount.Type)
 }
 
 func (p *OpenAIIQDetectionProber) probeCodexOAuth(

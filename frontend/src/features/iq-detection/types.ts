@@ -29,6 +29,8 @@ export interface IQDetectionConfig {
   benchmark_type?: IQDetectionBenchmarkType
   benchmark_types?: IQDetectionBenchmarkType[]
   group_ids: number[]
+  /** Per-group probe model overrides keyed by stringified group ID. */
+  group_models?: Record<string, string>
   model: string
   reasoning_effort: IQDetectionEffort
   tests_per_group: number
@@ -94,6 +96,7 @@ export interface IQDetectionGroupStatus {
   group_id: number
   group_name: string
   platform: string
+  configured_model?: string
   group_status: 'active' | 'inactive' | 'missing' | string
   schedulable_account_count: number
   in_flight: boolean

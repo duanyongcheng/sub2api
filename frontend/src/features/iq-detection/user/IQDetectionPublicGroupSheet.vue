@@ -6,12 +6,19 @@
     <header
       class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-edge bg-surface-2 px-4 py-2.5 sm:px-5"
     >
-      <div class="flex min-w-0 items-center gap-2">
+      <div class="flex min-w-0 flex-wrap items-center gap-2">
         <h3 class="truncate text-[14px] font-semibold text-ink" :title="group.group_name">
           {{ group.group_name }}
         </h3>
         <span v-if="group.platform" class="chip shrink-0 !text-[11px] !font-medium">
           {{ platformLabel(group.platform) }}
+        </span>
+        <span
+          v-if="group.configured_model"
+          class="chip shrink-0 font-mono !text-[11px] !font-medium text-ink-2"
+          :data-testid="`iq-public-model-${group.group_id}`"
+        >
+          {{ group.configured_model }}
         </span>
       </div>
       <span
