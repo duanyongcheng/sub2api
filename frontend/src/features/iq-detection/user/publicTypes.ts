@@ -42,6 +42,8 @@ export interface IQDetectionPublicGroup {
   platform: string
   /** Public probe model configured for this group. */
   configured_model?: string
+  /** Benchmarks enabled for this group. */
+  benchmark_types?: string[]
   /** Worst verdict across enabled benchmarks; null until the group has a run. */
   health: IQDetectionVerdict | null
   latest_runs_by_benchmark: Partial<Record<string, IQDetectionPublicRun>>

@@ -23,23 +23,86 @@ export function normalizeBenchmarkType(raw?: string | null): IQDetectionBenchmar
   return raw === 'pelican_svg' ? 'pelican_svg' : 'candy_logic'
 }
 
+export function normalizeBenchmarkList(
+  raw?: readonly string[] | null
+): IQDetectionBenchmarkType[] {
+  if (!raw || raw.length === 0) return []
+  const selected = new Set<IQDetectionBenchmarkType>()
+  for (const item of raw) {
+    if (item === 'candy_logic' || item === 'pelican_svg') {
+      selected.add(item)
+    }
+  }
+  return IQ_DETECTION_BENCHMARK_OPTIONS.filter((b) => selected.has(b))
+}
+
 export function resolveConfigBenchmarkTypes(cfg?: {
   benchmark_types?: readonly string[] | null
   benchmark_type?: string | null
 } | null): IQDetectionBenchmarkType[] {
-  if (cfg?.benchmark_types && cfg.benchmark_types.length > 0) {
-    const selected = new Set<IQDetectionBenchmarkType>()
-    for (const raw of cfg.benchmark_types) {
-      if (raw === 'candy_logic' || raw === 'pelican_svg') {
-        selected.add(raw)
-      }
-    }
-    const ordered = IQ_DETECTION_BENCHMARK_OPTIONS.filter((b) => selected.has(b))
-    if (ordered.length > 0) {
-      return ordered
-    }
+  const ordered = normalizeBenchmarkList(cfg?.benchmark_types)
+  if (ordered.length > 0) {
+    return ordered
   }
   return [normalizeBenchmarkType(cfg?.benchmark_type)]
+}
+
+export function resolveGroupConfigBenchmarks(
+  cfg:
+    | {
+        benchmark_types?: readonly string[] | null
+        benchmark_type?: string | null
+        group_benchmarks?: Record<string, readonly string[]> | null
+      }
+    | null
+    | undefined,
+  groupId: number
+): IQDetectionBenchmarkType[] {
+  const perGroup = normalizeBenchmarkList(cfg?.group_benchmarks?.[String(groupId)])
+  if (perGroup.length > 0) {
+    return perGroup
+  }
+  return resolveConfigBenchmarkTypes(cfg)
+}
+
+export function resolveGroupStatusBenchmarks(
+  group: {
+    group_id: number
+    configured_benchmarks?: readonly string[] | null
+  },
+  cfg?: {
+    benchmark_types?: readonly string[] | null
+    benchmark_type?: string | null
+    group_benchmarks?: Record<string, readonly string[]> | null
+  } | null
+): IQDetectionBenchmarkType[] {
+  const explicit = normalizeBenchmarkList(group.configured_benchmarks)
+  if (explicit.length > 0) {
+    return explicit
+  }
+  return resolveGroupConfigBenchmarks(cfg, group.group_id)
+}
+
+export function resolveUnionConfigBenchmarks(
+  cfg?: {
+    group_ids?: readonly number[] | null
+    benchmark_types?: readonly string[] | null
+    benchmark_type?: string | null
+    group_benchmarks?: Record<string, readonly string[]> | null
+  } | null
+): IQDetectionBenchmarkType[] {
+  const groupIds = cfg?.group_ids ?? []
+  if (groupIds.length === 0) {
+    return resolveConfigBenchmarkTypes(cfg)
+  }
+  const selected = new Set<IQDetectionBenchmarkType>()
+  for (const gid of groupIds) {
+    for (const bench of resolveGroupConfigBenchmarks(cfg, gid)) {
+      selected.add(bench)
+    }
+  }
+  const ordered = IQ_DETECTION_BENCHMARK_OPTIONS.filter((b) => selected.has(b))
+  return ordered.length > 0 ? ordered : resolveConfigBenchmarkTypes(cfg)
 }
 
 export function benchmarkBadgeClasses(type: IQDetectionBenchmarkType): string {

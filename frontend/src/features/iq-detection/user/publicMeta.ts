@@ -1,7 +1,7 @@
 import type { IQDetectionBenchmarkType, IQDetectionVerdict } from '../types'
 import { IQ_DETECTION_BENCHMARK_OPTIONS } from '../verdictMeta'
 import type { DisplayVerdict } from '../verdictMeta'
-import type { IQDetectionPublicOverview, IQDetectionPublicRun } from './publicTypes'
+import type { IQDetectionPublicGroup, IQDetectionPublicOverview, IQDetectionPublicRun } from './publicTypes'
 
 const KNOWN_VERDICTS: readonly IQDetectionVerdict[] = ['normal', 'warning', 'degraded', 'error']
 
@@ -16,8 +16,9 @@ export function toDisplayVerdict(raw: unknown): DisplayVerdict {
 }
 
 /**
- * Benchmarks to present, in canonical order: the enabled ones first, plus any
- * benchmark that still has a latest run (e.g. disabled after it ran).
+ * Benchmarks to present in the top methodology card, in canonical order:
+ * union of overview-level enabled benchmarks, per-group enabled benchmarks,
+ * plus any benchmark that still has a latest run on a visible group.
  */
 export function resolvePublicBenchmarks(
   overview: Pick<IQDetectionPublicOverview, 'benchmark_types' | 'groups'> | null
@@ -28,11 +29,33 @@ export function resolvePublicBenchmarks(
     if (isKnownBenchmark(raw)) selected.add(raw)
   }
   for (const group of overview.groups ?? []) {
+    for (const raw of group.benchmark_types ?? []) {
+      if (isKnownBenchmark(raw)) selected.add(raw)
+    }
     for (const key of Object.keys(group.latest_runs_by_benchmark ?? {})) {
       if (isKnownBenchmark(key)) selected.add(key)
     }
   }
   return IQ_DETECTION_BENCHMARK_OPTIONS.filter((b) => selected.has(b))
+}
+
+/**
+ * Benchmarks to display for an individual visible group. Uses the group's own
+ * configured `benchmark_types` when present, falling back to the overview union
+ * for older payloads without per-group benchmarks.
+ */
+export function resolvePublicGroupBenchmarks(
+  group: Pick<IQDetectionPublicGroup, 'benchmark_types'>,
+  fallbackBenchmarks: readonly IQDetectionBenchmarkType[]
+): IQDetectionBenchmarkType[] {
+  const explicit = new Set<IQDetectionBenchmarkType>()
+  for (const raw of group.benchmark_types ?? []) {
+    if (isKnownBenchmark(raw)) explicit.add(raw)
+  }
+  if (explicit.size > 0) {
+    return IQ_DETECTION_BENCHMARK_OPTIONS.filter((b) => explicit.has(b))
+  }
+  return [...fallbackBenchmarks]
 }
 
 /** 0..100 score for a run, or null when the run produced nothing gradable. */
