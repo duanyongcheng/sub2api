@@ -59,22 +59,23 @@ var (
 
 // IQDetectionConfig 管理端智商检测单例配置。
 type IQDetectionConfig struct {
-	Version         int64             `json:"version"`
-	Enabled         bool              `json:"enabled"`
-	UserVisible     bool              `json:"user_visible"`
-	IntervalMinutes int               `json:"interval_minutes"`
-	BenchmarkType   string            `json:"benchmark_type"`
-	BenchmarkTypes  []string          `json:"benchmark_types"`
-	GroupIDs        []int64           `json:"group_ids"`
-	GroupModels     map[int64]string  `json:"group_models"`
-	Model           string            `json:"model"`
-	ReasoningEffort string            `json:"reasoning_effort"`
-	TestsPerGroup   int               `json:"tests_per_group"`
-	LastScheduledAt *time.Time        `json:"last_scheduled_at"`
-	UpdatedAt       time.Time         `json:"updated_at"`
-	UpdatedBy       *int64            `json:"updated_by"`
-	BuiltinPrompt   string            `json:"builtin_prompt"`
-	BuiltinPrompts  map[string]string `json:"builtin_prompts,omitempty"`
+	Version         int64              `json:"version"`
+	Enabled         bool               `json:"enabled"`
+	UserVisible     bool               `json:"user_visible"`
+	IntervalMinutes int                `json:"interval_minutes"`
+	BenchmarkType   string             `json:"benchmark_type"`
+	BenchmarkTypes  []string           `json:"benchmark_types"`
+	GroupIDs        []int64            `json:"group_ids"`
+	GroupModels     map[int64]string   `json:"group_models"`
+	GroupBenchmarks map[int64][]string `json:"group_benchmarks"`
+	Model           string             `json:"model"`
+	ReasoningEffort string             `json:"reasoning_effort"`
+	TestsPerGroup   int                `json:"tests_per_group"`
+	LastScheduledAt *time.Time         `json:"last_scheduled_at"`
+	UpdatedAt       time.Time          `json:"updated_at"`
+	UpdatedBy       *int64             `json:"updated_by"`
+	BuiltinPrompt   string             `json:"builtin_prompt"`
+	BuiltinPrompts  map[string]string  `json:"builtin_prompts,omitempty"`
 }
 
 // IQDetectionSample 单次抽检请求样本明细。
@@ -134,6 +135,7 @@ type IQDetectionGroupStatus struct {
 	GroupName               string                     `json:"group_name"`
 	Platform                string                     `json:"platform"`
 	ConfiguredModel         string                     `json:"configured_model,omitempty"`
+	ConfiguredBenchmarks    []string                   `json:"configured_benchmarks,omitempty"`
 	GroupStatus             string                     `json:"group_status"`
 	SchedulableAccountCount int                        `json:"schedulable_account_count"`
 	InFlight                bool                       `json:"in_flight"`
@@ -225,6 +227,7 @@ func DefaultIQDetectionConfig() IQDetectionConfig {
 		BenchmarkTypes:  []string{IQBenchmarkCandyLogic},
 		GroupIDs:        []int64{},
 		GroupModels:     map[int64]string{},
+		GroupBenchmarks: map[int64][]string{},
 		Model:           IQDetectionDefaultModel,
 		ReasoningEffort: IQDetectionDefaultEffort,
 		TestsPerGroup:   IQDetectionDefaultTestsPerGroup,
@@ -282,6 +285,11 @@ func NormalizeAndValidateIQDetectionConfig(input IQDetectionConfig) (IQDetection
 		return cfg, err
 	}
 	cfg.GroupModels = groupModels
+	groupBenchmarks, err := NormalizeIQGroupBenchmarks(cfg.GroupBenchmarks)
+	if err != nil {
+		return cfg, err
+	}
+	cfg.GroupBenchmarks = groupBenchmarks
 	cfg.BuiltinPrompt = IQDetectionPromptForBenchmark(cfg.BenchmarkType)
 	cfg.BuiltinPrompts = BuiltinIQDetectionPrompts()
 	return cfg, nil
@@ -431,6 +439,9 @@ func (s *IQDetectionService) GetConfig(ctx context.Context) (*IQDetectionConfig,
 	if cfg.GroupModels == nil {
 		cfg.GroupModels = map[int64]string{}
 	}
+	if cfg.GroupBenchmarks == nil {
+		cfg.GroupBenchmarks = map[int64][]string{}
+	}
 	cfg.BenchmarkTypes = EffectiveIQBenchmarkTypes(cfg)
 	cfg.BenchmarkType = cfg.BenchmarkTypes[0]
 	cfg.BuiltinPrompt = IQDetectionPromptForBenchmark(cfg.BenchmarkType)
@@ -438,7 +449,7 @@ func (s *IQDetectionService) GetConfig(ctx context.Context) (*IQDetectionConfig,
 	return cfg, nil
 }
 
-// UpdateConfig 校验并持久化配置（带乐观锁 version 校验 + 目标分组平台合法性校验与分组模型归一化）。
+// UpdateConfig 校验并持久化配置（带乐观锁 version 校验 + 目标分组平台合法性校验与分组模型/题型归一化）。
 func (s *IQDetectionService) UpdateConfig(
 	ctx context.Context,
 	input IQDetectionConfig,
@@ -453,8 +464,9 @@ func (s *IQDetectionService) UpdateConfig(
 		return nil, err
 	}
 
-	// 仅保留已选分组的模型映射，清理取消勾选分组的残留配置。
+	// 仅保留已选分组的模型与题型映射，清理取消勾选分组的残留配置。
 	prunedModels := make(map[int64]string, len(normalized.GroupIDs))
+	prunedBenchmarks := make(map[int64][]string, len(normalized.GroupIDs))
 	if s.groupRepo != nil && len(normalized.GroupIDs) > 0 {
 		for _, gid := range normalized.GroupIDs {
 			group, getErr := s.groupRepo.GetByIDLite(ctx, gid)
@@ -465,15 +477,23 @@ func (s *IQDetectionService) UpdateConfig(
 				return nil, fmt.Errorf("%w: group %q (%d) platform is %s, composite and typesafe groups are not supported", ErrIQDetectionInvalidConfig, group.Name, gid, group.Platform)
 			}
 			prunedModels[gid] = ResolveIQDetectionGroupModel(&normalized, gid, group.Platform, "")
+			prunedBenchmarks[gid] = ResolveIQDetectionGroupBenchmarks(&normalized, gid)
 		}
 	} else {
 		for _, gid := range normalized.GroupIDs {
 			if m := strings.TrimSpace(normalized.GroupModels[gid]); m != "" {
 				prunedModels[gid] = m
 			}
+			prunedBenchmarks[gid] = ResolveIQDetectionGroupBenchmarks(&normalized, gid)
 		}
 	}
 	normalized.GroupModels = prunedModels
+	normalized.GroupBenchmarks = prunedBenchmarks
+	if len(normalized.GroupIDs) > 0 {
+		normalized.BenchmarkTypes = UnionIQGroupBenchmarks(&normalized)
+		normalized.BenchmarkType = normalized.BenchmarkTypes[0]
+		normalized.BuiltinPrompt = IQDetectionPromptForBenchmark(normalized.BenchmarkType)
+	}
 
 	if actorUserID > 0 {
 		normalized.UpdatedBy = &actorUserID
@@ -487,6 +507,9 @@ func (s *IQDetectionService) UpdateConfig(
 	}
 	if updated.GroupModels == nil {
 		updated.GroupModels = map[int64]string{}
+	}
+	if updated.GroupBenchmarks == nil {
+		updated.GroupBenchmarks = map[int64][]string{}
 	}
 	updated.BenchmarkTypes = EffectiveIQBenchmarkTypes(updated)
 	updated.BenchmarkType = updated.BenchmarkTypes[0]
@@ -522,7 +545,6 @@ func (s *IQDetectionService) GetOverview(ctx context.Context) (*IQDetectionOverv
 		return nil, err
 	}
 
-	enabledBenchmarks := EffectiveIQBenchmarkTypes(cfg)
 	groups := make([]IQDetectionGroupStatus, 0, len(cfg.GroupIDs))
 	summary := IQDetectionOverviewSummary{
 		ConfiguredCount: len(cfg.GroupIDs),
@@ -540,9 +562,11 @@ func (s *IQDetectionService) GetOverview(ctx context.Context) (*IQDetectionOverv
 			}
 		}
 
-		// 选取已启用题型中最近完成的一条作为 LatestRun（若启用题型均未跑过则回退该组整体最近一条）
+		groupBenchmarks := ResolveIQDetectionGroupBenchmarks(cfg, gid)
+
+		// 选取该分组已启用题型中最近完成的一条作为 LatestRun（若启用题型均未跑过则回退该组整体最近一条）
 		var primaryRun *IQDetectionRun
-		for _, bt := range enabledBenchmarks {
+		for _, bt := range groupBenchmarks {
 			if candidate := benchMap[bt]; candidate != nil {
 				if primaryRun == nil || candidate.CompletedAt.After(primaryRun.CompletedAt) || (candidate.CompletedAt.Equal(primaryRun.CompletedAt) && candidate.ID > primaryRun.ID) {
 					primaryRun = candidate
@@ -564,6 +588,7 @@ func (s *IQDetectionService) GetOverview(ctx context.Context) (*IQDetectionOverv
 			GroupName:             fmt.Sprintf("#%d", gid),
 			Platform:              "",
 			ConfiguredModel:       strings.TrimSpace(cfg.GroupModels[gid]),
+			ConfiguredBenchmarks:  append([]string(nil), groupBenchmarks...),
 			GroupStatus:           "missing",
 			InFlight:              s.isGroupInFlight(gid),
 			LatestRun:             primaryRun,
@@ -586,9 +611,9 @@ func (s *IQDetectionService) GetOverview(ctx context.Context) (*IQDetectionOverv
 			}
 		}
 
-		// 按当前启用的题型汇总该组健康状态（双题型同开时取最差结论）
+		// 按该分组当前启用的题型汇总健康状态（双题型同开时取最差结论）
 		var worstVerdict string
-		for _, bt := range enabledBenchmarks {
+		for _, bt := range groupBenchmarks {
 			if r := benchMap[bt]; r != nil {
 				if worstVerdict == "" || verdictSeverityRank(r.Verdict) > verdictSeverityRank(worstVerdict) {
 					worstVerdict = r.Verdict
@@ -675,22 +700,20 @@ func (s *IQDetectionService) RunNow(ctx context.Context, input IQDetectionRunNow
 		return nil, ErrIQDetectionNoGroups
 	}
 
-	var benchmarkTypes []string
+	var overrideBenchmarks []string
 	switch {
 	case len(input.BenchmarkTypes) > 0:
 		validated, valErr := NormalizeAndValidateIQBenchmarkTypes(input.BenchmarkTypes, "")
 		if valErr != nil {
 			return nil, valErr
 		}
-		benchmarkTypes = validated
+		overrideBenchmarks = validated
 	case strings.TrimSpace(input.BenchmarkType) != "":
 		single := strings.ToLower(strings.TrimSpace(input.BenchmarkType))
 		if !IsValidIQBenchmarkType(single) {
 			return nil, fmt.Errorf("%w: benchmark_type must be one of candy_logic, pelican_svg", ErrIQDetectionInvalidConfig)
 		}
-		benchmarkTypes = []string{single}
-	default:
-		benchmarkTypes = EffectiveIQBenchmarkTypes(cfg)
+		overrideBenchmarks = []string{single}
 	}
 
 	overrideModel := strings.TrimSpace(input.Model)
@@ -721,10 +744,10 @@ func (s *IQDetectionService) RunNow(ctx context.Context, input IQDetectionRunNow
 	batchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), IQDetectionBatchExecutionTimeout)
 	defer cancel()
 
-	return s.executeGroupBatch(batchCtx, cfg, targetGroupIDs, benchmarkTypes, overrideModel, effort, testsPerGroup, IQDetectionTriggerManual)
+	return s.executeGroupBatch(batchCtx, cfg, targetGroupIDs, overrideBenchmarks, overrideModel, effort, testsPerGroup, IQDetectionTriggerManual)
 }
 
-// RunScheduledPatrol 由后台定时巡检调用：原子抢占巡检窗口后并发执行配置内所有分组及所有已启用题型。
+// RunScheduledPatrol 由后台定时巡检调用：原子抢占巡检窗口后并发执行配置内各分组及其各自配置的题型。
 func (s *IQDetectionService) RunScheduledPatrol(ctx context.Context, now time.Time) (*IQDetectionRunBatchResult, bool, error) {
 	cfg, claimed, err := s.repo.ClaimScheduledWindow(ctx, now)
 	if err != nil || !claimed || cfg == nil {
@@ -737,8 +760,7 @@ func (s *IQDetectionService) RunScheduledPatrol(ctx context.Context, now time.Ti
 			Runs:                  []IQDetectionRun{},
 		}, true, nil
 	}
-	benchmarkTypes := EffectiveIQBenchmarkTypes(cfg)
-	res, runErr := s.executeGroupBatch(ctx, cfg, targetGroupIDs, benchmarkTypes, "", cfg.ReasoningEffort, cfg.TestsPerGroup, IQDetectionTriggerScheduled)
+	res, runErr := s.executeGroupBatch(ctx, cfg, targetGroupIDs, nil, "", cfg.ReasoningEffort, cfg.TestsPerGroup, IQDetectionTriggerScheduled)
 	return res, true, runErr
 }
 
@@ -746,23 +768,27 @@ func (s *IQDetectionService) executeGroupBatch(
 	ctx context.Context,
 	cfg *IQDetectionConfig,
 	groupIDs []int64,
-	benchmarkTypes []string,
+	overrideBenchmarks []string,
 	overrideModel string,
 	effort string,
 	testsPerGroup int,
 	triggerType string,
 ) (*IQDetectionRunBatchResult, error) {
-	if len(benchmarkTypes) == 0 {
-		benchmarkTypes = []string{IQBenchmarkCandyLogic}
-	}
-
-	claimedTasks := make([]iqInFlightKey, 0, len(groupIDs)*len(benchmarkTypes))
+	claimedTasks := make([]iqInFlightKey, 0, len(groupIDs)*2)
 	executedGroupSet := make(map[int64]struct{}, len(groupIDs))
 	skippedIDs := make([]int64, 0)
 
 	for _, gid := range groupIDs {
+		groupBenchmarks := overrideBenchmarks
+		if len(groupBenchmarks) == 0 {
+			groupBenchmarks = ResolveIQDetectionGroupBenchmarks(cfg, gid)
+		}
+		if len(groupBenchmarks) == 0 {
+			groupBenchmarks = []string{IQBenchmarkCandyLogic}
+		}
+
 		groupClaimed := false
-		for _, bt := range benchmarkTypes {
+		for _, bt := range groupBenchmarks {
 			normBT := NormalizeIQBenchmarkType(bt)
 			key := iqInFlightKey{groupID: gid, benchmarkType: normBT}
 			if s.tryAcquireInFlight(key) {

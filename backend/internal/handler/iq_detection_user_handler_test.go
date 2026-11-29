@@ -25,6 +25,10 @@ type iqUserRepoStub struct {
 func (r *iqUserRepoStub) GetConfig(_ context.Context) (*service.IQDetectionConfig, error) {
 	c := r.cfg
 	c.GroupIDs = append([]int64(nil), r.cfg.GroupIDs...)
+	c.GroupBenchmarks = make(map[int64][]string, len(r.cfg.GroupBenchmarks))
+	for k, v := range r.cfg.GroupBenchmarks {
+		c.GroupBenchmarks[k] = append([]string(nil), v...)
+	}
 	return &c, nil
 }
 

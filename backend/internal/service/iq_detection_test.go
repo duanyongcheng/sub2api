@@ -36,6 +36,7 @@ func (r *iqDetectionRepoMemoryStub) GetConfig(_ context.Context) (*IQDetectionCo
 	copied := r.cfg
 	copied.GroupIDs = append([]int64(nil), r.cfg.GroupIDs...)
 	copied.GroupModels = cloneIQGroupModels(r.cfg.GroupModels)
+	copied.GroupBenchmarks = cloneIQGroupBenchmarks(r.cfg.GroupBenchmarks)
 	return &copied, nil
 }
 
@@ -49,10 +50,12 @@ func (r *iqDetectionRepoMemoryStub) UpdateConfig(_ context.Context, cfg IQDetect
 	cfg.UpdatedAt = time.Now().UTC()
 	cfg.GroupIDs = append([]int64(nil), cfg.GroupIDs...)
 	cfg.GroupModels = cloneIQGroupModels(cfg.GroupModels)
+	cfg.GroupBenchmarks = cloneIQGroupBenchmarks(cfg.GroupBenchmarks)
 	r.cfg = cfg
 	copied := r.cfg
 	copied.GroupIDs = append([]int64(nil), r.cfg.GroupIDs...)
 	copied.GroupModels = cloneIQGroupModels(r.cfg.GroupModels)
+	copied.GroupBenchmarks = cloneIQGroupBenchmarks(r.cfg.GroupBenchmarks)
 	return &copied, nil
 }
 
@@ -67,6 +70,7 @@ func (r *iqDetectionRepoMemoryStub) ClaimScheduledWindow(_ context.Context, now 
 	copied := r.cfg
 	copied.GroupIDs = append([]int64(nil), r.cfg.GroupIDs...)
 	copied.GroupModels = cloneIQGroupModels(r.cfg.GroupModels)
+	copied.GroupBenchmarks = cloneIQGroupBenchmarks(r.cfg.GroupBenchmarks)
 	return &copied, true, nil
 }
 
@@ -811,4 +815,155 @@ func TestIQDetection_SimultaneousDualBenchmarksAndPelicanFixedSingleRound(t *tes
 	require.NotNil(t, ov.Groups[0].LatestRunsByBenchmark[IQBenchmarkCandyLogic])
 	require.NotNil(t, ov.Groups[0].LatestRunsByBenchmark[IQBenchmarkPelicanSVG])
 	require.Equal(t, 1, ov.Summary.NormalCount)
+}
+
+func TestIQDetection_PerGroupBenchmarksConfigPatrolRunAndOverview(t *testing.T) {
+	ctx := context.Background()
+	repo := newIQDetectionRepoMemoryStub()
+	groupRepo := &iqDetectionGroupRepoStub{
+		groups: map[int64]*Group{
+			10: {ID: 10, Name: "candy-only-group", Platform: PlatformOpenAI, Status: StatusActive},
+			20: {ID: 20, Name: "pelican-only-group", Platform: PlatformAnthropic, Status: StatusActive},
+			30: {ID: 30, Name: "dual-group", Platform: PlatformGemini, Status: StatusActive},
+		},
+	}
+	accountRepo := &iqDetectionAccountRepoStub{
+		byGroup: map[int64][]Account{
+			10: {
+				{ID: 101, Name: "oa-1", Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive, Schedulable: true},
+				{ID: 102, Name: "oa-2", Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive, Schedulable: true},
+			},
+			20: {
+				{ID: 201, Name: "cl-1", Platform: PlatformAnthropic, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true},
+			},
+			30: {
+				{ID: 301, Name: "gm-1", Platform: PlatformGemini, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true},
+				{ID: 302, Name: "gm-2", Platform: PlatformGemini, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true},
+			},
+		},
+	}
+
+	failPelicanForGroup10 := false
+	prober := &iqDetectionProberStub{
+		fn: func(_ context.Context, acc *Account, model string, _ string, prompt string) (*IQDetectionProbeResult, error) {
+			if prompt == IQDetectionPelicanPrompt {
+				if failPelicanForGroup10 && acc.Platform == PlatformOpenAI {
+					return &IQDetectionProbeResult{
+						Protocol:      "openai_probe",
+						InputTokens:   50,
+						OutputTokens:  80,
+						ResponseModel: model,
+						AnswerText:    "<html><body>not an svg</body></html>",
+					}, nil
+				}
+				return &IQDetectionProbeResult{
+					Protocol:      acc.Platform + "_probe",
+					InputTokens:   80,
+					OutputTokens:  2200,
+					ResponseModel: model,
+					AnswerText:    sampleRichPelicanHTML(),
+				}, nil
+			}
+			return &IQDetectionProbeResult{
+				Protocol:      acc.Platform + "_probe",
+				InputTokens:   100,
+				OutputTokens:  300,
+				ResponseModel: model,
+				AnswerText:    "最少取出 21 个糖果。",
+			}, nil
+		},
+	}
+
+	svc := NewIQDetectionService(repo, groupRepo, accountRepo, prober)
+
+	// 1. 校验空题型或非法题型被拒绝
+	_, err := svc.UpdateConfig(ctx, IQDetectionConfig{
+		Enabled:         true,
+		IntervalMinutes: 60,
+		GroupIDs:        []int64{10},
+		GroupBenchmarks: map[int64][]string{10: {}},
+		TestsPerGroup:   2,
+	}, 1, 1)
+	require.ErrorIs(t, err, ErrIQDetectionInvalidConfig)
+
+	_, err = svc.UpdateConfig(ctx, IQDetectionConfig{
+		Enabled:         true,
+		IntervalMinutes: 60,
+		GroupIDs:        []int64{10},
+		GroupBenchmarks: map[int64][]string{10: {"bogus"}},
+		TestsPerGroup:   2,
+	}, 1, 1)
+	require.ErrorIs(t, err, ErrIQDetectionInvalidConfig)
+
+	// 2. 为 3 个分组分别配置不同题型，并验证未勾选分组被裁剪、全局 benchmark_types 同步为并集
+	updatedCfg, err := svc.UpdateConfig(ctx, IQDetectionConfig{
+		Enabled:         true,
+		IntervalMinutes: 60,
+		GroupIDs:        []int64{10, 20, 30},
+		GroupBenchmarks: map[int64][]string{
+			10: {IQBenchmarkCandyLogic},
+			20: {IQBenchmarkPelicanSVG},
+			30: {IQBenchmarkPelicanSVG, IQBenchmarkCandyLogic},
+			99: {IQBenchmarkPelicanSVG},
+		},
+		ReasoningEffort: "medium",
+		TestsPerGroup:   2,
+	}, 1, 1)
+	require.NoError(t, err)
+	require.Equal(t, map[int64][]string{
+		10: {IQBenchmarkCandyLogic},
+		20: {IQBenchmarkPelicanSVG},
+		30: {IQBenchmarkCandyLogic, IQBenchmarkPelicanSVG},
+	}, updatedCfg.GroupBenchmarks)
+	require.Equal(t, []string{IQBenchmarkCandyLogic, IQBenchmarkPelicanSVG}, updatedCfg.BenchmarkTypes)
+
+	// 3. 默认手动抽检（不传题型覆盖）应严格按各分组自身配置执行
+	batchRes, err := svc.RunNow(ctx, IQDetectionRunNowInput{})
+	require.NoError(t, err)
+	require.Equal(t, 3, batchRes.ExecutedGroups)
+	require.Len(t, batchRes.Runs, 4) // 10(candy) + 20(pelican) + 30(candy + pelican)
+
+	runMap := map[int64]map[string]IQDetectionRun{}
+	for _, r := range batchRes.Runs {
+		if runMap[r.GroupID] == nil {
+			runMap[r.GroupID] = map[string]IQDetectionRun{}
+		}
+		runMap[r.GroupID][r.BenchmarkType] = r
+	}
+	require.Len(t, runMap[10], 1)
+	require.Equal(t, 2, runMap[10][IQBenchmarkCandyLogic].TestsCount)
+	require.Len(t, runMap[20], 1)
+	require.Equal(t, 1, runMap[20][IQBenchmarkPelicanSVG].TestsCount)
+	require.Len(t, runMap[30], 2)
+	require.Equal(t, 2, runMap[30][IQBenchmarkCandyLogic].TestsCount)
+	require.Equal(t, 1, runMap[30][IQBenchmarkPelicanSVG].TestsCount)
+
+	// 4. 定时巡检同样严格按各分组自身配置执行
+	patrolRes, claimed, err := svc.RunScheduledPatrol(ctx, time.Now().UTC())
+	require.NoError(t, err)
+	require.True(t, claimed)
+	require.Equal(t, 3, patrolRes.ExecutedGroups)
+	require.Len(t, patrolRes.Runs, 4)
+
+	// 5. 临时手动覆盖对组 10 跑一次失败的 pelican_svg，验证：
+	//    - 覆盖调用本身生效
+	//    - 但概览健康度仍只按组 10 已启用的 candy_logic（normal）汇总，不被未启用的 pelican_svg 拖垮
+	failPelicanForGroup10 = true
+	overrideRes, err := svc.RunNow(ctx, IQDetectionRunNowInput{
+		GroupIDs:      []int64{10},
+		BenchmarkType: IQBenchmarkPelicanSVG,
+	})
+	require.NoError(t, err)
+	require.Len(t, overrideRes.Runs, 1)
+	require.Equal(t, IQBenchmarkPelicanSVG, overrideRes.Runs[0].BenchmarkType)
+	require.Equal(t, IQVerdictDegraded, overrideRes.Runs[0].Verdict)
+
+	ov, err := svc.GetOverview(ctx)
+	require.NoError(t, err)
+	require.Len(t, ov.Groups, 3)
+	require.Equal(t, []string{IQBenchmarkCandyLogic}, ov.Groups[0].ConfiguredBenchmarks)
+	require.Equal(t, []string{IQBenchmarkPelicanSVG}, ov.Groups[1].ConfiguredBenchmarks)
+	require.Equal(t, []string{IQBenchmarkCandyLogic, IQBenchmarkPelicanSVG}, ov.Groups[2].ConfiguredBenchmarks)
+	require.Equal(t, 3, ov.Summary.NormalCount)
+	require.Equal(t, 0, ov.Summary.DegradedCount)
 }

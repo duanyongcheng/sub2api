@@ -29,6 +29,10 @@ func (r *handlerIQRepoStub) GetConfig(_ context.Context) (*service.IQDetectionCo
 	for k, v := range r.cfg.GroupModels {
 		c.GroupModels[k] = v
 	}
+	c.GroupBenchmarks = make(map[int64][]string, len(r.cfg.GroupBenchmarks))
+	for k, v := range r.cfg.GroupBenchmarks {
+		c.GroupBenchmarks[k] = append([]string(nil), v...)
+	}
 	return &c, nil
 }
 
@@ -43,6 +47,11 @@ func (r *handlerIQRepoStub) UpdateConfig(_ context.Context, cfg service.IQDetect
 		copiedModels[k] = v
 	}
 	cfg.GroupModels = copiedModels
+	copiedBenchmarks := make(map[int64][]string, len(cfg.GroupBenchmarks))
+	for k, v := range cfg.GroupBenchmarks {
+		copiedBenchmarks[k] = append([]string(nil), v...)
+	}
+	cfg.GroupBenchmarks = copiedBenchmarks
 	r.cfg = cfg
 	c := r.cfg
 	return &c, nil
@@ -436,4 +445,56 @@ func TestIQDetectionHandler_UserVisibleConfigRoundTrip(t *testing.T) {
 	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/admin/iq-detection/config", nil))
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Contains(t, rec.Body.String(), `"user_visible":false`)
+}
+
+func TestIQDetectionHandler_PerGroupBenchmarksRoundTripAndCompat(t *testing.T) {
+	router, repo := setupIQDetectionTestRouter()
+
+	put := func(body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/admin/iq-detection/config", bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. 按分组分别配置题型
+	rec := put(`{
+		"version": 1,
+		"enabled": false,
+		"interval_minutes": 720,
+		"group_ids": [11, 22],
+		"group_benchmarks": {"11": ["candy_logic"], "22": ["pelican_svg"]},
+		"model": "gpt-5.4",
+		"reasoning_effort": "medium",
+		"tests_per_group": 1
+	}`)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, map[int64][]string{
+		11: {service.IQBenchmarkCandyLogic},
+		22: {service.IQBenchmarkPelicanSVG},
+	}, repo.cfg.GroupBenchmarks)
+	require.Equal(t, []string{service.IQBenchmarkCandyLogic, service.IQBenchmarkPelicanSVG}, repo.cfg.BenchmarkTypes)
+
+	// 2. 空数组或非法题型 -> 400
+	rec = put(`{"version": 2, "group_ids": [11], "group_benchmarks": {"11": []}}`)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	rec = put(`{"version": 2, "group_ids": [11], "group_benchmarks": {"11": ["unknown"]}}`)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+
+	// 3. 旧客户端未携带 group_benchmarks 且未改全局题型 -> 保留既有分组题型
+	rec = put(`{"version": 2, "enabled": true, "interval_minutes": 360, "group_ids": [11, 22]}`)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, map[int64][]string{
+		11: {service.IQBenchmarkCandyLogic},
+		22: {service.IQBenchmarkPelicanSVG},
+	}, repo.cfg.GroupBenchmarks)
+
+	// 4. 旧客户端未携带 group_benchmarks 但显式修改全局 benchmark_type -> 按新全局题型覆写
+	rec = put(`{"version": 3, "enabled": true, "interval_minutes": 360, "benchmark_type": "pelican_svg", "group_ids": [11, 22]}`)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, map[int64][]string{
+		11: {service.IQBenchmarkPelicanSVG},
+		22: {service.IQBenchmarkPelicanSVG},
+	}, repo.cfg.GroupBenchmarks)
 }
