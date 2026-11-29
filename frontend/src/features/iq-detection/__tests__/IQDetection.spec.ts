@@ -250,12 +250,11 @@ describe('IQDetectionView', () => {
     expect(wrapper.text()).toContain('智商正常')
     expect(wrapper.text()).not.toContain('518n-2')
 
-    // Trigger single group probe (explicitly sends selected benchmark_type)
+    // Trigger single group probe (defaults to 'configured' per-group benchmarks without override)
     await wrapper.get('[data-testid="iq-run-group-10"]').trigger('click')
     await flushPromises()
     expect(apiMocks.runIQDetectionNow).toHaveBeenCalledWith({
-      group_ids: [10],
-      benchmark_type: 'candy_logic'
+      group_ids: [10]
     })
     expect(storeMocks.showSuccess).toHaveBeenCalled()
 
@@ -267,12 +266,10 @@ describe('IQDetectionView', () => {
     expect(detailText).toContain('答对 (21)')
     expect(detailText).not.toContain('518n-2')
 
-    // Trigger run-all (explicitly sends selected benchmark_type)
+    // Trigger run-all (defaults to 'configured' per-group benchmarks without override)
     await wrapper.get('[data-testid="iq-run-all-btn"]').trigger('click')
     await flushPromises()
-    expect(apiMocks.runIQDetectionNow).toHaveBeenLastCalledWith({
-      benchmark_type: 'candy_logic'
-    })
+    expect(apiMocks.runIQDetectionNow).toHaveBeenLastCalledWith({})
   })
 
   it('surfaces benchmark mismatch bar, shows empty Pelican gallery, and runs pelican_svg explicitly when configured', async () => {
@@ -282,11 +279,13 @@ describe('IQDetectionView', () => {
         ...sampleConfig(),
         enabled: true,
         interval_minutes: 30,
-        benchmark_type: 'pelican_svg'
+        benchmark_type: 'pelican_svg',
+        group_benchmarks: { '10': ['pelican_svg'] }
       },
       groups: [
         {
           ...sampleOverview().groups[0],
+          configured_benchmarks: ['pelican_svg'],
           latest_run: {
             ...sampleRun(),
             trigger_type: 'scheduled',
@@ -306,19 +305,20 @@ describe('IQDetectionView', () => {
     const wrapper = mountView()
     await flushPromises()
 
-    // Syncs manual benchmark select to configured pelican_svg automatically
+    // Defaults manual selector to per-group configured mode
     const benchSelect = wrapper.get('[data-testid="iq-run-benchmark-select"]')
-    expect(benchSelect.attributes('data-value')).toBe('pelican_svg')
-    expect(benchSelect.text()).toContain('鹈鹕 SVG 动画')
+    expect(benchSelect.attributes('data-value')).toBe('configured')
+    expect(benchSelect.text()).toContain('按分组配置')
 
     // Surfaces mismatch triage bar & empty Pelican gallery stage
     expect(wrapper.find('[data-testid="iq-benchmark-mismatch-bar"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="iq-pelican-empty"]').exists()).toBe(true)
 
-    // Clicking sync CTA sends benchmark_type: 'pelican_svg' explicitly
+    // Clicking sync CTA targets the affected group with missing pelican_svg explicitly
     await wrapper.get('[data-testid="iq-sync-benchmark-run-btn"]').trigger('click')
     await flushPromises()
     expect(apiMocks.runIQDetectionNow).toHaveBeenCalledWith({
+      group_ids: [10],
       benchmark_type: 'pelican_svg'
     })
   })
@@ -488,11 +488,14 @@ describe('IQDetectionSettingsPanel', () => {
     expect((apiMocks.updateIQDetectionConfig.mock.calls[1][0] as IQDetectionConfig).interval_minutes).toBe(60)
   })
 
-  it('supports enabling both benchmarks simultaneously and narrowing to pelican_svg with fixed 1x/group note', async () => {
+  it('removes right-side global benchmark cards and supports independent per-group benchmark toggles plus batch fill', async () => {
     const wrapper = mount(IQDetectionSettingsPanel, {
       props: {
         initialConfig: {
           ...sampleConfig(),
+          group_ids: [10],
+          group_models: { '10': 'gpt-5.4' },
+          group_benchmarks: { '10': ['candy_logic'] },
           benchmark_type: 'candy_logic',
           benchmark_types: ['candy_logic'],
           tests_per_group: 3,
@@ -505,22 +508,43 @@ describe('IQDetectionSettingsPanel', () => {
     })
     await flushPromises()
 
-    expect(wrapper.text()).toContain('固定 1 轮/组')
+    // Global right-column benchmark cards must be removed
+    expect(wrapper.find('[data-testid="iq-benchmark-opt-candy_logic"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="iq-benchmark-opt-pelican_svg"]').exists()).toBe(false)
 
-    // Click pelican_svg -> enables BOTH candy_logic + pelican_svg simultaneously
-    await wrapper.get('[data-testid="iq-benchmark-opt-pelican_svg"]').trigger('click')
+    // Group 10 enables pelican_svg alongside candy_logic (dual)
+    await wrapper.get('[data-testid="iq-group-benchmark-10-pelican_svg"]').trigger('click')
+    expect(wrapper.get('[data-testid="iq-group-benchmark-10-candy_logic"]').attributes('aria-checked')).toBe('true')
+    expect(wrapper.get('[data-testid="iq-group-benchmark-10-pelican_svg"]').attributes('aria-checked')).toBe('true')
     expect(wrapper.text()).toContain('结构与动画综合打分')
+
+    // Select Group 15 (Anthropic) -> defaults to candy_logic, then switch it to pelican_svg only
+    await wrapper.get('[data-testid="iq-group-checkbox-15"]').setValue(true)
+    expect(wrapper.get('[data-testid="iq-group-benchmark-15-candy_logic"]').attributes('aria-checked')).toBe('true')
+    expect(wrapper.get('[data-testid="iq-group-benchmark-15-pelican_svg"]').attributes('aria-checked')).toBe('false')
+    await wrapper.get('[data-testid="iq-group-benchmark-15-pelican_svg"]').trigger('click')
+    await wrapper.get('[data-testid="iq-group-benchmark-15-candy_logic"]').trigger('click')
+    expect(wrapper.get('[data-testid="iq-group-benchmark-15-candy_logic"]').attributes('aria-checked')).toBe('false')
+    expect(wrapper.get('[data-testid="iq-group-benchmark-15-pelican_svg"]').attributes('aria-checked')).toBe('true')
+
+    // Trying to uncheck the sole remaining benchmark on Group 15 keeps at least 1 enabled
+    await wrapper.get('[data-testid="iq-group-benchmark-15-pelican_svg"]').trigger('click')
+    expect(wrapper.get('[data-testid="iq-group-benchmark-15-pelican_svg"]').attributes('aria-checked')).toBe('true')
 
     await wrapper.get('[data-testid="iq-save-config-btn"]').trigger('click')
     await flushPromises()
 
     expect(apiMocks.updateIQDetectionConfig).toHaveBeenCalledTimes(1)
-    const dualSubmitted = apiMocks.updateIQDetectionConfig.mock.calls[0][0] as IQDetectionConfig
-    expect(dualSubmitted.benchmark_types).toEqual(['candy_logic', 'pelican_svg'])
-    expect(dualSubmitted.benchmark_type).toBe('candy_logic')
+    const mixedSubmitted = apiMocks.updateIQDetectionConfig.mock.calls[0][0] as IQDetectionConfig
+    expect(mixedSubmitted.group_benchmarks).toEqual({
+      '10': ['candy_logic', 'pelican_svg'],
+      '15': ['pelican_svg']
+    })
+    expect(mixedSubmitted.benchmark_types).toEqual(['candy_logic', 'pelican_svg'])
+    expect(mixedSubmitted.benchmark_type).toBe('candy_logic')
 
-    // Uncheck candy_logic -> narrows to pelican_svg only and displays fixed 1x/group note
-    await wrapper.get('[data-testid="iq-benchmark-opt-candy_logic"]').trigger('click')
+    // Batch-apply Pelican SVG only across all visible selected groups -> displays fixed 1x/group note
+    await wrapper.get('[data-testid="iq-batch-benchmark-pelican_svg"]').trigger('click')
     expect(wrapper.text()).toContain('固定执行 1 轮 / 组')
 
     await wrapper.get('[data-testid="iq-save-config-btn"]').trigger('click')
@@ -528,6 +552,10 @@ describe('IQDetectionSettingsPanel', () => {
 
     expect(apiMocks.updateIQDetectionConfig).toHaveBeenCalledTimes(2)
     const pelicanOnly = apiMocks.updateIQDetectionConfig.mock.calls[1][0] as IQDetectionConfig
+    expect(pelicanOnly.group_benchmarks).toEqual({
+      '10': ['pelican_svg'],
+      '15': ['pelican_svg']
+    })
     expect(pelicanOnly.benchmark_types).toEqual(['pelican_svg'])
     expect(pelicanOnly.benchmark_type).toBe('pelican_svg')
   })
@@ -748,12 +776,12 @@ describe('Pelican SVG benchmark sandbox, gallery, and manual override', () => {
     })
     await flushPromises()
 
-    // Top bar pills show Candy (2 轮/组) and Pelican (1 轮/组), and manual select defaults to 'both'
+    // Top bar pills show Candy (2 轮/组) and Pelican (1 轮/组), and manual select defaults to 'configured'
     expect(wrapper.text()).toContain('2 轮/组')
     expect(wrapper.text()).toContain('1 轮/组')
     const benchSelect = wrapper.get('[data-testid="iq-run-benchmark-select"]')
-    expect(benchSelect.attributes('data-value')).toBe('both')
-    expect(benchSelect.text()).toContain('双题型同步抽检')
+    expect(benchSelect.attributes('data-value')).toBe('configured')
+    expect(benchSelect.text()).toContain('按分组配置')
 
     // Side-by-side table cells render both Candy accuracy (2/2) and Pelican score (92 分)
     expect(wrapper.get('[data-testid="iq-group-candy-detail-10"]').text()).toContain('2/2')
@@ -777,12 +805,113 @@ describe('Pelican SVG benchmark sandbox, gallery, and manual override', () => {
     )
     expect(wrapper.find('[data-testid="iq-history-reset-filters"]').exists()).toBe(true)
 
-    // Clicking Run All in dual mode sends benchmark_types: ['candy_logic', 'pelican_svg']
+    // Clicking Run All in default 'configured' mode omits benchmark override so backend runs each group's benchmarks
     await wrapper.get('[data-testid="iq-run-all-btn"]').trigger('click')
     await flushPromises()
-    expect(apiMocks.runIQDetectionNow).toHaveBeenCalledWith({
+    expect(apiMocks.runIQDetectionNow).toHaveBeenCalledWith({})
+
+    // Temporarily overriding manual select to 'both' sends explicit benchmark_types
+    await benchSelect.get('.select-trigger').trigger('click')
+    await flushPromises()
+    const bothOpt = document.body.querySelector<HTMLElement>(
+      '.select-dropdown-portal [data-option-value="both"]'
+    )
+    expect(bothOpt).not.toBeNull()
+    bothOpt!.click()
+    await flushPromises()
+    await wrapper.get('[data-testid="iq-run-all-btn"]').trigger('click')
+    await flushPromises()
+    expect(apiMocks.runIQDetectionNow).toHaveBeenLastCalledWith({
       benchmark_types: ['candy_logic', 'pelican_svg']
     })
+    wrapper.unmount()
+  })
+
+  it('renders mixed per-group benchmarks side by side with clear disabled markers and accurate mismatch detection', async () => {
+    const candyRun: IQDetectionRun = {
+      ...sampleRun(),
+      id: 970,
+      group_id: 10,
+      group_name: 'Candy Pool',
+      benchmark_type: 'candy_logic'
+    }
+    const pelicanRun: IQDetectionRun = {
+      ...samplePelicanRun(),
+      id: 971,
+      group_id: 20,
+      group_name: 'Pelican Pool',
+      platform: 'anthropic',
+      benchmark_type: 'pelican_svg'
+    }
+
+    apiMocks.getIQDetectionOverview.mockResolvedValue({
+      config: {
+        ...sampleConfig(),
+        group_ids: [10, 20],
+        group_benchmarks: {
+          '10': ['candy_logic'],
+          '20': ['pelican_svg']
+        },
+        benchmark_types: ['candy_logic', 'pelican_svg']
+      },
+      summary: {
+        configured_count: 2,
+        tested_count: 2,
+        normal_count: 2,
+        warning_count: 0,
+        degraded_count: 0,
+        error_count: 0,
+        untested_count: 0
+      },
+      groups: [
+        {
+          group_id: 10,
+          group_name: 'Candy Pool',
+          platform: 'openai',
+          configured_model: 'gpt-5.4',
+          configured_benchmarks: ['candy_logic'],
+          group_status: 'active',
+          schedulable_account_count: 3,
+          in_flight: false,
+          latest_run: candyRun,
+          latest_runs_by_benchmark: { candy_logic: candyRun }
+        },
+        {
+          group_id: 20,
+          group_name: 'Pelican Pool',
+          platform: 'anthropic',
+          configured_model: 'claude-opus-4-6',
+          configured_benchmarks: ['pelican_svg'],
+          group_status: 'active',
+          schedulable_account_count: 2,
+          in_flight: false,
+          latest_run: pelicanRun,
+          latest_runs_by_benchmark: { pelican_svg: pelicanRun }
+        }
+      ]
+    })
+
+    const wrapper = mount(IQDetectionView, {
+      global: {
+        stubs: {
+          AppLayout: AppLayoutStub,
+          BaseDialog: BaseDialogStub
+        }
+      }
+    })
+    await flushPromises()
+
+    // Both groups satisfied their own configured benchmark -> NO false mismatch banner
+    expect(wrapper.find('[data-testid="iq-benchmark-mismatch-bar"]').exists()).toBe(false)
+
+    // Group 10 shows Candy run and Pelican "— 未启用"; Group 20 shows Candy "— 未启用" and Pelican score
+    expect(wrapper.get('[data-testid="iq-group-candy-detail-10"]').text()).toContain('1/1')
+    expect(wrapper.get('[data-testid="iq-group-pelican-disabled-10"]').text()).toContain('未启用')
+    expect(wrapper.get('[data-testid="iq-group-candy-disabled-20"]').text()).toContain('未启用')
+    expect(wrapper.get('[data-testid="iq-group-pelican-detail-20"]').text()).toContain('92 分')
+
+    // Top bar pills show group counts for mixed benchmark configs
+    expect(wrapper.text()).toContain('1 组')
     wrapper.unmount()
   })
 })

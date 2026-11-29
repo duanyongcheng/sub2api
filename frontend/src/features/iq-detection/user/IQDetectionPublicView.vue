@@ -226,7 +226,7 @@
             v-else
             :key="group.group_id"
             :group="group"
-            :benchmarks="benchmarks"
+            :benchmarks="groupBenchmarks(group)"
             :trends="trends[group.group_id] ?? {}"
           />
         </section>
@@ -252,8 +252,8 @@ import {
   isRequestCancelled,
   listIQDetectionPublicRuns
 } from './publicApi'
-import type { IQDetectionPublicOverview, IQDetectionPublicRun } from './publicTypes'
-import { resolvePublicBenchmarks } from './publicMeta'
+import type { IQDetectionPublicGroup, IQDetectionPublicOverview, IQDetectionPublicRun } from './publicTypes'
+import { resolvePublicBenchmarks, resolvePublicGroupBenchmarks } from './publicMeta'
 import { useIQDetectionVisibility } from './useIQDetectionVisibility'
 import IQDetectionPublicGroupSheet, { type PublicTrendSlice } from './IQDetectionPublicGroupSheet.vue'
 import IQDetectionPublicGallery from './IQDetectionPublicGallery.vue'
@@ -276,6 +276,10 @@ let controller: AbortController | null = null
 let disposed = false
 
 const benchmarks = computed(() => resolvePublicBenchmarks(overview.value))
+
+function groupBenchmarks(group: IQDetectionPublicGroup): IQDetectionBenchmarkType[] {
+  return resolvePublicGroupBenchmarks(group, benchmarks.value)
+}
 
 const aboutModelLabel = computed(() => {
   const models = new Set<string>()
@@ -301,14 +305,19 @@ const cadenceLabel = computed(() => {
 
 const galleryRuns = computed<IQDetectionPublicRun[]>(() =>
   (overview.value?.groups ?? [])
+    .filter((g) => groupBenchmarks(g).includes('pelican_svg'))
     .map((g) => g.latest_runs_by_benchmark?.pelican_svg)
     .filter((run): run is IQDetectionPublicRun => !!run)
+)
+
+const anyGroupEnablesPelican = computed(() =>
+  (overview.value?.groups ?? []).some((g) => groupBenchmarks(g).includes('pelican_svg'))
 )
 
 const showGallery = computed(
   () =>
     (overview.value?.groups.length ?? 0) > 0 &&
-    (benchmarks.value.includes('pelican_svg') || galleryRuns.value.length > 0)
+    (anyGroupEnablesPelican.value || galleryRuns.value.length > 0)
 )
 
 async function load(): Promise<void> {
@@ -352,7 +361,7 @@ async function loadTrends(owner: AbortController): Promise<void> {
   const jobs: Array<{ groupId: number; bench: IQDetectionBenchmarkType }> = []
   for (const group of data.groups) {
     const slices: Partial<Record<IQDetectionBenchmarkType, PublicTrendSlice>> = {}
-    for (const bench of benchmarks.value) {
+    for (const bench of groupBenchmarks(group)) {
       const hasRun = !!group.latest_runs_by_benchmark?.[bench]
       // A benchmark that never ran for this group has no history to fetch.
       slices[bench] = { runs: [], state: hasRun ? 'loading' : 'ready' }

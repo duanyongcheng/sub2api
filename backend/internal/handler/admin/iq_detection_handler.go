@@ -87,10 +87,11 @@ func (h *IQDetectionHandler) GetConfig(c *gin.Context) {
 func (h *IQDetectionHandler) UpdateConfig(c *gin.Context) {
 	var req struct {
 		service.IQDetectionConfig
-		IntervalMinutesPtr  *int             `json:"interval_minutes"`
-		LegacyIntervalHours *int             `json:"interval_hours"`
-		UserVisiblePtr      *bool            `json:"user_visible"`
-		GroupModelsPtr      map[int64]string `json:"group_models"`
+		IntervalMinutesPtr  *int               `json:"interval_minutes"`
+		LegacyIntervalHours *int               `json:"interval_hours"`
+		UserVisiblePtr      *bool              `json:"user_visible"`
+		GroupModelsPtr      map[int64]string   `json:"group_models"`
+		GroupBenchmarksPtr  map[int64][]string `json:"group_benchmarks"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, "invalid iq detection config payload")
@@ -136,6 +137,24 @@ func (h *IQDetectionHandler) UpdateConfig(c *gin.Context) {
 				copied[k] = v
 			}
 			input.GroupModels = copied
+		}
+	}
+	if req.GroupBenchmarksPtr != nil {
+		input.GroupBenchmarks = req.GroupBenchmarksPtr
+	} else {
+		// 旧版前端未携带 group_benchmarks 时：仅在未显式修改全局题型时保留既有分组题型映射；
+		// 若旧客户端显式切换了全局 benchmark_type / benchmark_types，则交由服务层按新全局题型重新解析。
+		cur, err := loadCurrent()
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		if len(cur.GroupBenchmarks) > 0 && !didLegacyGlobalBenchmarksChange(cur, input.BenchmarkTypes, input.BenchmarkType) {
+			copied := make(map[int64][]string, len(cur.GroupBenchmarks))
+			for k, v := range cur.GroupBenchmarks {
+				copied[k] = append([]string(nil), v...)
+			}
+			input.GroupBenchmarks = copied
 		}
 	}
 	switch {
@@ -240,4 +259,24 @@ func (h *IQDetectionHandler) RunNow(c *gin.Context) {
 		return
 	}
 	response.Success(c, result)
+}
+
+func didLegacyGlobalBenchmarksChange(cur *service.IQDetectionConfig, reqTypes []string, reqSingle string) bool {
+	if len(reqTypes) == 0 && strings.TrimSpace(reqSingle) == "" {
+		return false
+	}
+	requested, err := service.NormalizeAndValidateIQBenchmarkTypes(reqTypes, reqSingle)
+	if err != nil {
+		return true
+	}
+	existing := service.EffectiveIQBenchmarkTypes(cur)
+	if len(requested) != len(existing) {
+		return true
+	}
+	for i := range requested {
+		if requested[i] != existing[i] {
+			return true
+		}
+	}
+	return false
 }

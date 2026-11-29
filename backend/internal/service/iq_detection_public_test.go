@@ -358,3 +358,40 @@ func TestIQDetectionPublic_UserVisibleConfigRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(raw), `"user_visible":true`)
 }
+
+func TestIQDetectionPublic_PerGroupBenchmarksAndHealthScoping(t *testing.T) {
+	svc, repo := newIQDetectionPublicTestService(t, true)
+	// 组 10 仅启用 candy_logic（已有 candy=normal 与历史 pelican=warning）
+	// 组 20 仅启用 pelican_svg（仅有历史 candy=degraded，pelican 尚未运行）
+	// 组 30（用户不可见）启用双题型
+	repo.cfg.GroupBenchmarks = map[int64][]string{
+		10: {IQBenchmarkCandyLogic},
+		20: {IQBenchmarkPelicanSVG},
+		30: {IQBenchmarkCandyLogic, IQBenchmarkPelicanSVG},
+	}
+
+	ctx := context.Background()
+	overview, err := svc.GetPublicOverview(ctx, iqPublicAllowedGroups())
+	require.NoError(t, err)
+	require.Equal(t, []string{IQBenchmarkCandyLogic, IQBenchmarkPelicanSVG}, overview.BenchmarkTypes)
+	require.Len(t, overview.Groups, 2)
+
+	// 组 10 仅启用 candy_logic，因此健康度仅取 candy（normal），不被历史 pelican warning 影响
+	g10 := overview.Groups[0]
+	require.Equal(t, []string{IQBenchmarkCandyLogic}, g10.BenchmarkTypes)
+	require.NotNil(t, g10.Health)
+	require.Equal(t, IQVerdictNormal, *g10.Health)
+
+	// 组 20 仅启用 pelican_svg
+	g20 := overview.Groups[1]
+	require.Equal(t, []string{IQBenchmarkPelicanSVG}, g20.BenchmarkTypes)
+
+	// 仅对组 10 有权限的用户，顶层 overview.benchmark_types 仅包含可见分组实际启用的题型（candy_logic）
+	narrowOverview, err := svc.GetPublicOverview(ctx, []Group{{ID: 10, Name: "Visible A", Platform: PlatformOpenAI}})
+	require.NoError(t, err)
+	require.Equal(t, []string{IQBenchmarkCandyLogic}, narrowOverview.BenchmarkTypes)
+	require.Len(t, narrowOverview.Groups, 1)
+	require.Equal(t, []string{IQBenchmarkCandyLogic}, narrowOverview.Groups[0].BenchmarkTypes)
+	requireIQDetectionNoHiddenFields(t, overview)
+	requireIQDetectionNoHiddenFields(t, narrowOverview)
+}

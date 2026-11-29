@@ -189,7 +189,7 @@ func NormalizeAndValidateIQBenchmarkTypes(rawTypes []string, legacySingle string
 	return []string{single}, nil
 }
 
-// EffectiveIQBenchmarkTypes 返回配置中实际生效的题型列表（兜底至少包含一项合法题型）。
+// EffectiveIQBenchmarkTypes 返回配置中实际生效的全局题型列表（兜底至少包含一项合法题型）。
 func EffectiveIQBenchmarkTypes(cfg *IQDetectionConfig) []string {
 	if cfg == nil {
 		return []string{IQBenchmarkCandyLogic}
@@ -199,6 +199,70 @@ func EffectiveIQBenchmarkTypes(cfg *IQDetectionConfig) []string {
 		return []string{IQBenchmarkCandyLogic}
 	}
 	return types
+}
+
+// NormalizeIQGroupBenchmarks 归一化并校验按分组配置的评测题型映射（每组至少 1 项合法题型，按规范顺序去重）。
+func NormalizeIQGroupBenchmarks(raw map[int64][]string) (map[int64][]string, error) {
+	out := make(map[int64][]string, len(raw))
+	for gid, list := range raw {
+		if gid <= 0 {
+			continue
+		}
+		if len(list) == 0 {
+			return nil, fmt.Errorf("%w: group %d must enable at least one benchmark", ErrIQDetectionInvalidConfig, gid)
+		}
+		norm, err := NormalizeAndValidateIQBenchmarkTypes(list, "")
+		if err != nil {
+			return nil, fmt.Errorf("%w: group %d: %v", ErrIQDetectionInvalidConfig, gid, err)
+		}
+		out[gid] = norm
+	}
+	return out, nil
+}
+
+// ResolveIQDetectionGroupBenchmarks 解析单个分组实际启用的题型列表。
+// 优先级：group_benchmarks[groupID] > 全局 benchmark_types / benchmark_type 兼容回退。
+func ResolveIQDetectionGroupBenchmarks(cfg *IQDetectionConfig, groupID int64) []string {
+	if cfg != nil && len(cfg.GroupBenchmarks) > 0 {
+		if raw, ok := cfg.GroupBenchmarks[groupID]; ok && len(raw) > 0 {
+			if norm, err := NormalizeAndValidateIQBenchmarkTypes(raw, ""); err == nil && len(norm) > 0 {
+				return norm
+			}
+		}
+	}
+	return EffectiveIQBenchmarkTypes(cfg)
+}
+
+// UnionIQGroupBenchmarks 计算当前已选分组实际启用的所有题型并集（按规范顺序）。
+// 当尚未选择任何分组时回退到全局 EffectiveIQBenchmarkTypes(cfg)。
+func UnionIQGroupBenchmarks(cfg *IQDetectionConfig) []string {
+	if cfg == nil || len(cfg.GroupIDs) == 0 {
+		return EffectiveIQBenchmarkTypes(cfg)
+	}
+	selected := make(map[string]struct{}, 2)
+	for _, gid := range cfg.GroupIDs {
+		for _, bt := range ResolveIQDetectionGroupBenchmarks(cfg, gid) {
+			selected[bt] = struct{}{}
+		}
+	}
+	ordered := make([]string, 0, 2)
+	for _, canonical := range []string{IQBenchmarkCandyLogic, IQBenchmarkPelicanSVG} {
+		if _, ok := selected[canonical]; ok {
+			ordered = append(ordered, canonical)
+		}
+	}
+	if len(ordered) == 0 {
+		return EffectiveIQBenchmarkTypes(cfg)
+	}
+	return ordered
+}
+
+func cloneIQGroupBenchmarks(src map[int64][]string) map[int64][]string {
+	out := make(map[int64][]string, len(src))
+	for k, v := range src {
+		out[k] = append([]string(nil), v...)
+	}
+	return out
 }
 
 // EffectiveTestsPerGroupForBenchmark 计算指定题型的实际抽检轮数：鹈鹕 SVG 动画恒定固定为 1 轮/组，抽检轮数仅对黑袋摸糖题生效。

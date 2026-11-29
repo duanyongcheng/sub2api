@@ -59,11 +59,12 @@ type IQDetectionPublicRun struct {
 
 // IQDetectionPublicGroup 用户侧概览中的单个分组。
 type IQDetectionPublicGroup struct {
-	GroupID         int64   `json:"group_id"`
-	GroupName       string  `json:"group_name"`
-	Platform        string  `json:"platform"`
-	ConfiguredModel string  `json:"configured_model,omitempty"`
-	Health          *string `json:"health"`
+	GroupID         int64    `json:"group_id"`
+	GroupName       string   `json:"group_name"`
+	Platform        string   `json:"platform"`
+	ConfiguredModel string   `json:"configured_model,omitempty"`
+	BenchmarkTypes  []string `json:"benchmark_types,omitempty"`
+	Health          *string  `json:"health"`
 	// LatestRunsByBenchmark 每个有记录的题型对应的最新一条记录（恒为非 nil 对象）。
 	LatestRunsByBenchmark map[string]*IQDetectionPublicRun `json:"latest_runs_by_benchmark"`
 }
@@ -177,9 +178,8 @@ func (s *IQDetectionService) GetPublicOverview(ctx context.Context, allowedGroup
 	}
 
 	groupIDs, visible := visiblePublicGroups(cfg, allowedGroups)
-	enabledBenchmarks := EffectiveIQBenchmarkTypes(cfg)
 	out := &IQDetectionPublicOverview{
-		BenchmarkTypes:  append([]string(nil), enabledBenchmarks...),
+		BenchmarkTypes:  UnionIQGroupBenchmarks(cfg),
 		IntervalMinutes: cfg.IntervalMinutes,
 		Model:           cfg.Model,
 		ReasoningEffort: cfg.ReasoningEffort,
@@ -195,13 +195,19 @@ func (s *IQDetectionService) GetPublicOverview(ctx context.Context, allowedGroup
 		return nil, err
 	}
 
+	visibleBenchmarkSet := make(map[string]struct{}, 2)
 	for _, gid := range groupIDs {
 		g := visible[gid]
+		groupBenchmarks := ResolveIQDetectionGroupBenchmarks(cfg, gid)
+		for _, bt := range groupBenchmarks {
+			visibleBenchmarkSet[bt] = struct{}{}
+		}
 		item := IQDetectionPublicGroup{
 			GroupID:               gid,
 			GroupName:             g.Name,
 			Platform:              g.Platform,
 			ConfiguredModel:       ResolveIQDetectionGroupModel(cfg, gid, g.Platform, ""),
+			BenchmarkTypes:        append([]string(nil), groupBenchmarks...),
 			LatestRunsByBenchmark: map[string]*IQDetectionPublicRun{},
 		}
 		if item.GroupName == "" {
@@ -221,9 +227,9 @@ func (s *IQDetectionService) GetPublicOverview(ctx context.Context, allowedGroup
 			}
 		}
 
-		// 与管理端概览一致：按当前启用题型取最差结论；启用题型均无记录时回退该组最近一条。
+		// 与管理端概览一致：按该分组当前启用题型取最差结论；启用题型均无记录时回退该组最近一条。
 		var worst string
-		for _, bt := range enabledBenchmarks {
+		for _, bt := range groupBenchmarks {
 			if r := item.LatestRunsByBenchmark[bt]; r != nil {
 				if worst == "" || verdictSeverityRank(r.Verdict) > verdictSeverityRank(worst) {
 					worst = r.Verdict
@@ -239,6 +245,17 @@ func (s *IQDetectionService) GetPublicOverview(ctx context.Context, allowedGroup
 		}
 
 		out.Groups = append(out.Groups, item)
+	}
+	if len(visibleBenchmarkSet) > 0 {
+		visibleOrdered := make([]string, 0, 2)
+		for _, canonical := range []string{IQBenchmarkCandyLogic, IQBenchmarkPelicanSVG} {
+			if _, ok := visibleBenchmarkSet[canonical]; ok {
+				visibleOrdered = append(visibleOrdered, canonical)
+			}
+		}
+		if len(visibleOrdered) > 0 {
+			out.BenchmarkTypes = visibleOrdered
+		}
 	}
 	// 当所有用户可见分组均使用同一个探测模型时，同步更新顶层 model 摘要以保持一致。
 	if len(out.Groups) > 0 {

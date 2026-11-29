@@ -153,6 +153,50 @@
                 </span>
               </button>
             </div>
+
+            <!-- Batch per-group benchmark helper for currently visible selected groups -->
+            <div
+              v-if="selectedVisibleGroupIds.length > 0"
+              class="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-edge/70 pt-2.5 text-[11px]"
+              data-testid="iq-batch-benchmark-bar"
+            >
+              <span class="font-medium text-ink-2">
+                {{
+                  t('iqDetection.settings.batchBenchmarkLabel', {
+                    count: selectedVisibleGroupIds.length
+                  })
+                }}
+              </span>
+              <div class="flex flex-wrap items-center gap-1">
+                <button
+                  type="button"
+                  data-testid="iq-batch-benchmark-candy_logic"
+                  class="inline-flex items-center gap-1 rounded-md border border-edge bg-surface px-2 py-0.5 text-[11px] font-medium text-ink-2 transition-colors hover:border-primary-500/60 hover:text-primary-700 dark:hover:text-primary-300"
+                  @click="applyBatchBenchmarks('candy_logic')"
+                >
+                  <Icon name="brain" size="xs" />
+                  <span>{{ t('iqDetection.benchmark.candy_logic') }}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="iq-batch-benchmark-pelican_svg"
+                  class="inline-flex items-center gap-1 rounded-md border border-edge bg-surface px-2 py-0.5 text-[11px] font-medium text-ink-2 transition-colors hover:border-primary-500/60 hover:text-primary-700 dark:hover:text-primary-300"
+                  @click="applyBatchBenchmarks('pelican_svg')"
+                >
+                  <Icon name="sparkles" size="xs" />
+                  <span>{{ t('iqDetection.benchmark.pelican_svg') }}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="iq-batch-benchmark-both"
+                  class="inline-flex items-center gap-1 rounded-md border border-edge bg-surface px-2 py-0.5 text-[11px] font-medium text-ink-2 transition-colors hover:border-primary-500/60 hover:text-primary-700 dark:hover:text-primary-300"
+                  @click="applyBatchBenchmarks('both')"
+                >
+                  <Icon name="grid" size="xs" />
+                  <span>{{ t('iqDetection.settings.batchBenchmarkBoth') }}</span>
+                </button>
+              </div>
+            </div>
           </div>
 
           <div class="max-h-[620px] overflow-y-auto p-4 sm:p-5">
@@ -243,45 +287,109 @@
                   </div>
                 </label>
 
-                <!-- Per-group independent probe model editor -->
+                <!-- Per-group independent probe model & benchmark editor -->
                 <div
                   v-if="selectedSet.has(group.id)"
-                  class="space-y-1.5 border-t border-primary-500/20 bg-surface/80 px-2.5 pb-2.5 pt-2 dark:bg-surface/40"
+                  class="space-y-2 border-t border-primary-500/20 bg-surface/80 px-2.5 pb-2.5 pt-2 dark:bg-surface/40"
                 >
-                  <div class="flex items-center justify-between gap-2">
-                    <label
-                      :for="`iq-group-model-${group.id}`"
-                      class="text-[11px] font-semibold text-ink-2"
-                    >
-                      {{ t('iqDetection.settings.groupModelLabel') }}
-                    </label>
+                  <div class="space-y-1.5">
+                    <div class="flex items-center justify-between gap-2">
+                      <label
+                        :for="`iq-group-model-${group.id}`"
+                        class="text-[11px] font-semibold text-ink-2"
+                      >
+                        {{ t('iqDetection.settings.groupModelLabel') }}
+                      </label>
+                    </div>
+                    <input
+                      :id="`iq-group-model-${group.id}`"
+                      :data-testid="`iq-group-model-input-${group.id}`"
+                      type="text"
+                      maxlength="128"
+                      :value="getGroupModel(group.id, group.platform)"
+                      :placeholder="defaultIQDetectionModelForPlatform(group.platform, draft.model)"
+                      class="h-7 w-full rounded-md border border-edge-strong bg-surface px-2 font-mono text-[11.5px] text-ink placeholder:text-ink-3 focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500/15"
+                      @input="setGroupModel(group.id, ($event.target as HTMLInputElement).value)"
+                    />
+                    <div class="flex flex-wrap items-center gap-1">
+                      <button
+                        v-for="preset in getIQDetectionPlatformModelPresets(group.platform)"
+                        :key="`${group.id}-${preset}`"
+                        type="button"
+                        :data-testid="`iq-group-model-preset-${group.id}-${preset}`"
+                        class="rounded px-1.5 py-0.5 font-mono text-[10.5px] font-medium transition-colors"
+                        :class="
+                          getGroupModel(group.id, group.platform) === preset
+                            ? 'bg-primary-600 text-white'
+                            : 'bg-surface-3 text-ink-2 hover:text-ink'
+                        "
+                        @click="setGroupModel(group.id, preset)"
+                      >
+                        {{ preset }}
+                      </button>
+                    </div>
                   </div>
-                  <input
-                    :id="`iq-group-model-${group.id}`"
-                    :data-testid="`iq-group-model-input-${group.id}`"
-                    type="text"
-                    maxlength="128"
-                    :value="getGroupModel(group.id, group.platform)"
-                    :placeholder="defaultIQDetectionModelForPlatform(group.platform, draft.model)"
-                    class="h-7 w-full rounded-md border border-edge-strong bg-surface px-2 font-mono text-[11.5px] text-ink placeholder:text-ink-3 focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500/15"
-                    @input="setGroupModel(group.id, ($event.target as HTMLInputElement).value)"
-                  />
-                  <div class="flex flex-wrap items-center gap-1">
-                    <button
-                      v-for="preset in getIQDetectionPlatformModelPresets(group.platform)"
-                      :key="`${group.id}-${preset}`"
-                      type="button"
-                      :data-testid="`iq-group-model-preset-${group.id}-${preset}`"
-                      class="rounded px-1.5 py-0.5 font-mono text-[10.5px] font-medium transition-colors"
-                      :class="
-                        getGroupModel(group.id, group.platform) === preset
-                          ? 'bg-primary-600 text-white'
-                          : 'bg-surface-3 text-ink-2 hover:text-ink'
-                      "
-                      @click="setGroupModel(group.id, preset)"
+
+                  <div class="space-y-1.5 border-t border-edge/60 pt-2">
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="text-[11px] font-semibold text-ink-2">
+                        {{ t('iqDetection.settings.groupBenchmarksLabel') }}
+                      </span>
+                      <span class="text-[10.5px] text-ink-3">
+                        {{ t('iqDetection.settings.groupBenchmarksMinHint') }}
+                      </span>
+                    </div>
+                    <div
+                      class="grid grid-cols-2 gap-1.5"
+                      role="group"
+                      :aria-label="t('iqDetection.settings.groupBenchmarksLabel')"
                     >
-                      {{ preset }}
-                    </button>
+                      <button
+                        v-for="bench in IQ_DETECTION_BENCHMARK_OPTIONS"
+                        :key="`${group.id}-bench-${bench}`"
+                        type="button"
+                        role="checkbox"
+                        :data-testid="`iq-group-benchmark-${group.id}-${bench}`"
+                        :aria-checked="isGroupBenchmarkEnabled(group.id, bench)"
+                        :title="
+                          bench === 'pelican_svg'
+                            ? t('iqDetection.benchmark.pelicanFixedBadge')
+                            : t('iqDetection.benchmark.candyDesc')
+                        "
+                        class="flex items-center justify-between gap-1.5 rounded-md border px-2 py-1.5 text-left text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/35"
+                        :class="
+                          isGroupBenchmarkEnabled(group.id, bench)
+                            ? 'border-primary-500 bg-primary-50/75 text-primary-700 dark:bg-primary-950/40 dark:text-primary-300'
+                            : 'border-edge bg-surface text-ink-2 hover:border-edge-strong hover:text-ink'
+                        "
+                        @click="toggleGroupBenchmark(group.id, bench)"
+                      >
+                        <span class="inline-flex min-w-0 items-center gap-1">
+                          <Icon
+                            :name="bench === 'pelican_svg' ? 'sparkles' : 'brain'"
+                            size="xs"
+                            class="shrink-0"
+                            :class="
+                              isGroupBenchmarkEnabled(group.id, bench)
+                                ? 'text-primary-600 dark:text-primary-400'
+                                : 'text-ink-3'
+                            "
+                          />
+                          <span class="truncate">{{ t(`iqDetection.benchmark.${bench}`) }}</span>
+                        </span>
+                        <Icon
+                          v-if="isGroupBenchmarkEnabled(group.id, bench)"
+                          name="checkCircle"
+                          size="xs"
+                          class="shrink-0 text-primary-600 dark:text-primary-400"
+                        />
+                        <span
+                          v-else
+                          class="h-3.5 w-3.5 shrink-0 rounded-full border border-edge-strong bg-surface"
+                          aria-hidden="true"
+                        />
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -289,9 +397,9 @@
           </div>
         </div>
 
-        <!-- Right Column: Benchmark & Model + Schedule + Methodology -->
+        <!-- Right Column: Probe Parameters + Schedule + User Visibility + Methodology -->
         <div class="space-y-4">
-          <!-- 2. Probe Model & Reasoning Parameters -->
+          <!-- 2. Shared Probe Parameters -->
           <div class="divide-y divide-edge overflow-hidden rounded-card border border-edge bg-surface shadow-xs">
             <div class="bg-surface-2 px-4 py-3 sm:px-5">
               <h3 class="text-[13.5px] font-semibold text-ink">
@@ -300,83 +408,6 @@
               <p class="mt-0.5 text-xs text-ink-2">
                 {{ t('iqDetection.settings.probeSectionHint') }}
               </p>
-            </div>
-
-            <!-- Benchmark Types (Multi-Select) -->
-            <div class="space-y-2.5 px-4 py-3.5 sm:px-5">
-              <div>
-                <div class="text-[13px] font-semibold text-ink">
-                  {{ t('iqDetection.settings.benchmarkLabel') }}
-                </div>
-                <p class="mt-0.5 text-xs text-ink-2">
-                  {{ t('iqDetection.settings.benchmarkHint') }}
-                </p>
-              </div>
-
-              <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                <button
-                  v-for="bench in IQ_DETECTION_BENCHMARK_OPTIONS"
-                  :key="bench"
-                  type="button"
-                  role="checkbox"
-                  :data-testid="`iq-benchmark-opt-${bench}`"
-                  :aria-checked="isBenchmarkEnabled(bench)"
-                  class="flex flex-col items-start rounded-field border p-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40"
-                  :class="
-                    isBenchmarkEnabled(bench)
-                      ? 'border-primary-500 bg-primary-50/60 dark:bg-primary-950/30'
-                      : 'border-edge bg-surface hover:border-edge-strong hover:bg-surface-2'
-                  "
-                  @click="toggleBenchmark(bench)"
-                >
-                  <span class="flex w-full items-center justify-between gap-2 text-[13px] font-semibold text-ink">
-                    <span class="inline-flex items-center gap-1.5">
-                      <Icon
-                        :name="bench === 'pelican_svg' ? 'sparkles' : 'brain'"
-                        size="sm"
-                        class="shrink-0 text-primary-600 dark:text-primary-400"
-                      />
-                      <span>{{ t(`iqDetection.benchmark.${bench}`) }}</span>
-                    </span>
-                    <Icon
-                      v-if="isBenchmarkEnabled(bench)"
-                      name="checkCircle"
-                      size="sm"
-                      class="shrink-0 text-primary-600 dark:text-primary-400"
-                    />
-                    <span
-                      v-else
-                      class="h-4 w-4 shrink-0 rounded-full border border-edge-strong bg-surface"
-                      aria-hidden="true"
-                    />
-                  </span>
-                  <span
-                    v-if="bench === 'pelican_svg'"
-                    class="mt-1 inline-flex rounded bg-surface-3 px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-ink-2"
-                  >
-                    {{ t('iqDetection.benchmark.pelicanFixedBadge') }}
-                  </span>
-                  <span class="mt-1 text-[11.5px] leading-relaxed text-ink-2">
-                    {{
-                      bench === 'pelican_svg'
-                        ? t('iqDetection.benchmark.pelicanDesc')
-                        : t('iqDetection.benchmark.candyDesc')
-                    }}
-                  </span>
-                </button>
-              </div>
-            </div>
-
-            <!-- Per-Group Model Info Note -->
-            <div class="px-4 py-3 sm:px-5">
-              <div class="rounded-field border border-edge bg-surface-2 px-3 py-2.5 text-xs">
-                <div class="font-semibold text-ink">
-                  {{ t('iqDetection.settings.perGroupModelNoteTitle') }}
-                </div>
-                <p class="mt-0.5 leading-relaxed text-ink-2">
-                  {{ t('iqDetection.settings.perGroupModelNote') }}
-                </p>
-              </div>
             </div>
 
             <!-- Reasoning Effort & Samples Per Group -->
@@ -534,11 +565,12 @@
                 }}
               </h3>
               <div class="flex flex-wrap items-center gap-2">
-                <div v-if="enabledBenchmarks.length > 1" class="seg">
+                <div class="seg">
                   <button
-                    v-for="bench in enabledBenchmarks"
+                    v-for="bench in IQ_DETECTION_BENCHMARK_OPTIONS"
                     :key="`doc-${bench}`"
                     type="button"
+                    :data-testid="`iq-methodology-tab-${bench}`"
                     :class="{ on: methodologyBenchmark === bench }"
                     @click="previewBenchmark = bench"
                   >
@@ -616,8 +648,10 @@ import {
   formatDateTime,
   IQ_DETECTION_BENCHMARK_OPTIONS,
   IQ_DETECTION_INTERVAL_OPTIONS,
-  resolveConfigBenchmarkTypes,
-  resolveConfigIntervalMinutes
+  normalizeBenchmarkList,
+  resolveConfigIntervalMinutes,
+  resolveGroupConfigBenchmarks,
+  resolveUnionConfigBenchmarks
 } from './verdictMeta'
 import { setIQDetectionVisibility } from './user/useIQDetectionVisibility'
 
@@ -679,13 +713,25 @@ function normalizedGroupModelsForComparable(cfg: IQDetectionConfig): Record<stri
   return out
 }
 
+function normalizedGroupBenchmarksForComparable(
+  cfg: IQDetectionConfig
+): Record<string, IQDetectionBenchmarkType[]> {
+  const out: Record<string, IQDetectionBenchmarkType[]> = {}
+  const sortedIds = [...cfg.group_ids].sort((a, b) => a - b)
+  for (const id of sortedIds) {
+    out[String(id)] = resolveGroupConfigBenchmarks(cfg, id)
+  }
+  return out
+}
+
 function serializeComparable(cfg: IQDetectionConfig): string {
   return JSON.stringify({
     enabled: cfg.enabled,
     interval_minutes: cfg.interval_minutes,
-    benchmark_types: resolveConfigBenchmarkTypes(cfg),
+    benchmark_types: resolveUnionConfigBenchmarks(cfg),
     group_ids: [...cfg.group_ids].sort((a, b) => a - b),
     group_models: normalizedGroupModelsForComparable(cfg),
+    group_benchmarks: normalizedGroupBenchmarksForComparable(cfg),
     model: cfg.model.trim(),
     reasoning_effort: cfg.reasoning_effort,
     tests_per_group: cfg.tests_per_group,
@@ -694,7 +740,7 @@ function serializeComparable(cfg: IQDetectionConfig): string {
 }
 
 function applyServerConfig(cfg: IQDetectionConfig) {
-  const benchTypes = resolveConfigBenchmarkTypes(cfg)
+  const groupIds = Array.isArray(cfg.group_ids) ? [...cfg.group_ids] : []
   const clonedGroupModels: Record<string, string> = {}
   if (cfg.group_models && typeof cfg.group_models === 'object') {
     for (const [k, v] of Object.entries(cfg.group_models)) {
@@ -703,24 +749,42 @@ function applyServerConfig(cfg: IQDetectionConfig) {
       }
     }
   }
+  const clonedGroupBenchmarks: Record<string, IQDetectionBenchmarkType[]> = {}
+  if (cfg.group_benchmarks && typeof cfg.group_benchmarks === 'object') {
+    for (const [k, v] of Object.entries(cfg.group_benchmarks)) {
+      const normalized = normalizeBenchmarkList(v)
+      if (normalized.length > 0) {
+        clonedGroupBenchmarks[k] = normalized
+      }
+    }
+  }
+  for (const gid of groupIds) {
+    const key = String(gid)
+    if (!clonedGroupBenchmarks[key]?.length) {
+      clonedGroupBenchmarks[key] = resolveGroupConfigBenchmarks(cfg, gid)
+    }
+  }
+  const unionBenchTypes = resolveUnionConfigBenchmarks({
+    group_ids: groupIds,
+    benchmark_types: cfg.benchmark_types,
+    benchmark_type: cfg.benchmark_type,
+    group_benchmarks: clonedGroupBenchmarks
+  })
   const cloned: IQDetectionConfig = {
     ...cfg,
     interval_minutes: resolveConfigIntervalMinutes(cfg),
-    benchmark_types: benchTypes,
-    benchmark_type: benchTypes[0],
-    group_ids: Array.isArray(cfg.group_ids) ? [...cfg.group_ids] : [],
+    benchmark_types: unionBenchTypes,
+    benchmark_type: unionBenchTypes[0],
+    group_ids: groupIds,
     group_models: clonedGroupModels,
+    group_benchmarks: clonedGroupBenchmarks,
     user_visible: cfg.user_visible === true
   }
   draft.value = cloned
   savedUserVisible.value = cloned.user_visible === true
-  previewBenchmark.value = benchTypes[benchTypes.length - 1] ?? 'candy_logic'
+  previewBenchmark.value = unionBenchTypes[unionBenchTypes.length - 1] ?? 'candy_logic'
   savedSnapshot.value = serializeComparable(cloned)
 }
-
-const enabledBenchmarks = computed<IQDetectionBenchmarkType[]>(() =>
-  resolveConfigBenchmarkTypes(draft.value)
-)
 
 /** `user_visible` is optional on older payloads; the switch always reads a boolean. */
 const userVisibleModel = computed<boolean>({
@@ -730,39 +794,14 @@ const userVisibleModel = computed<boolean>({
   }
 })
 
-const isCandyEnabled = computed(() => enabledBenchmarks.value.includes('candy_logic'))
-
-function isBenchmarkEnabled(bench: IQDetectionBenchmarkType): boolean {
-  return enabledBenchmarks.value.includes(bench)
-}
-
-function toggleBenchmark(bench: IQDetectionBenchmarkType): void {
-  if (!draft.value) return
-  const current = new Set<IQDetectionBenchmarkType>(enabledBenchmarks.value)
-  if (current.has(bench)) {
-    if (current.size <= 1) {
-      previewBenchmark.value = bench
-      return
-    }
-    current.delete(bench)
-  } else {
-    current.add(bench)
-    previewBenchmark.value = bench
+const isCandyEnabled = computed(() => {
+  if (!draft.value || draft.value.group_ids.length === 0) {
+    return true
   }
-  const ordered = IQ_DETECTION_BENCHMARK_OPTIONS.filter((b) => current.has(b))
-  draft.value.benchmark_types = ordered
-  draft.value.benchmark_type = ordered[0]
-  if (!ordered.includes(previewBenchmark.value)) {
-    previewBenchmark.value = ordered[0] ?? 'candy_logic'
-  }
-}
-
-const methodologyBenchmark = computed<IQDetectionBenchmarkType>(() => {
-  if (enabledBenchmarks.value.includes(previewBenchmark.value)) {
-    return previewBenchmark.value
-  }
-  return enabledBenchmarks.value[0] ?? 'candy_logic'
+  return draft.value.group_ids.some((gid) => getGroupBenchmarks(gid).includes('candy_logic'))
 })
+
+const methodologyBenchmark = computed<IQDetectionBenchmarkType>(() => previewBenchmark.value)
 
 const activePromptPreview = computed(() => {
   if (!draft.value) return ''
@@ -826,6 +865,10 @@ const filteredGroups = computed(() => {
   })
 })
 
+const selectedVisibleGroupIds = computed(() =>
+  filteredGroups.value.filter((g) => selectedSet.value.has(g.id)).map((g) => g.id)
+)
+
 const staleSelectedIds = computed(() => {
   if (!draft.value || loadingGroups.value) return []
   const known = new Set(catalogGroups.value.map((g) => g.id))
@@ -838,6 +881,21 @@ function ensureGroupModelMap(): Record<string, string> {
     draft.value.group_models = {}
   }
   return draft.value.group_models
+}
+
+function ensureGroupBenchmarkMap(): Record<string, IQDetectionBenchmarkType[]> {
+  if (!draft.value) return {}
+  if (!draft.value.group_benchmarks) {
+    draft.value.group_benchmarks = {}
+  }
+  return draft.value.group_benchmarks
+}
+
+function syncDraftUnionBenchmarks(): void {
+  if (!draft.value) return
+  const union = resolveUnionConfigBenchmarks(draft.value)
+  draft.value.benchmark_types = union
+  draft.value.benchmark_type = union[0]
 }
 
 function getGroupModel(groupId: number, platform?: string): string {
@@ -856,44 +914,95 @@ function setGroupModel(groupId: number, value: string): void {
   map[String(groupId)] = value
 }
 
+function getGroupBenchmarks(groupId: number): IQDetectionBenchmarkType[] {
+  if (!draft.value) return ['candy_logic']
+  return resolveGroupConfigBenchmarks(draft.value, groupId)
+}
+
+function isGroupBenchmarkEnabled(groupId: number, bench: IQDetectionBenchmarkType): boolean {
+  return getGroupBenchmarks(groupId).includes(bench)
+}
+
+function toggleGroupBenchmark(groupId: number, bench: IQDetectionBenchmarkType): void {
+  if (!draft.value) return
+  const current = new Set<IQDetectionBenchmarkType>(getGroupBenchmarks(groupId))
+  if (current.has(bench)) {
+    if (current.size <= 1) {
+      previewBenchmark.value = bench
+      return
+    }
+    current.delete(bench)
+  } else {
+    current.add(bench)
+    previewBenchmark.value = bench
+  }
+  const ordered = IQ_DETECTION_BENCHMARK_OPTIONS.filter((b) => current.has(b))
+  const map = ensureGroupBenchmarkMap()
+  map[String(groupId)] = ordered
+  syncDraftUnionBenchmarks()
+}
+
+function applyBatchBenchmarks(target: IQDetectionBenchmarkType | 'both'): void {
+  if (!draft.value || selectedVisibleGroupIds.value.length === 0) return
+  const nextList: IQDetectionBenchmarkType[] =
+    target === 'both' ? ['candy_logic', 'pelican_svg'] : [target]
+  const map = ensureGroupBenchmarkMap()
+  for (const gid of selectedVisibleGroupIds.value) {
+    map[String(gid)] = [...nextList]
+  }
+  previewBenchmark.value = nextList[nextList.length - 1]
+  syncDraftUnionBenchmarks()
+}
+
 function toggleGroup(groupId: number, platform?: string) {
   if (!draft.value) return
   const next = new Set(draft.value.group_ids)
-  const map = ensureGroupModelMap()
+  const modelMap = ensureGroupModelMap()
+  const benchMap = ensureGroupBenchmarkMap()
   if (next.has(groupId)) {
     next.delete(groupId)
   } else {
     next.add(groupId)
     const key = String(groupId)
-    if (!map[key]?.trim()) {
-      map[key] = defaultIQDetectionModelForPlatform(
+    if (!modelMap[key]?.trim()) {
+      modelMap[key] = defaultIQDetectionModelForPlatform(
         platform ?? groupPlatformMap.value.get(groupId),
         draft.value.model
       )
     }
+    if (!benchMap[key]?.length) {
+      benchMap[key] = ['candy_logic']
+    }
   }
   draft.value.group_ids = Array.from(next)
+  syncDraftUnionBenchmarks()
 }
 
 function selectActiveGroups() {
   if (!draft.value) return
   const next = new Set(draft.value.group_ids)
-  const map = ensureGroupModelMap()
+  const modelMap = ensureGroupModelMap()
+  const benchMap = ensureGroupBenchmarkMap()
   for (const g of filteredGroups.value) {
     if (g.status === 'active') {
       next.add(g.id)
       const key = String(g.id)
-      if (!map[key]?.trim()) {
-        map[key] = defaultIQDetectionModelForPlatform(g.platform, draft.value.model)
+      if (!modelMap[key]?.trim()) {
+        modelMap[key] = defaultIQDetectionModelForPlatform(g.platform, draft.value.model)
+      }
+      if (!benchMap[key]?.length) {
+        benchMap[key] = ['candy_logic']
       }
     }
   }
   draft.value.group_ids = Array.from(next)
+  syncDraftUnionBenchmarks()
 }
 
 function clearSelectedGroups() {
   if (!draft.value) return
   draft.value.group_ids = []
+  syncDraftUnionBenchmarks()
 }
 
 async function loadConfig() {
@@ -931,16 +1040,27 @@ async function persistDraft(): Promise<IQDetectionConfig | null> {
   saving.value = true
   try {
     const cleanGroupModels: Record<string, string> = {}
+    const cleanGroupBenchmarks: Record<string, IQDetectionBenchmarkType[]> = {}
     for (const gid of draft.value.group_ids) {
       const key = String(gid)
       const raw = draft.value.group_models?.[key]?.trim()
       const platform = groupPlatformMap.value.get(gid)
       cleanGroupModels[key] =
         raw || defaultIQDetectionModelForPlatform(platform, draft.value.model)
+      cleanGroupBenchmarks[key] = getGroupBenchmarks(gid)
     }
+    const unionBenchmarks = resolveUnionConfigBenchmarks({
+      group_ids: draft.value.group_ids,
+      benchmark_types: draft.value.benchmark_types,
+      benchmark_type: draft.value.benchmark_type,
+      group_benchmarks: cleanGroupBenchmarks
+    })
     const payload: IQDetectionConfig = {
       ...draft.value,
-      group_models: cleanGroupModels
+      benchmark_types: unionBenchmarks,
+      benchmark_type: unionBenchmarks[0],
+      group_models: cleanGroupModels,
+      group_benchmarks: cleanGroupBenchmarks
     }
     const updated = await updateIQDetectionConfig(payload)
     applyServerConfig(updated)

@@ -70,11 +70,20 @@
               <span>{{ t(`iqDetection.benchmark.${bench}`) }}</span>
               <span class="font-mono text-[11px] font-medium tabular-nums opacity-80">
                 ·
-                {{
-                  t('iqDetection.overview.testsPerGroupShort', {
-                    n: bench === 'pelican_svg' ? 1 : overview.config.tests_per_group || 1
-                  })
-                }}
+                <template v-if="hasMixedGroupBenchmarks">
+                  {{
+                    t('iqDetection.overview.benchmarkGroupCountShort', {
+                      count: benchmarkGroupCounts[bench]
+                    })
+                  }}
+                </template>
+                <template v-else>
+                  {{
+                    t('iqDetection.overview.testsPerGroupShort', {
+                      n: bench === 'pelican_svg' ? 1 : overview.config.tests_per_group || 1
+                    })
+                  }}
+                </template>
               </span>
             </span>
 
@@ -98,7 +107,7 @@
             align="right"
             data-testid="iq-run-benchmark-select"
             :aria-label="t('iqDetection.benchmark.quickRunAria')"
-            class="iq-toolbar-select w-[164px] shrink-0"
+            class="iq-toolbar-select w-[172px] shrink-0"
             @update:model-value="onManualRunBenchmarkChange"
           >
             <template #selected="{ option }">
@@ -499,6 +508,7 @@
                           type="button"
                           :data-testid="`iq-group-candy-detail-${group.group_id}`"
                           class="group/cell inline-flex flex-col items-start rounded-lg px-2 py-1 text-left transition-colors hover:bg-surface-3"
+                          :class="!isGroupBenchmarkConfigured(group, 'candy_logic') && 'opacity-65'"
                           @click="openDetail(getGroupBenchmarkRun(group, 'candy_logic'))"
                         >
                           <div class="flex items-center gap-1.5 font-mono tabular-nums">
@@ -515,12 +525,25 @@
                             <span class="font-sans text-[11px] text-ink-2">
                               {{ t(`iqDetection.verdict.${getGroupBenchmarkRun(group, 'candy_logic')!.verdict}`) }}
                             </span>
+                            <span
+                              v-if="!isGroupBenchmarkConfigured(group, 'candy_logic')"
+                              class="rounded bg-surface-3 px-1 py-0.5 font-sans text-[10px] font-medium text-ink-3"
+                            >
+                              {{ t('iqDetection.benchmark.notEnabledShort') }}
+                            </span>
                           </div>
                           <div class="mt-0.5 font-mono text-[11px] tabular-nums text-ink-3">
                             {{ Math.round(getGroupBenchmarkRun(group, 'candy_logic')!.avg_reasoning_tokens) }} tok ·
                             {{ formatLatencyMs(getGroupBenchmarkRun(group, 'candy_logic')!.avg_latency_ms) }}
                           </div>
                         </button>
+                        <span
+                          v-else-if="!isGroupBenchmarkConfigured(group, 'candy_logic')"
+                          :data-testid="`iq-group-candy-disabled-${group.group_id}`"
+                          class="px-2 text-ink-3/75"
+                        >
+                          {{ t('iqDetection.benchmark.notEnabled') }}
+                        </span>
                         <span v-else class="px-2 text-ink-3">{{ t('iqDetection.verdict.untested') }}</span>
                       </td>
 
@@ -531,6 +554,7 @@
                           type="button"
                           :data-testid="`iq-group-pelican-detail-${group.group_id}`"
                           class="group/cell inline-flex flex-col items-start rounded-lg px-2 py-1 text-left transition-colors hover:bg-surface-3"
+                          :class="!isGroupBenchmarkConfigured(group, 'pelican_svg') && 'opacity-65'"
                           @click="openDetail(getGroupBenchmarkRun(group, 'pelican_svg'))"
                         >
                           <div class="flex items-center gap-1.5 font-mono tabular-nums">
@@ -551,12 +575,25 @@
                             <span class="font-sans text-[11px] text-ink-2">
                               {{ t(`iqDetection.verdict.${getGroupBenchmarkRun(group, 'pelican_svg')!.verdict}`) }}
                             </span>
+                            <span
+                              v-if="!isGroupBenchmarkConfigured(group, 'pelican_svg')"
+                              class="rounded bg-surface-3 px-1 py-0.5 font-sans text-[10px] font-medium text-ink-3"
+                            >
+                              {{ t('iqDetection.benchmark.notEnabledShort') }}
+                            </span>
                           </div>
                           <div class="mt-0.5 font-mono text-[11px] tabular-nums text-ink-3">
                             {{ Math.round(getGroupBenchmarkRun(group, 'pelican_svg')!.avg_reasoning_tokens) }} tok ·
                             {{ formatLatencyMs(getGroupBenchmarkRun(group, 'pelican_svg')!.avg_latency_ms) }}
                           </div>
                         </button>
+                        <span
+                          v-else-if="!isGroupBenchmarkConfigured(group, 'pelican_svg')"
+                          :data-testid="`iq-group-pelican-disabled-${group.group_id}`"
+                          class="px-2 text-ink-3/75"
+                        >
+                          {{ t('iqDetection.benchmark.notEnabled') }}
+                        </span>
                         <span v-else class="px-2 text-ink-3">{{ t('iqDetection.verdict.untested') }}</span>
                       </td>
                     </template>
@@ -571,7 +608,13 @@
                         >
                           {{ t(`iqDetection.benchmark.${normalizeBenchmarkType(primaryGroupRun(group)!.benchmark_type)}`) }}
                         </span>
-                        <span v-else class="text-ink-3">—</span>
+                        <span
+                          v-else
+                          class="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold opacity-75"
+                          :class="benchmarkBadgeClasses(getGroupConfiguredBenchmarks(group)[0])"
+                        >
+                          {{ t(`iqDetection.benchmark.${getGroupConfiguredBenchmarks(group)[0]}`) }}
+                        </span>
                       </td>
 
                       <td class="whitespace-nowrap px-3 py-2.5">
@@ -733,12 +776,14 @@
                   </span>
                 </div>
 
-                <!-- Dual-benchmark mobile pills -->
+                <!-- Per-group mobile benchmark pills -->
                 <div
                   v-if="isDualBenchmarkEnabled"
-                  class="grid grid-cols-2 gap-2 text-xs"
+                  class="grid gap-2 text-xs"
+                  :class="getGroupConfiguredBenchmarks(group).length > 1 ? 'grid-cols-2' : 'grid-cols-1'"
                 >
                   <button
+                    v-if="isGroupBenchmarkConfigured(group, 'candy_logic')"
                     type="button"
                     class="flex flex-col items-start rounded-lg border border-edge bg-surface-2 px-2.5 py-2 text-left"
                     :disabled="!getGroupBenchmarkRun(group, 'candy_logic')"
@@ -762,6 +807,7 @@
                   </button>
 
                   <button
+                    v-if="isGroupBenchmarkConfigured(group, 'pelican_svg')"
                     type="button"
                     class="flex flex-col items-start rounded-lg border border-edge bg-surface-2 px-2.5 py-2 text-left"
                     :disabled="!getGroupBenchmarkRun(group, 'pelican_svg')"
@@ -1299,9 +1345,11 @@ import {
   formatDateTime,
   formatLatencyMs,
   formatTps,
+  IQ_DETECTION_BENCHMARK_OPTIONS,
   normalizeBenchmarkType,
   resolveConfigBenchmarkTypes,
   resolveConfigIntervalMinutes,
+  resolveGroupStatusBenchmarks,
   scoreTextClasses,
   verdictBadgeClasses,
   verdictDotClasses
@@ -1311,7 +1359,7 @@ import IQDetectionRunDetailDialog from './IQDetectionRunDetailDialog.vue'
 import IQDetectionPelicanGallery from './IQDetectionPelicanGallery.vue'
 
 type ActiveTab = 'overview' | 'settings'
-type ManualRunSelection = IQDetectionBenchmarkType | 'both'
+type ManualRunSelection = 'configured' | IQDetectionBenchmarkType | 'both'
 
 const { t } = useI18n()
 const route = useRoute()
@@ -1332,14 +1380,56 @@ const historyPageSize = ref(getPersistedPageSize(20))
 const historyGroupFilter = ref(0)
 const historyBenchmarkFilter = ref<IQDetectionBenchmarkType | ''>('')
 const historyVerdictFilter = ref<IQDetectionVerdict | ''>('')
-const manualRunBenchmark = ref<ManualRunSelection>('candy_logic')
+const manualRunBenchmark = ref<ManualRunSelection>('configured')
 const manualRunBenchmarkTouched = ref(false)
 
 const detailRun = ref<IQDetectionRun | null>(null)
 
-const enabledBenchmarks = computed<IQDetectionBenchmarkType[]>(() =>
-  resolveConfigBenchmarkTypes(overview.value?.config)
-)
+function getGroupConfiguredBenchmarks(group: IQDetectionGroupStatus): IQDetectionBenchmarkType[] {
+  return resolveGroupStatusBenchmarks(group, overview.value?.config)
+}
+
+function isGroupBenchmarkConfigured(
+  group: IQDetectionGroupStatus,
+  bench: IQDetectionBenchmarkType
+): boolean {
+  return getGroupConfiguredBenchmarks(group).includes(bench)
+}
+
+const enabledBenchmarks = computed<IQDetectionBenchmarkType[]>(() => {
+  const groups = overview.value?.groups ?? []
+  if (groups.length === 0) {
+    return resolveConfigBenchmarkTypes(overview.value?.config)
+  }
+  const set = new Set<IQDetectionBenchmarkType>()
+  for (const g of groups) {
+    for (const bench of getGroupConfiguredBenchmarks(g)) {
+      set.add(bench)
+    }
+  }
+  const ordered = IQ_DETECTION_BENCHMARK_OPTIONS.filter((b) => set.has(b))
+  return ordered.length > 0 ? ordered : resolveConfigBenchmarkTypes(overview.value?.config)
+})
+
+const benchmarkGroupCounts = computed<Record<IQDetectionBenchmarkType, number>>(() => {
+  const counts: Record<IQDetectionBenchmarkType, number> = {
+    candy_logic: 0,
+    pelican_svg: 0
+  }
+  for (const g of overview.value?.groups ?? []) {
+    for (const bench of getGroupConfiguredBenchmarks(g)) {
+      counts[bench] += 1
+    }
+  }
+  return counts
+})
+
+const hasMixedGroupBenchmarks = computed(() => {
+  const groups = overview.value?.groups ?? []
+  if (groups.length <= 1) return false
+  const signatures = new Set(groups.map((g) => getGroupConfiguredBenchmarks(g).join(',')))
+  return signatures.size > 1
+})
 
 const overviewModelSummaryLabel = computed(() => {
   const models = new Set<string>()
@@ -1358,11 +1448,6 @@ const overviewModelSummaryLabel = computed(() => {
 
 const isDualBenchmarkEnabled = computed(() => enabledBenchmarks.value.length > 1)
 
-function resolveDefaultManualSelection(cfg?: IQDetectionConfig | null): ManualRunSelection {
-  const types = resolveConfigBenchmarkTypes(cfg)
-  return types.length > 1 ? 'both' : types[0]
-}
-
 function getGroupBenchmarkRun(
   group: IQDetectionGroupStatus,
   bench: IQDetectionBenchmarkType
@@ -1376,14 +1461,15 @@ function getGroupBenchmarkRun(
 }
 
 function primaryGroupRun(group: IQDetectionGroupStatus): IQDetectionRun | null {
-  if (isDualBenchmarkEnabled.value) {
-    return (
-      group.latest_run ??
-      getGroupBenchmarkRun(group, 'pelican_svg') ??
-      getGroupBenchmarkRun(group, 'candy_logic')
-    )
+  const configured = getGroupConfiguredBenchmarks(group)
+  if (configured.length === 1) {
+    return getGroupBenchmarkRun(group, configured[0]) ?? group.latest_run
   }
-  return getGroupBenchmarkRun(group, enabledBenchmarks.value[0]) ?? group.latest_run
+  return (
+    group.latest_run ??
+    getGroupBenchmarkRun(group, 'pelican_svg') ??
+    getGroupBenchmarkRun(group, 'candy_logic')
+  )
 }
 
 const pelicanGalleryRuns = computed<IQDetectionRun[]>(() => {
@@ -1416,7 +1502,7 @@ const showPelicanGallery = computed(() => {
 
 const mismatchSummary = computed<{
   groups: IQDetectionGroupStatus[]
-  selection: ManualRunSelection
+  missingBenchmarks: IQDetectionBenchmarkType[]
   targetLabel: string
   hasScheduledConflict: boolean
 } | null>(() => {
@@ -1431,8 +1517,9 @@ const mismatchSummary = computed<{
       Boolean(g.latest_runs_by_benchmark?.pelican_svg)
     if (!hasAnyRun) continue
 
+    const groupBenchmarks = getGroupConfiguredBenchmarks(g)
     let groupMissing = false
-    for (const bench of enabledBenchmarks.value) {
+    for (const bench of groupBenchmarks) {
       if (!getGroupBenchmarkRun(g, bench)) {
         missingBenchSet.add(bench)
         groupMissing = true
@@ -1447,19 +1534,18 @@ const mismatchSummary = computed<{
     return null
   }
 
-  const missingList = Array.from(missingBenchSet)
-  const selection: ManualRunSelection = missingList.length > 1 ? 'both' : missingList[0]
+  const missingList = IQ_DETECTION_BENCHMARK_OPTIONS.filter((b) => missingBenchSet.has(b))
   const targetLabel =
-    selection === 'both'
-      ? `${t('iqDetection.benchmark.candy_logic')} + ${t('iqDetection.benchmark.pelican_svg')}`
-      : t(`iqDetection.benchmark.${selection}`)
+    missingList.length > 1
+      ? t('iqDetection.benchmark.configuredOption')
+      : t(`iqDetection.benchmark.${missingList[0]}`)
   const hasScheduledConflict = affectedGroups.some(
     (g) => g.latest_run?.trigger_type === 'scheduled'
   )
 
   return {
     groups: affectedGroups,
-    selection,
+    missingBenchmarks: missingList,
     targetLabel,
     hasScheduledConflict
   }
@@ -1518,9 +1604,39 @@ const historyGroupOptions = computed(() => {
   return Array.from(map.entries()).map(([id, name]) => ({ id, name }))
 })
 
+const configuredSelectionMeta = computed(() => {
+  if (hasMixedGroupBenchmarks.value) {
+    const parts: string[] = []
+    if (benchmarkGroupCounts.value.candy_logic > 0) {
+      parts.push(
+        `${t('iqDetection.benchmark.candy_logic')} ${t('iqDetection.overview.benchmarkGroupCountShort', { count: benchmarkGroupCounts.value.candy_logic })}`
+      )
+    }
+    if (benchmarkGroupCounts.value.pelican_svg > 0) {
+      parts.push(
+        `${t('iqDetection.benchmark.pelican_svg')} ${t('iqDetection.overview.benchmarkGroupCountShort', { count: benchmarkGroupCounts.value.pelican_svg })}`
+      )
+    }
+    return parts.join(' · ')
+  }
+  const candyRounds = overview.value?.config.tests_per_group || 1
+  if (enabledBenchmarks.value.length > 1) {
+    return `${t('iqDetection.overview.testsPerGroupShort', { n: candyRounds })} + ${t('iqDetection.benchmark.pelicanFixedBadge')}`
+  }
+  if (enabledBenchmarks.value[0] === 'pelican_svg') {
+    return `${t('iqDetection.benchmark.pelican_svg')} · ${t('iqDetection.benchmark.pelicanFixedBadge')}`
+  }
+  return `${t('iqDetection.benchmark.candy_logic')} · ${t('iqDetection.overview.testsPerGroupShort', { n: candyRounds })}`
+})
+
 const manualRunBenchmarkOptions = computed<SelectOption[]>(() => {
   const candyRounds = overview.value?.config.tests_per_group || 1
   return [
+    {
+      value: 'configured',
+      label: t('iqDetection.benchmark.configuredOption'),
+      meta: configuredSelectionMeta.value
+    },
     {
       value: 'both',
       label: t('iqDetection.benchmark.bothOption'),
@@ -1572,7 +1688,8 @@ const hasActiveHistoryFilters = computed(
     historyVerdictFilter.value !== ''
 )
 
-function manualRunOptionIcon(value: unknown): 'grid' | 'brain' | 'sparkles' {
+function manualRunOptionIcon(value: unknown): 'cog' | 'grid' | 'brain' | 'sparkles' {
+  if (value === 'configured') return 'cog'
   if (value === 'pelican_svg') return 'sparkles'
   if (value === 'candy_logic') return 'brain'
   return 'grid'
@@ -1585,7 +1702,7 @@ function historyBenchmarkOptionIcon(value: unknown): 'filter' | 'brain' | 'spark
 }
 
 function onManualRunBenchmarkChange(val: string | number | boolean | null): void {
-  if (val === 'both' || val === 'candy_logic' || val === 'pelican_svg') {
+  if (val === 'configured' || val === 'both' || val === 'candy_logic' || val === 'pelican_svg') {
     manualRunBenchmark.value = val
     manualRunBenchmarkTouched.value = true
   }
@@ -1637,7 +1754,7 @@ function resolveGroupDisplayVerdict(group: IQDetectionGroupStatus): DisplayVerdi
     return 'inFlight'
   }
   let worst: IQDetectionVerdict | null = null
-  for (const bench of enabledBenchmarks.value) {
+  for (const bench of getGroupConfiguredBenchmarks(group)) {
     const r = getGroupBenchmarkRun(group, bench)
     if (r && (!worst || verdictSeverityRank(r.verdict) > verdictSeverityRank(worst))) {
       worst = r.verdict
@@ -1680,8 +1797,8 @@ async function loadOverview(): Promise<void> {
   loadingOverview.value = true
   try {
     overview.value = await getIQDetectionOverview(controller.signal)
-    if (!manualRunBenchmarkTouched.value && overview.value?.config) {
-      manualRunBenchmark.value = resolveDefaultManualSelection(overview.value.config)
+    if (!manualRunBenchmarkTouched.value) {
+      manualRunBenchmark.value = 'configured'
     }
   } catch (err) {
     if (!axios.isCancel(err)) {
@@ -1755,7 +1872,7 @@ async function handleConfigSaved(savedCfg: IQDetectionConfig): Promise<void> {
       config: savedCfg
     }
   }
-  manualRunBenchmark.value = resolveDefaultManualSelection(savedCfg)
+  manualRunBenchmark.value = 'configured'
   manualRunBenchmarkTouched.value = false
   await reloadAll()
 }
@@ -1763,7 +1880,7 @@ async function handleConfigSaved(savedCfg: IQDetectionConfig): Promise<void> {
 async function handleConfigSavedAndRun(savedCfg: IQDetectionConfig): Promise<void> {
   await handleConfigSaved(savedCfg)
   setTab('overview')
-  await handleRunAll()
+  await handleRunAll('configured')
 }
 
 function buildManualRunPayload(
@@ -1772,16 +1889,21 @@ function buildManualRunPayload(
 ): IQDetectionRunNowInput {
   const selection = overrideSelection ?? manualRunBenchmark.value
   const payload: IQDetectionRunNowInput =
-    selection === 'both'
-      ? { benchmark_types: ['candy_logic', 'pelican_svg'] }
-      : { benchmark_type: selection }
+    selection === 'configured'
+      ? {}
+      : selection === 'both'
+        ? { benchmark_types: ['candy_logic', 'pelican_svg'] }
+        : { benchmark_type: selection }
   if (groupIds && groupIds.length > 0) {
     payload.group_ids = groupIds
   }
   return payload
 }
 
-async function handleRunAll(overrideSelection?: ManualRunSelection): Promise<void> {
+async function handleRunAll(
+  overrideSelection?: ManualRunSelection,
+  targetGroupIds?: number[]
+): Promise<void> {
   const configuredIds = overview.value?.config.group_ids ?? []
   if (configuredIds.length === 0) {
     appStore.showWarning(t('iqDetection.messages.noGroupsConfigured'))
@@ -1791,11 +1913,10 @@ async function handleRunAll(overrideSelection?: ManualRunSelection): Promise<voi
 
   const selection =
     typeof overrideSelection === 'string' ? overrideSelection : manualRunBenchmark.value
-  manualRunBenchmark.value = selection
 
   runningAll.value = true
   try {
-    const res = await runIQDetectionNow(buildManualRunPayload(undefined, selection))
+    const res = await runIQDetectionNow(buildManualRunPayload(targetGroupIds, selection))
     notifyBatchResult(res.executed_groups, res.skipped_in_flight_groups?.length ?? 0)
     await reloadAll()
   } catch (err) {
@@ -1806,14 +1927,25 @@ async function handleRunAll(overrideSelection?: ManualRunSelection): Promise<voi
 }
 
 async function handleRunMismatchSync(): Promise<void> {
-  const target = mismatchSummary.value?.selection ?? resolveDefaultManualSelection(overview.value?.config)
+  const mismatch = mismatchSummary.value
   manualRunBenchmarkTouched.value = false
-  await handleRunAll(target)
+  if (!mismatch) {
+    await handleRunAll('configured')
+    return
+  }
+  const affectedIds = mismatch.groups.map((g) => g.group_id)
+  if (mismatch.missingBenchmarks.length === 1) {
+    await handleRunAll(mismatch.missingBenchmarks[0], affectedIds)
+    return
+  }
+  await handleRunAll('configured', affectedIds)
 }
 
 async function handleRunPelicanNow(): Promise<void> {
-  manualRunBenchmarkTouched.value = true
-  await handleRunAll('pelican_svg')
+  const pelicanGroupIds = (overview.value?.groups ?? [])
+    .filter((g) => isGroupBenchmarkConfigured(g, 'pelican_svg'))
+    .map((g) => g.group_id)
+  await handleRunAll('pelican_svg', pelicanGroupIds.length > 0 ? pelicanGroupIds : undefined)
 }
 
 async function handleRunSingleGroup(groupId: number): Promise<void> {

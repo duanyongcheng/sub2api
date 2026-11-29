@@ -405,6 +405,61 @@ describe('IQDetectionPublicView', () => {
     expect(wrapper.get('[data-testid="iq-public-group-20"]').text()).toContain('Anthropic')
   })
 
+  it('renders per-group configured benchmarks, fetches only enabled trends, and scopes Pelican gallery accordingly', async () => {
+    const mixed: IQDetectionPublicOverview = {
+      ...sampleOverview(),
+      benchmark_types: ['candy_logic', 'pelican_svg'],
+      groups: [
+        {
+          group_id: 10,
+          group_name: 'Candy Only Group',
+          platform: 'openai',
+          configured_model: 'gpt-5.4',
+          benchmark_types: ['candy_logic'],
+          health: 'normal',
+          latest_runs_by_benchmark: {
+            candy_logic: candyRun({ group_id: 10, verdict: 'normal', correct_count: 3 }),
+            // Even if an older pelican run exists historically, disabled benchmark is not shown for Group 10.
+            pelican_svg: pelicanRun({ group_id: 10, group_name: 'Candy Only Group' })
+          }
+        },
+        {
+          group_id: 20,
+          group_name: 'Pelican Only Group',
+          platform: 'anthropic',
+          configured_model: 'claude-opus-4-6',
+          benchmark_types: ['pelican_svg'],
+          health: 'normal',
+          latest_runs_by_benchmark: {
+            pelican_svg: pelicanRun({ id: 778, group_id: 20, group_name: 'Pelican Only Group', avg_score: 91 })
+          }
+        }
+      ]
+    }
+    publicApiMocks.getIQDetectionPublicOverview.mockResolvedValue(mixed)
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    // Group 10 renders only candy_logic; Group 20 renders only pelican_svg
+    expect(wrapper.find('[data-testid="iq-public-row-10-candy_logic"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="iq-public-row-10-pelican_svg"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="iq-public-row-20-candy_logic"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="iq-public-row-20-pelican_svg"]').exists()).toBe(true)
+
+    // Trends fetched strictly for each group's configured benchmarks
+    const trendPairs = publicApiMocks.listIQDetectionPublicRuns.mock.calls.map(
+      (c) => `${c[0].group_id}:${c[0].benchmark_type}`
+    )
+    expect(trendPairs).toEqual(['10:candy_logic', '20:pelican_svg'])
+
+    // Pelican gallery renders only Group 20's artwork (1 iframe)
+    const gallery = wrapper.get('[data-testid="iq-public-gallery"]')
+    expect(gallery.findAll('iframe')).toHaveLength(1)
+    expect(gallery.text()).toContain('Pelican Only Group')
+    expect(gallery.text()).not.toContain('Candy Only Group')
+  })
+
   it('keeps the page usable when one history request fails', async () => {
     publicApiMocks.getIQDetectionPublicOverview.mockResolvedValue(sampleOverview())
     publicApiMocks.listIQDetectionPublicRuns.mockReset()
