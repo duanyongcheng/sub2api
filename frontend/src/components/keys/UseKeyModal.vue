@@ -7,15 +7,13 @@
   >
     <div class="space-y-4">
       <!-- No Group Assigned Warning -->
-      <div v-if="!platform" class="flex items-start gap-3 p-4 rounded-lg bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-800">
-        <svg class="w-5 h-5 text-yellow-500 flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.5">
-          <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />
-        </svg>
+      <div v-if="!platform" class="flex items-start gap-3 rounded-xl border border-amber-500/35 bg-amber-50/70 p-4 dark:bg-amber-950/25">
+        <Icon name="exclamationTriangle" size="md" class="mt-0.5 shrink-0 text-amber-700 dark:text-amber-300" />
         <div>
-          <p class="text-sm font-medium text-yellow-800 dark:text-yellow-200">
+          <p class="text-[13px] font-semibold text-amber-800 dark:text-amber-200">
             {{ t('keys.useKeyModal.noGroupTitle') }}
           </p>
-          <p class="text-sm text-yellow-700 dark:text-yellow-300 mt-1">
+          <p class="mt-1 text-[12.5px] leading-5 text-amber-700 dark:text-amber-300">
             {{ t('keys.useKeyModal.noGroupDescription') }}
           </p>
         </div>
@@ -23,28 +21,64 @@
 
       <!-- Platform-specific content -->
       <template v-else>
+        <!-- Endpoint Selector (when multiple endpoints configured) -->
+        <div
+          v-if="endpointChoices.length > 1"
+          data-testid="use-key-endpoint-picker"
+          class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-edge bg-surface-2 px-3.5 py-2.5"
+        >
+          <div class="flex min-w-0 flex-wrap items-center gap-2">
+            <span class="inline-flex shrink-0 items-center gap-1.5 text-[12px] font-semibold text-ink-2">
+              <Icon name="globe" size="xs" class="text-primary-700" />
+              <span>{{ t('keys.useKeyModal.endpointLabel') }}</span>
+            </span>
+            <code
+              data-testid="use-key-active-endpoint-url"
+              class="max-w-full truncate rounded-md bg-surface px-2 py-0.5 font-mono text-[11.5px] text-ink-2 ring-1 ring-inset ring-edge"
+            >{{ effectiveBaseUrl }}</code>
+          </div>
+          <div class="flex flex-wrap items-center gap-1.5" role="radiogroup" :aria-label="t('keys.useKeyModal.endpointLabel')">
+            <button
+              v-for="ep in endpointChoices"
+              :key="ep.endpoint"
+              type="button"
+              role="radio"
+              :aria-checked="effectiveBaseUrl === ep.endpoint"
+              class="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11.5px] font-semibold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40 motion-reduce:transition-none"
+              :class="
+                effectiveBaseUrl === ep.endpoint
+                  ? 'border-primary-500/45 bg-primary-50 text-primary-700'
+                  : 'border-edge-strong bg-surface text-ink-2 hover:bg-surface-3 hover:text-ink'
+              "
+              @click="selectedEndpoint = ep.endpoint"
+            >
+              <span>{{ ep.name }}</span>
+            </button>
+          </div>
+        </div>
+
         <!-- Description -->
-        <p class="text-sm text-gray-600 dark:text-gray-400">
+        <p class="text-[13px] leading-5 text-ink-2">
           {{ platformDescription }}
         </p>
 
         <!-- Client Tabs -->
-        <div v-if="clientTabs.length" class="overflow-x-auto border-b border-gray-200 dark:border-dark-700">
-          <nav class="-mb-px flex min-w-max gap-4 sm:gap-6" aria-label="Client">
+        <div v-if="clientTabs.length" class="overflow-x-auto border-b border-edge">
+          <nav class="-mb-px flex min-w-max gap-4 sm:gap-5" aria-label="Client">
             <button
               v-for="tab in clientTabs"
               :key="tab.id"
               type="button"
               @click="activeClientTab = tab.id"
               :class="[
-                'whitespace-nowrap py-2.5 px-1 border-b-2 font-medium text-sm transition-colors',
+                'whitespace-nowrap border-b-2 px-1 py-2.5 text-[13px] font-semibold transition-colors duration-150 motion-reduce:transition-none',
                 activeClientTab === tab.id
-                  ? 'border-primary-500 text-primary-600 dark:text-primary-400'
-                  : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300 dark:text-gray-400 dark:hover:text-gray-300'
+                  ? 'border-primary-500 text-primary-700'
+                  : 'border-transparent text-ink-2 hover:border-edge-strong hover:text-ink'
               ]"
             >
-              <span class="flex items-center gap-2">
-                <component :is="tab.icon" class="w-4 h-4" />
+              <span class="flex items-center gap-1.5">
+                <component :is="tab.icon" class="h-4 w-4" />
                 {{ tab.label }}
               </span>
             </button>
@@ -54,18 +88,18 @@
         <!-- Codex Authentication Mode -->
         <div
           v-if="showCodexAuthMode"
-          class="rounded-lg border border-gray-200 p-3 dark:border-dark-700"
+          class="rounded-xl border border-edge bg-surface-2/70 p-3.5"
         >
-          <div class="mb-2">
-            <p class="text-sm font-medium text-gray-900 dark:text-white">
+          <div class="mb-2.5">
+            <p class="text-[13px] font-semibold text-ink">
               {{ t('keys.useKeyModal.openai.authModeTitle') }}
             </p>
-            <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+            <p class="mt-0.5 text-[12px] text-ink-2">
               {{ t('keys.useKeyModal.openai.authModeDescription') }}
             </p>
           </div>
           <div
-            class="grid grid-cols-2 gap-1 rounded-lg bg-gray-100 p-1 dark:bg-dark-700"
+            class="grid grid-cols-2 gap-1 rounded-lg bg-surface-3 p-1"
             role="radiogroup"
             :aria-label="t('keys.useKeyModal.openai.authModeTitle')"
           >
@@ -75,10 +109,10 @@
               data-testid="codex-auth-mode-legacy"
               :aria-checked="codexAuthMode === 'legacy'"
               :class="[
-                'rounded-md px-3 py-2 text-sm font-medium transition-colors',
+                'rounded-md px-3 py-1.5 text-[12.5px] font-semibold transition-colors duration-150 motion-reduce:transition-none',
                 codexAuthMode === 'legacy'
-                  ? 'bg-white text-primary-700 shadow-sm dark:bg-dark-800 dark:text-primary-300'
-                  : 'text-gray-600 hover:text-gray-900 dark:text-dark-300 dark:hover:text-white'
+                  ? 'bg-surface text-primary-700 shadow-xs'
+                  : 'text-ink-2 hover:text-ink'
               ]"
               @click="codexAuthMode = 'legacy'"
             >
@@ -90,10 +124,10 @@
               data-testid="codex-auth-mode-api-key"
               :aria-checked="codexAuthMode === 'api-key'"
               :class="[
-                'rounded-md px-3 py-2 text-sm font-medium transition-colors',
+                'rounded-md px-3 py-1.5 text-[12.5px] font-semibold transition-colors duration-150 motion-reduce:transition-none',
                 codexAuthMode === 'api-key'
-                  ? 'bg-white text-primary-700 shadow-sm dark:bg-dark-800 dark:text-primary-300'
-                  : 'text-gray-600 hover:text-gray-900 dark:text-dark-300 dark:hover:text-white'
+                  ? 'bg-surface text-primary-700 shadow-xs'
+                  : 'text-ink-2 hover:text-ink'
               ]"
               @click="codexAuthMode = 'api-key'"
             >
@@ -103,71 +137,61 @@
           <div
             v-if="codexAuthMode === 'api-key'"
             data-testid="codex-api-key-restart-notice"
-            class="mt-3 flex items-start gap-2 border-l-2 border-amber-400 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-800 dark:border-amber-500 dark:bg-amber-950/30 dark:text-amber-200"
+            class="mt-3 flex items-start gap-2 rounded-lg border border-amber-500/35 bg-amber-50/80 px-3 py-2 text-[12px] leading-5 text-amber-800 dark:bg-amber-950/30 dark:text-amber-200"
           >
-            <Icon name="exclamationCircle" size="sm" class="mt-0.5 flex-shrink-0" />
+            <Icon name="exclamationCircle" size="sm" class="mt-0.5 shrink-0" />
             <p>{{ t('keys.useKeyModal.openai.authModeApiKeyRestartNotice') }}</p>
           </div>
         </div>
 
         <!-- OS/Shell Tabs -->
-        <div v-if="showShellTabs" class="overflow-x-auto border-b border-gray-200 dark:border-dark-700">
-          <nav class="-mb-px flex min-w-max gap-4" aria-label="Tabs">
+        <div v-if="showShellTabs" class="flex items-center overflow-x-auto">
+          <div class="seg" role="tablist" aria-label="Tabs">
             <button
               v-for="tab in currentTabs"
               :key="tab.id"
               type="button"
+              :class="{ on: activeTab === tab.id }"
               @click="activeTab = tab.id"
-              :class="[
-                'whitespace-nowrap py-2.5 px-1 border-b-2 font-medium text-sm transition-colors',
-                activeTab === tab.id
-                  ? 'border-primary-500 text-primary-600 dark:text-primary-400'
-                  : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300 dark:text-gray-400 dark:hover:text-gray-300'
-              ]"
             >
-              <span class="flex items-center gap-2">
-                <component :is="tab.icon" class="w-4 h-4" />
+              <span class="inline-flex items-center gap-1.5">
+                <component :is="tab.icon" class="h-3.5 w-3.5" />
                 {{ tab.label }}
               </span>
             </button>
-          </nav>
+          </div>
         </div>
 
         <!-- Code Blocks (Stacked for multi-file platforms) -->
-        <div class="space-y-4">
+        <div class="space-y-3.5">
           <div
             v-for="(file, index) in currentFiles"
             :key="index"
             class="relative"
           >
             <!-- File Hint (if exists) -->
-            <p v-if="file.hint" class="text-xs text-amber-600 dark:text-amber-400 mb-1.5 flex items-center gap-1">
-              <Icon name="exclamationCircle" size="sm" class="flex-shrink-0" />
+            <p v-if="file.hint" class="mb-1.5 flex items-center gap-1.5 text-[12px] text-amber-700 dark:text-amber-300">
+              <Icon name="exclamationCircle" size="sm" class="shrink-0" />
               {{ file.hint }}
             </p>
-            <div class="bg-gray-900 dark:bg-dark-900 rounded-xl overflow-hidden">
+            <div class="overflow-hidden rounded-xl border border-slate-800 bg-slate-950">
               <!-- Code Header -->
-              <div class="flex items-center justify-between px-4 py-2 bg-gray-800 dark:bg-dark-800 border-b border-gray-700 dark:border-dark-700">
-                <span class="min-w-0 truncate text-xs text-gray-400 font-mono">{{ file.path }}</span>
+              <div class="flex items-center justify-between border-b border-slate-800 bg-slate-900 px-3.5 py-2">
+                <span class="min-w-0 truncate font-mono text-[11.5px] text-slate-400">{{ file.path }}</span>
                 <button
                   type="button"
                   @click="copyContent(file.content, index)"
-                  class="flex flex-shrink-0 items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-lg transition-colors"
+                  class="flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11.5px] font-semibold transition-colors duration-150 motion-reduce:transition-none"
                   :class="copiedIndex === index
-                    ? 'bg-green-500/20 text-green-400'
-                    : 'bg-gray-700 hover:bg-gray-600 text-gray-300 hover:text-white'"
+                    ? 'bg-emerald-500/20 text-emerald-300'
+                    : 'bg-slate-800 text-slate-200 hover:bg-slate-700 hover:text-white'"
                 >
-                  <svg v-if="copiedIndex === index" class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
-                  </svg>
-                  <svg v-else class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.5">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M15.666 3.888A2.25 2.25 0 0013.5 2.25h-3c-1.03 0-1.9.693-2.166 1.638m7.332 0c.055.194.084.4.084.612v0a.75.75 0 01-.75.75H9a.75.75 0 01-.75-.75v0c0-.212.03-.418.084-.612m7.332 0c.646.049 1.288.11 1.927.184 1.1.128 1.907 1.077 1.907 2.185V19.5a2.25 2.25 0 01-2.25 2.25H6.75A2.25 2.25 0 014.5 19.5V6.257c0-1.108.806-2.057 1.907-2.185a48.208 48.208 0 011.927-.184" />
-                  </svg>
+                  <Icon :name="copiedIndex === index ? 'check' : 'copy'" size="xs" :stroke-width="2" />
                   {{ copiedIndex === index ? t('keys.useKeyModal.copied') : t('keys.useKeyModal.copy') }}
                 </button>
               </div>
               <!-- Code Content -->
-              <pre class="p-4 text-sm font-mono text-gray-100 overflow-x-auto"><code v-if="file.highlighted" v-html="file.highlighted"></code><code v-else v-text="file.content"></code></pre>
+              <pre class="overflow-x-auto p-3.5 font-mono text-[12.5px] leading-relaxed text-slate-100"><code v-if="file.highlighted" v-html="file.highlighted"></code><code v-else v-text="file.content"></code></pre>
             </div>
           </div>
         </div>
@@ -175,53 +199,52 @@
         <section
           v-if="showCodexModelCatalog"
           data-testid="codex-model-catalog"
-          class="overflow-hidden rounded-lg border border-gray-200 bg-gray-50 dark:border-dark-700 dark:bg-dark-800/50"
+          class="overflow-hidden rounded-xl border border-edge bg-surface-2"
         >
           <div class="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
             <div class="min-w-0">
-              <h3 class="text-sm font-medium text-gray-900 dark:text-white">
+              <h3 class="text-[13px] font-semibold text-ink">
                 {{ t('keys.useKeyModal.codexModelCatalog.title') }}
               </h3>
-              <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              <p class="mt-1 text-[12px] text-ink-2">
                 {{ t('keys.useKeyModal.codexModelCatalog.description') }}
               </p>
-              <p class="mt-1 truncate font-mono text-xs text-gray-700 dark:text-gray-300">
+              <p class="mt-1 truncate font-mono text-[11.5px] text-ink-2">
                 {{ codexModelCatalogMode === 'remote' ? codexModelCatalogUrl : codexModelCatalogPath }}
               </p>
               <select
                 v-model="codexModelCatalogMode"
                 data-testid="codex-model-catalog-mode"
                 :aria-label="t('keys.useKeyModal.codexModelCatalog.mode')"
-                class="input mt-2 text-sm"
+                class="input mt-2 text-[12.5px]"
               >
                 <option value="remote" :disabled="codexModelCatalogOversized">{{ t('keys.useKeyModal.codexModelCatalog.remote') }}</option>
                 <option value="file">{{ t('keys.useKeyModal.codexModelCatalog.local') }}</option>
               </select>
-              <p v-if="codexModelCatalogOversized" class="mt-2 text-xs text-amber-700 dark:text-amber-300">
+              <p v-if="codexModelCatalogOversized" class="mt-2 text-[12px] text-amber-700 dark:text-amber-300">
                 {{ t('keys.useKeyModal.codexModelCatalog.oversized') }}
               </p>
             </div>
             <button
               v-if="codexModelManifestState === 'ready'"
               type="button"
-              class="btn btn-primary min-h-9 flex-shrink-0 px-3 text-xs"
+              class="btn btn-primary btn-sm shrink-0"
               @click="downloadCodexModelManifest"
             >
-              <Icon name="download" size="sm" class="mr-1.5" />
+              <Icon name="download" size="sm" />
               {{ t('keys.useKeyModal.codexModelCatalog.download') }}
             </button>
             <button
               v-else
               type="button"
               data-testid="codex-model-catalog-fetch"
-              class="btn btn-primary min-h-9 flex-shrink-0 px-3 text-xs"
+              class="btn btn-primary btn-sm shrink-0"
               :disabled="codexModelManifestState === 'loading' || !apiKey"
               @click="loadCodexModelManifest"
             >
               <Icon
                 name="refresh"
                 size="sm"
-                class="mr-1.5"
                 :class="codexModelManifestState === 'loading' ? 'animate-spin' : ''"
               />
               {{ codexModelManifestState === 'error'
@@ -231,22 +254,22 @@
           </div>
           <p
             v-if="codexModelManifestState === 'ready'"
-            class="border-t border-gray-200 px-4 py-2 text-xs text-emerald-700 dark:border-dark-700 dark:text-emerald-300"
+            class="border-t border-edge px-4 py-2 text-[12px] font-medium text-emerald-700 dark:text-emerald-300"
           >
             {{ t('keys.useKeyModal.codexModelCatalog.modelsCount', { count: codexModelManifestModelCount }) }}
           </p>
           <p
             v-else-if="codexModelManifestState === 'error'"
-            class="border-t border-red-200 px-4 py-2 text-xs text-red-700 dark:border-red-900 dark:text-red-300"
+            class="border-t border-red-500/30 px-4 py-2 text-[12px] font-medium text-red-700 dark:text-red-300"
           >
             {{ t('keys.useKeyModal.codexModelCatalog.errorDescription') }}
           </p>
         </section>
 
         <!-- Usage Note -->
-        <div v-if="showPlatformNote" class="flex items-start gap-3 p-3 rounded-lg bg-blue-50 dark:bg-blue-900/20 border border-blue-100 dark:border-blue-800">
-          <Icon name="infoCircle" size="md" class="text-blue-500 flex-shrink-0 mt-0.5" />
-          <p class="text-sm text-blue-700 dark:text-blue-300">
+        <div v-if="showPlatformNote" class="flex items-start gap-2.5 rounded-xl border border-edge bg-surface-2 px-3.5 py-3">
+          <Icon name="infoCircle" size="sm" class="mt-0.5 shrink-0 text-primary-700" />
+          <p class="text-[12.5px] leading-5 text-ink-2">
             {{ platformNote }}
           </p>
         </div>
@@ -254,8 +277,19 @@
     </div>
 
     <template #footer>
-      <div class="flex justify-end">
+      <div class="flex w-full items-center justify-between gap-2">
         <button
+          v-if="showCcsImport && platform"
+          type="button"
+          class="btn btn-secondary"
+          @click="emit('importCcs')"
+        >
+          <Icon name="upload" size="xs" />
+          {{ t('keys.importToCcSwitch') }}
+        </button>
+        <div v-else />
+        <button
+          type="button"
           @click="emit('close')"
           class="btn btn-secondary"
         >
@@ -274,7 +308,7 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { useClipboard } from '@/composables/useClipboard'
 import { buildCodexModelCatalogUrl, fetchCodexModelsManifest } from '@/api/codex'
-import type { GroupPlatform } from '@/types'
+import type { CustomEndpoint, GroupPlatform } from '@/types'
 import { buildCodexApiKeyAuthConfig } from '@/utils/codexAuthConfig'
 import {
   findCodexCatalogModel,
@@ -287,13 +321,16 @@ interface Props {
   show: boolean
   apiKey: string
   baseUrl: string
+  customEndpoints?: CustomEndpoint[]
   platform: GroupPlatform | null
   claudeCodeOnly?: boolean
   allowMessagesDispatch?: boolean
+  showCcsImport?: boolean
 }
 
 interface Emits {
   (e: 'close'): void
+  (e: 'importCcs'): void
 }
 
 interface TabConfig {
@@ -326,8 +363,25 @@ const codexModelManifestContent = ref('')
 const codexModelManifestModelCount = ref(0)
 const codexModelCatalogMode = ref<'remote' | 'file'>('remote')
 const codexModelManifestResponseBytes = ref(0)
+const selectedEndpoint = ref<string>('')
+
+const endpointChoices = computed(() => {
+  const list: Array<{ name: string; endpoint: string; isDefault: boolean }> = []
+  if (props.baseUrl) {
+    list.push({ name: t('keys.endpoints.defaultRoute'), endpoint: props.baseUrl, isDefault: true })
+  }
+  for (const ep of props.customEndpoints ?? []) {
+    if (ep.endpoint && !list.some((item) => item.endpoint === ep.endpoint)) {
+      list.push({ name: ep.name || ep.endpoint, endpoint: ep.endpoint, isDefault: false })
+    }
+  }
+  return list
+})
+
+const effectiveBaseUrl = computed(() => selectedEndpoint.value || props.baseUrl)
+
 const codexModelCatalogOversized = computed(() => codexModelManifestResponseBytes.value > 1024 * 1024)
-const codexModelCatalogUrl = computed(() => buildCodexModelCatalogUrl(props.baseUrl))
+const codexModelCatalogUrl = computed(() => buildCodexModelCatalogUrl(effectiveBaseUrl.value))
 const codexLocalCatalogToml = computed(() => codexModelCatalogMode.value === 'file'
   ? `model_catalog_json = "${CODEX_MODEL_CATALOG_CONFIG_PATH}"\n`
   : '')
@@ -352,7 +406,7 @@ const CODEX_MODEL_CATALOG_CONFIG_PATH = '~/.codex/codex-models.json'
 
 const codexManifestContext = computed(() => {
   if (!showCodexModelCatalog.value) return ''
-  return `${props.platform}|${props.baseUrl}|${props.apiKey}`
+  return `${props.platform}|${effectiveBaseUrl.value}|${props.apiKey}`
 })
 
 // Reset tabs when platform changes
@@ -383,10 +437,17 @@ watch(() => [props.platform, props.claudeCodeOnly], () => {
 watch(() => props.show, (show) => {
   if (show) {
     codexAuthMode.value = 'api-key'
+    selectedEndpoint.value = props.baseUrl || endpointChoices.value[0]?.endpoint || ''
   } else {
     resetCodexModelManifest()
   }
 })
+
+watch(() => props.baseUrl, (next) => {
+  if (!selectedEndpoint.value || !endpointChoices.value.some((ep) => ep.endpoint === selectedEndpoint.value)) {
+    selectedEndpoint.value = next || endpointChoices.value[0]?.endpoint || ''
+  }
+}, { immediate: true })
 
 watch(codexManifestContext, (context, previousContext) => {
   if (context !== previousContext) {
@@ -675,7 +736,7 @@ async function loadCodexModelManifest() {
   codexModelManifestState.value = 'loading'
 
   try {
-    const result = await fetchCodexModelsManifest(props.baseUrl, props.apiKey, controller.signal)
+    const result = await fetchCodexModelsManifest(effectiveBaseUrl.value, props.apiKey, controller.signal)
     if (requestID !== codexModelManifestRequestID) return
     codexModelManifestContent.value = result.content
     codexModelManifestModelCount.value = result.modelCount
@@ -737,7 +798,7 @@ const comment = (value: string) => wrapToken('text-slate-500', value)
 // Syntax highlighting helpers
 // Generate file configs based on platform and active tab
 const currentFiles = computed((): FileConfig[] => {
-  const baseUrl = props.baseUrl || window.location.origin
+  const baseUrl = effectiveBaseUrl.value || window.location.origin
   const apiKey = props.apiKey
   const baseRoot = baseUrl.replace(/\/v1\/?$/, '').replace(/\/+$/, '')
   const ensureV1 = (value: string) => {

@@ -1150,4 +1150,41 @@ describe('UseKeyModal', () => {
       }
     }
   )
+
+  it('switches custom endpoints live and rewrites generated CLI snippets', async () => {
+    const wrapper = mount(UseKeyModal, {
+      props: {
+        show: true,
+        apiKey: 'sk-openai-test',
+        baseUrl: 'https://fcodex.top',
+        customEndpoints: [
+          { name: 'JP线路', endpoint: 'https://jp.fcodex.top', description: 'Japan route' },
+          { name: 'HK线路', endpoint: 'https://hk.fcodex.top', description: 'Hong Kong route' }
+        ],
+        platform: 'openai'
+      },
+      global: {
+        stubs: {
+          BaseDialog: { template: '<div><slot /><slot name="footer" /></div>' },
+          Icon: { template: '<span />' }
+        }
+      }
+    })
+
+    const picker = wrapper.get('[data-testid="use-key-endpoint-picker"]')
+    expect(picker.text()).toContain('keys.endpoints.defaultRoute')
+    expect(picker.text()).toContain('JP线路')
+    expect(picker.text()).toContain('HK线路')
+    expect(wrapper.get('[data-testid="use-key-active-endpoint-url"]').text()).toBe('https://fcodex.top')
+    expect(wrapper.findAll('pre code').map((c) => c.text()).join('\n')).toContain('https://fcodex.top/v1')
+
+    const jpBtn = picker.findAll('button[role="radio"]').find((btn) => btn.text().includes('JP线路'))!
+    await jpBtn.trigger('click')
+    await nextTick()
+
+    expect(wrapper.get('[data-testid="use-key-active-endpoint-url"]').text()).toBe('https://jp.fcodex.top')
+    const updated = wrapper.findAll('pre code').map((c) => c.text()).join('\n')
+    expect(updated).toContain('https://jp.fcodex.top/v1')
+    expect(updated).not.toContain('https://fcodex.top/v1')
+  })
 })
