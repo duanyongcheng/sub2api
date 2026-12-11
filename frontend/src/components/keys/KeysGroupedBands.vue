@@ -137,23 +137,25 @@
             <div>
               <div class="text-[10.5px] font-semibold text-ink-3">{{ t('keys.today') }}</div>
               <div
-                v-if="usageLoading && !usageStats[row.id]"
+                v-if="usageLoading"
                 data-test="usage-pending"
                 class="mt-1 h-4 w-14 animate-pulse rounded bg-surface-3"
               />
-              <div v-else class="mt-0.5 text-[13px] font-bold text-ink">
-                ${{ (usageStats[row.id]?.today_actual_cost ?? 0).toFixed(4) }}
+              <div v-else-if="usageStats[row.id]" class="mt-0.5 text-[13px] font-bold text-ink">
+                ${{ usageStats[row.id].today_actual_cost.toFixed(4) }}
               </div>
+              <div v-else class="mt-0.5 text-[13px] font-bold text-ink-2" :title="t('usage.statsUnavailable')">—</div>
             </div>
             <div>
               <div class="text-[10.5px] font-semibold text-ink-3">{{ t('keys.total') }}</div>
               <div
-                v-if="usageLoading && !usageStats[row.id]"
+                v-if="usageLoading"
                 class="mt-1 h-4 w-14 animate-pulse rounded bg-surface-3"
               />
-              <div v-else class="mt-0.5 text-[13px] font-bold text-ink">
-                ${{ (usageStats[row.id]?.total_actual_cost ?? 0).toFixed(4) }}
+              <div v-else-if="usageStats[row.id]" class="mt-0.5 text-[13px] font-bold text-ink">
+                ${{ usageStats[row.id].total_actual_cost.toFixed(4) }}
               </div>
+              <div v-else class="mt-0.5 text-[13px] font-bold text-ink-2" :title="t('usage.statsUnavailable')">—</div>
             </div>
             <div>
               <div class="text-[10.5px] font-semibold text-ink-3">{{ t('keys.concurrencyShort') }}</div>
@@ -389,23 +391,25 @@
                   <div>
                     <div class="text-[10.5px] font-semibold text-ink-3">{{ t('keys.today') }}</div>
                     <div
-                      v-if="usageLoading && !usageStats[row.id]"
+                      v-if="usageLoading"
                       data-test="usage-pending"
                       class="mt-1 h-4 w-14 animate-pulse rounded bg-surface-3"
                     />
-                    <div v-else class="mt-0.5 text-[13px] font-bold text-ink">
-                      ${{ (usageStats[row.id]?.today_actual_cost ?? 0).toFixed(4) }}
+                    <div v-else-if="usageStats[row.id]" class="mt-0.5 text-[13px] font-bold text-ink">
+                      ${{ usageStats[row.id].today_actual_cost.toFixed(4) }}
                     </div>
+                    <div v-else class="mt-0.5 text-[13px] font-bold text-ink-2" :title="t('usage.statsUnavailable')">—</div>
                   </div>
                   <div>
                     <div class="text-[10.5px] font-semibold text-ink-3">{{ t('keys.total') }}</div>
                     <div
-                      v-if="usageLoading && !usageStats[row.id]"
+                      v-if="usageLoading"
                       class="mt-1 h-4 w-14 animate-pulse rounded bg-surface-3"
                     />
-                    <div v-else class="mt-0.5 text-[13px] font-bold text-ink">
-                      ${{ (usageStats[row.id]?.total_actual_cost ?? 0).toFixed(4) }}
+                    <div v-else-if="usageStats[row.id]" class="mt-0.5 text-[13px] font-bold text-ink">
+                      ${{ usageStats[row.id].total_actual_cost.toFixed(4) }}
                     </div>
+                    <div v-else class="mt-0.5 text-[13px] font-bold text-ink-2" :title="t('usage.statsUnavailable')">—</div>
                   </div>
                   <div>
                     <div class="text-[10.5px] font-semibold text-ink-3">{{ t('keys.concurrencyShort') }}</div>
@@ -611,17 +615,21 @@
                     </td>
 
                     <td class="py-2.5 px-3 text-right align-middle" data-test="usage">
-                      <template v-if="usageLoading && !usageStats[row.id]">
+                      <template v-if="usageLoading">
                         <div data-test="usage-pending" class="ml-auto h-3.5 w-14 animate-pulse rounded bg-surface-3" />
                         <div class="ml-auto mt-1 h-3 w-12 animate-pulse rounded bg-surface-3" />
                       </template>
-                      <template v-else>
+                      <template v-else-if="usageStats[row.id]">
                         <div class="text-[12.5px] font-semibold text-ink">
-                          ${{ (usageStats[row.id]?.today_actual_cost ?? 0).toFixed(4) }}
+                          ${{ usageStats[row.id].today_actual_cost.toFixed(4) }}
                         </div>
                         <div class="mt-0.5 text-[11px] text-ink-2">
-                          ${{ (usageStats[row.id]?.total_actual_cost ?? 0).toFixed(4) }}
+                          ${{ usageStats[row.id].total_actual_cost.toFixed(4) }}
                         </div>
+                      </template>
+                      <template v-else>
+                        <div class="text-[12.5px] font-semibold text-ink-2" :title="t('usage.statsUnavailable')">—</div>
+                        <div class="mt-0.5 text-[11px] text-ink-2" :title="t('usage.statsUnavailable')">—</div>
                       </template>
                     </td>
 
@@ -706,15 +714,17 @@
                 <div class="grid grid-cols-3 gap-2 text-[12px] tabular-nums">
                   <div>
                     <span class="block text-[10.5px] text-ink-3">{{ t('keys.today') }}</span>
-                    <strong class="font-semibold text-ink">
-                      ${{ (usageStats[row.id]?.today_actual_cost ?? 0).toFixed(4) }}
+                    <strong v-if="usageStats[row.id]" class="font-semibold text-ink">
+                      ${{ usageStats[row.id].today_actual_cost.toFixed(4) }}
                     </strong>
+                    <strong v-else class="font-semibold text-ink-2" :title="t('usage.statsUnavailable')">—</strong>
                   </div>
                   <div>
                     <span class="block text-[10.5px] text-ink-3">{{ t('keys.total') }}</span>
-                    <strong class="font-semibold text-ink">
-                      ${{ (usageStats[row.id]?.total_actual_cost ?? 0).toFixed(4) }}
+                    <strong v-if="usageStats[row.id]" class="font-semibold text-ink">
+                      ${{ usageStats[row.id].total_actual_cost.toFixed(4) }}
                     </strong>
+                    <strong v-else class="font-semibold text-ink-2" :title="t('usage.statsUnavailable')">—</strong>
                   </div>
                   <div>
                     <span class="block text-[10.5px] text-ink-3">{{ t('keys.concurrencyShort') }}</span>

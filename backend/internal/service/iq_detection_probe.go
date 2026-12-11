@@ -261,7 +261,7 @@ func (p *OpenAIIQDetectionProber) probeCodexOAuth(
 	}
 	setOpenAIChatGPTAccountHeaders(req.Header, credentialAccount)
 	enforceCodexIdentityHeadersWithUA(req.Header, credentialAccount.GetOpenAIUserAgent())
-	credentialAccount.ApplyHeaderOverrides(req.Header)
+	credentialAccount.ApplyHeaderOverrides(req.Context(), req.Header)
 
 	proxyURL := resolveAccountProxyURL(account)
 	resp, err := p.doUpstream(req, proxyURL, account, true)
@@ -329,7 +329,7 @@ func (p *OpenAIIQDetectionProber) probeOpenAIAPIKey(
 		req.Header.Set("Accept", "text/event-stream")
 		applyOpenAICodexProbeHeaders(req.Header)
 		req.Header.Set("Authorization", "Bearer "+authToken)
-		credentialAccount.ApplyHeaderOverrides(req.Header)
+		credentialAccount.ApplyHeaderOverrides(req.Context(), req.Header)
 
 		resp, err := p.doUpstream(req, resolveAccountProxyURL(account), account, false)
 		if err != nil {
@@ -366,7 +366,7 @@ func (p *OpenAIIQDetectionProber) probeOpenAIAPIKey(
 	req.Header.Set("Accept", "text/event-stream")
 	req.Header.Set("Authorization", "Bearer "+authToken)
 	applyOpenCodeUpstreamUserAgent(account, apiURL, req.Header)
-	credentialAccount.ApplyHeaderOverrides(req.Header)
+	credentialAccount.ApplyHeaderOverrides(req.Context(), req.Header)
 
 	resp, err := p.doUpstream(req, resolveAccountProxyURL(account), account, false)
 	if err != nil {

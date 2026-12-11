@@ -11,10 +11,11 @@ import (
 )
 
 const (
-	DefaultKimiIQDetectionModel     = "kimi-k2.5"
-	DefaultZhipuIQDetectionModel    = "glm-5"
-	DefaultDeepseekIQDetectionModel = "deepseek-v4-pro"
-	DefaultMiniMaxIQDetectionModel  = "MiniMax-M2.5"
+	DefaultKimiIQDetectionModel        = "kimi-k2.5"
+	DefaultZhipuIQDetectionModel       = "glm-5"
+	DefaultDeepseekIQDetectionModel    = "deepseek-v4-pro"
+	DefaultMiniMaxIQDetectionModel     = "MiniMax-M2.5"
+	DefaultOllamaCloudIQDetectionModel = "gpt-oss:120b"
 )
 
 // IsIQDetectionSupportedPlatform 报告分组平台是否支持智商检测。
@@ -58,6 +59,8 @@ func DefaultIQDetectionModelForPlatform(platform string) string {
 		return DefaultCommandCodeTestModel
 	case PlatformCline:
 		return DefaultClineTestModel
+	case PlatformOllamaCloud:
+		return DefaultOllamaCloudIQDetectionModel
 	default:
 		return IQDetectionDefaultModel
 	}

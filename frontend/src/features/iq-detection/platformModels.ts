@@ -24,7 +24,8 @@ export const IQ_DETECTION_PLATFORM_MODEL_PRESETS: Record<string, readonly string
   minimax: ['MiniMax-M2.5', 'MiniMax-M2.1'],
   opencode_go: ['glm-5.3', 'deepseek-v4-flash', 'kimi-k2.5'],
   command_code: ['deepseek/deepseek-v4-flash', 'anthropic/claude-sonnet-4-6', 'openai/gpt-5.4'],
-  cline: ['deepseek/deepseek-v4-flash', 'anthropic/claude-sonnet-4-6', 'openai/gpt-5.4']
+  cline: ['deepseek/deepseek-v4-flash', 'anthropic/claude-sonnet-4-6', 'openai/gpt-5.4'],
+  ollama_cloud: ['gpt-oss:120b', 'glm-5.3', 'deepseek-v4-pro:0813', 'qwen3.5:397b']
 }
 
 export function isIQDetectionSupportedPlatform(platform: string | null | undefined): boolean {
