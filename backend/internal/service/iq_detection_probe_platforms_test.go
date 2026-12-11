@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -94,16 +95,19 @@ func TestIQDetection_MultiPlatformServicePerGroupModels(t *testing.T) {
 		},
 	}
 
+	var probedMu sync.Mutex
 	probed := map[int64]struct {
 		platform string
 		model    string
 	}{}
 	prober := &iqDetectionProberStub{
 		fn: func(_ context.Context, acc *Account, model string, _ string, _ string) (*IQDetectionProbeResult, error) {
+			probedMu.Lock()
 			probed[acc.ID] = struct {
 				platform string
 				model    string
 			}{platform: acc.Platform, model: model}
+			probedMu.Unlock()
 			return &IQDetectionProbeResult{
 				Protocol:      acc.Platform + "_probe",
 				InputTokens:   120,
