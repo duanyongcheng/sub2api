@@ -85,7 +85,7 @@ func TestUserUsageErrorsPreserveExactRange(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	repo := &usageErrorRangeRepo{}
 	ops := service.NewOpsService(repo, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
-	handler := NewUsageHandler(nil, nil, ops, service.NewSettingService(usageErrorRangeSettings{}, nil))
+	handler := NewUsageHandler(nil, nil, ops, service.NewSettingService(usageErrorRangeSettings{}, nil), nil)
 	router := gin.New()
 	router.Use(func(c *gin.Context) {
 		c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 42})

@@ -396,23 +396,25 @@
               <div class="flex items-center gap-1.5">
                 <span class="text-ink-3">{{ t('keys.today') }}:</span>
                 <span
-                  v-if="usageLoading && !usageStats[row.id]"
+                  v-if="usageLoading"
                   data-test="usage-pending"
                   class="inline-block h-3 w-14 animate-pulse rounded bg-surface-3"
                 />
-                <span v-else class="font-semibold text-ink">
-                  ${{ (usageStats[row.id]?.today_actual_cost ?? 0).toFixed(4) }}
+                <span v-else-if="usageStats[row.id]" class="font-semibold text-ink">
+                  ${{ usageStats[row.id].today_actual_cost.toFixed(4) }}
                 </span>
+                <span v-else :title="t('usage.statsUnavailable')">—</span>
               </div>
               <div class="mt-0.5 flex items-center gap-1.5">
                 <span class="text-ink-3">{{ t('keys.total') }}:</span>
                 <span
-                  v-if="usageLoading && !usageStats[row.id]"
+                  v-if="usageLoading"
                   class="inline-block h-3 w-14 animate-pulse rounded bg-surface-3"
                 />
-                <span v-else class="font-medium text-ink-2">
-                  ${{ (usageStats[row.id]?.total_actual_cost ?? 0).toFixed(4) }}
+                <span v-else-if="usageStats[row.id]" class="font-medium text-ink-2">
+                  ${{ usageStats[row.id].total_actual_cost.toFixed(4) }}
                 </span>
+                <span v-else :title="t('usage.statsUnavailable')">—</span>
               </div>
               <div v-if="row.quota > 0" class="mt-1.5">
                 <div class="flex items-center gap-1.5">
@@ -615,35 +617,32 @@
       @import-ccs="selectedKey && importToCcswitch(selectedKey)"
     />
 
-    <!-- CCS Client Selection Dialog for Antigravity -->
+    <!-- CC Switch import options -->
     <BaseDialog
-      :show="showCcsClientSelect"
-      :title="t('keys.ccsClientSelect.title')"
+      :show="pendingCcsRow !== null"
+      :title="t(selectingCodexTransport ? 'keys.ccsClientSelect.transportTitle' : 'keys.ccsClientSelect.title')"
       width="narrow"
       @close="closeCcsClientSelect"
     >
       <div class="space-y-4">
-        <p class="text-[13px] text-ink-2">
+        <p v-if="!selectingCodexTransport" class="text-[13px] text-ink-2">
           {{ t('keys.ccsClientSelect.description') }}
         </p>
         <div class="grid grid-cols-2 gap-3">
           <button
+            v-for="option in ccsClientOptions"
+            :key="option.clientType"
             type="button"
             class="flex flex-col items-center gap-2 rounded-xl border border-edge-strong bg-surface p-4 transition-colors duration-150 hover:border-primary-500 hover:bg-primary-50/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40 motion-reduce:transition-none"
-            @click="handleCcsClientSelect('claude')"
+            @click="handleCcsClientSelect(option.clientType)"
           >
-            <Icon name="terminal" size="lg" class="text-ink-2" />
-            <span class="text-[13px] font-semibold text-ink">{{ t('keys.ccsClientSelect.claudeCode') }}</span>
-            <span class="text-[11.5px] text-ink-3">{{ t('keys.ccsClientSelect.claudeCodeDesc') }}</span>
-          </button>
-          <button
-            type="button"
-            class="flex flex-col items-center gap-2 rounded-xl border border-edge-strong bg-surface p-4 transition-colors duration-150 hover:border-primary-500 hover:bg-primary-50/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40 motion-reduce:transition-none"
-            @click="handleCcsClientSelect('gemini')"
-          >
-            <Icon name="sparkles" size="lg" class="text-ink-2" />
-            <span class="text-[13px] font-semibold text-ink">{{ t('keys.ccsClientSelect.geminiCli') }}</span>
-            <span class="text-[11.5px] text-ink-3">{{ t('keys.ccsClientSelect.geminiCliDesc') }}</span>
+            <Icon :name="option.icon" size="lg" class="text-ink-2" />
+            <span class="text-[13px] font-semibold text-ink">{{
+              t(`keys.ccsClientSelect.${option.label}`)
+            }}</span>
+            <span class="text-[11.5px] text-ink-2">{{
+              t(`keys.ccsClientSelect.${option.label}Desc`)
+            }}</span>
           </button>
         </div>
       </div>
@@ -1052,10 +1051,19 @@ const showDeleteDialog = ref(false)
 const showResetQuotaDialog = ref(false)
 const showResetRateLimitDialog = ref(false)
 const showUseKeyModal = ref(false)
-const showCcsClientSelect = ref(false)
 const showColumnDropdown = ref(false)
 const pendingCcsRow = ref<ApiKey | null>(null)
 const pendingCreateGroupId = ref<number | null>(null)
+const selectingCodexTransport = computed(() => pendingCcsRow.value?.group?.platform === 'openai')
+const ccsClientOptions = computed(() => selectingCodexTransport.value
+  ? [
+      { clientType: 'codex-http', icon: 'terminal', label: 'codexHttp' },
+      { clientType: 'codex-websocket', icon: 'terminal', label: 'codexWebSocket' }
+    ] as const
+  : [
+      { clientType: 'claude', icon: 'terminal', label: 'claudeCode' },
+      { clientType: 'gemini', icon: 'sparkles', label: 'geminiCli' }
+    ] as const)
 const selectedKey = ref<ApiKey | null>(null)
 const copiedKeyId = ref<number | null>(null)
 const groupSelectorKeyId = ref<number | null>(null)
@@ -1252,6 +1260,7 @@ const loadApiKeys = async () => {
   abortController = controller
   const { signal } = controller
   loading.value = true
+  usageStats.value = {}
   usageLoading.value = false
   try {
     const filters: {
@@ -1677,11 +1686,11 @@ const resetRateLimitUsage = async () => {
 
 const importToCcswitch = (row: ApiKey) => {
   const platform = row.group?.platform || 'anthropic'
-  if (platform === 'antigravity') {
+  if (platform === 'antigravity' || platform === 'openai') {
     pendingCcsRow.value = row
-    showCcsClientSelect.value = true
     return
   }
+
   executeCcsImport(row, platform === 'gemini' ? 'gemini' : 'claude')
 }
 
@@ -1711,15 +1720,12 @@ const executeCcsImport = (row: ApiKey, clientType: CcSwitchClientType) => {
 }
 
 const handleCcsClientSelect = (clientType: CcSwitchClientType) => {
-  if (pendingCcsRow.value) {
-    executeCcsImport(pendingCcsRow.value, clientType)
-  }
-  showCcsClientSelect.value = false
-  pendingCcsRow.value = null
+  const row = pendingCcsRow.value
+  closeCcsClientSelect()
+  if (row) executeCcsImport(row, clientType)
 }
 
 const closeCcsClientSelect = () => {
-  showCcsClientSelect.value = false
   pendingCcsRow.value = null
 }
 

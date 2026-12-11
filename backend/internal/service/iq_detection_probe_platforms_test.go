@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -47,6 +48,7 @@ func TestIQDetection_SupportedPlatformsAndModelResolution(t *testing.T) {
 		PlatformOpenCodeGo,
 		PlatformCommandCode,
 		PlatformCline,
+		PlatformOllamaCloud,
 	}
 	for _, p := range supported {
 		require.True(t, IsIQDetectionSupportedPlatform(p), "platform %s should be supported", p)
@@ -93,16 +95,19 @@ func TestIQDetection_MultiPlatformServicePerGroupModels(t *testing.T) {
 		},
 	}
 
+	var probedMu sync.Mutex
 	probed := map[int64]struct {
 		platform string
 		model    string
 	}{}
 	prober := &iqDetectionProberStub{
 		fn: func(_ context.Context, acc *Account, model string, _ string, _ string) (*IQDetectionProbeResult, error) {
+			probedMu.Lock()
 			probed[acc.ID] = struct {
 				platform string
 				model    string
 			}{platform: acc.Platform, model: model}
+			probedMu.Unlock()
 			return &IQDetectionProbeResult{
 				Protocol:      acc.Platform + "_probe",
 				InputTokens:   120,
@@ -386,6 +391,13 @@ func TestIQDetection_MultiPlatformProber_AllFamiliesAndNonMutating(t *testing.T)
 				wantPath:     "/chat/completions",
 				wantProtocol: "chat_completions",
 				body:         `{"model":"deepseek/deepseek-v4-flash","choices":[{"message":{"content":"21"}}],"usage":{"prompt_tokens":70,"completion_tokens":25}}`,
+			},
+			{
+				platform:     PlatformOllamaCloud,
+				model:        "gpt-oss:120b",
+				wantPath:     "https://ollama.com/v1/chat/completions",
+				wantProtocol: "chat_completions",
+				body:         `{"model":"gpt-oss:120b","choices":[{"message":{"content":"21"}}],"usage":{"prompt_tokens":70,"completion_tokens":25}}`,
 			},
 		}
 

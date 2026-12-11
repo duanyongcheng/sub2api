@@ -116,7 +116,7 @@ func (p *OpenAIIQDetectionProber) probeAnthropicOAuth(
 	}
 	req.Header.Set("anthropic-beta", claude.DefaultBetaHeader)
 	req.Header.Set("Authorization", "Bearer "+authToken)
-	credentialAccount.ApplyHeaderOverrides(req.Header)
+	credentialAccount.ApplyHeaderOverrides(req.Context(), req.Header)
 
 	resp, err := p.doUpstream(req, resolveAccountProxyURL(account), account, false)
 	if err != nil {
@@ -180,7 +180,7 @@ func (p *OpenAIIQDetectionProber) probeAnthropicAPIKey(
 	}
 	req.Header.Set("anthropic-beta", claude.APIKeyBetaHeader)
 	setAnthropicAPIKeyAuthHeader(req.Header, credentialAccount, authToken, baseURL)
-	credentialAccount.ApplyHeaderOverrides(req.Header)
+	credentialAccount.ApplyHeaderOverrides(req.Context(), req.Header)
 
 	resp, err := p.doUpstream(req, resolveAccountProxyURL(account), account, false)
 	if err != nil {
@@ -255,7 +255,7 @@ func (p *OpenAIIQDetectionProber) probeAnthropicVertex(
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
 	req.Header.Set("Authorization", "Bearer "+accessToken)
-	credentialAccount.ApplyHeaderOverrides(req.Header)
+	credentialAccount.ApplyHeaderOverrides(req.Context(), req.Header)
 
 	resp, err := p.doUpstream(req, resolveAccountProxyURL(account), account, false)
 	if err != nil {
@@ -606,7 +606,7 @@ func (p *OpenAIIQDetectionProber) probeGeminiAPIKey(
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
 	req.Header.Set("x-goog-api-key", apiKey)
-	credentialAccount.ApplyHeaderOverrides(req.Header)
+	credentialAccount.ApplyHeaderOverrides(req.Context(), req.Header)
 
 	resp, err := p.doUpstream(req, resolveAccountProxyURL(account), account, false)
 	if err != nil {
@@ -697,7 +697,7 @@ func (p *OpenAIIQDetectionProber) probeGeminiOAuth(
 		req.Header.Set("User-Agent", geminicli.GeminiCLIUserAgent)
 		protocol = "gemini_code_assist"
 	}
-	credentialAccount.ApplyHeaderOverrides(req.Header)
+	credentialAccount.ApplyHeaderOverrides(req.Context(), req.Header)
 
 	resp, err := p.doUpstream(req, resolveAccountProxyURL(account), account, false)
 	if err != nil {
@@ -741,7 +741,7 @@ func (p *OpenAIIQDetectionProber) probeGeminiServiceAccount(
 	if err := setVertexGeminiAuth(ctx, req, credentialAccount, p.geminiTokenProvider); err != nil {
 		return nil, fmt.Errorf("authenticate vertex gemini request: %w", err)
 	}
-	credentialAccount.ApplyHeaderOverrides(req.Header)
+	credentialAccount.ApplyHeaderOverrides(req.Context(), req.Header)
 
 	resp, err := p.doUpstream(req, resolveAccountProxyURL(account), account, false)
 	if err != nil {
@@ -999,7 +999,7 @@ func (p *OpenAIIQDetectionProber) probeAntigravityUpstream(
 	req.Header.Set("anthropic-version", "2023-06-01")
 	req.Header.Set("Authorization", "Bearer "+apiKey)
 	req.Header.Set("x-api-key", apiKey)
-	credentialAccount.ApplyHeaderOverrides(req.Header)
+	credentialAccount.ApplyHeaderOverrides(req.Context(), req.Header)
 
 	resp, err := p.doUpstream(req, resolveAccountProxyURL(account), account, false)
 	if err != nil {
@@ -1110,7 +1110,7 @@ func (p *OpenAIIQDetectionProber) probeAntigravityCRS(
 	if err != nil {
 		return nil, fmt.Errorf("create antigravity CRS request: %w", err)
 	}
-	credentialAccount.ApplyHeaderOverrides(req.Header)
+	credentialAccount.ApplyHeaderOverrides(req.Context(), req.Header)
 
 	resp, err := p.doUpstream(req, resolveAccountProxyURL(account), account, false)
 	if err != nil {
@@ -1228,7 +1228,7 @@ func (p *OpenAIIQDetectionProber) probeGrokAccount(
 	if credentialAccount.IsGrokOAuth() && isGrokCLIProxyTarget(apiURL) {
 		applyGrokCLIHeaders(req.Header)
 	}
-	credentialAccount.ApplyHeaderOverrides(req.Header)
+	credentialAccount.ApplyHeaderOverrides(req.Context(), req.Header)
 
 	resp, err := p.doUpstream(req, resolveAccountProxyURL(account), account, false)
 	if err != nil {
@@ -1350,7 +1350,7 @@ func (p *OpenAIIQDetectionProber) probeMultiProtocolChatCompletions(
 	req.Header.Set("Accept", "text/event-stream")
 	req.Header.Set("Authorization", "Bearer "+authToken)
 	applyOpenCodeUpstreamUserAgent(credentialAccount, apiURL, req.Header)
-	credentialAccount.ApplyHeaderOverrides(req.Header)
+	credentialAccount.ApplyHeaderOverrides(req.Context(), req.Header)
 
 	resp, err := p.doUpstream(req, resolveAccountProxyURL(account), account, false)
 	if err != nil {
@@ -1408,14 +1408,17 @@ func (p *OpenAIIQDetectionProber) probeMultiProtocolResponses(
 		},
 		"stream": true,
 	}
-	if effort != "" && !IsCNProvider(credentialAccount.Platform) {
+	if effort != "" && !IsCNProvider(credentialAccount.Platform) && !IsOllamaCloud(credentialAccount.Platform) {
 		payload["reasoning"] = map[string]any{"effort": effort}
 	}
 	payloadBytes, err := json.Marshal(payload)
 	if err != nil {
 		return nil, fmt.Errorf("marshal responses payload: %w", err)
 	}
-	payloadBytes = normalizeDeepSeekResponsesRequestBody(credentialAccount, payloadBytes)
+	payloadBytes, err = normalizeDeepSeekResponsesRequestBody(credentialAccount, payloadBytes)
+	if err != nil {
+		return nil, fmt.Errorf("normalize responses payload: %w", err)
+	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL, bytes.NewReader(payloadBytes))
 	if err != nil {
@@ -1427,7 +1430,7 @@ func (p *OpenAIIQDetectionProber) probeMultiProtocolResponses(
 	req.Header.Set("Authorization", "Bearer "+authToken)
 	applyOpenAICodexProbeHeaders(req.Header)
 	applyOpenCodeUpstreamUserAgent(credentialAccount, apiURL, req.Header)
-	credentialAccount.ApplyHeaderOverrides(req.Header)
+	credentialAccount.ApplyHeaderOverrides(req.Context(), req.Header)
 
 	resp, err := p.doUpstream(req, resolveAccountProxyURL(account), account, false)
 	if err != nil {
@@ -1490,7 +1493,7 @@ func (p *OpenAIIQDetectionProber) probeMultiProtocolAnthropic(
 	}
 	setAnthropicAPIKeyAuthHeader(req.Header, credentialAccount, authToken, rawBaseURL)
 	applyOpenCodeUpstreamUserAgent(credentialAccount, apiURL, req.Header)
-	credentialAccount.ApplyHeaderOverrides(req.Header)
+	credentialAccount.ApplyHeaderOverrides(req.Context(), req.Header)
 
 	resp, err := p.doUpstream(req, resolveAccountProxyURL(account), account, false)
 	if err != nil {

@@ -172,6 +172,10 @@ const BaseDialogStub = {
   template: '<div v-if="show" data-testid="detail-dialog"><h3>{{ title }}</h3><slot /><slot name="footer" /></div>'
 }
 
+beforeEach(() => {
+  document.body.innerHTML = ''
+})
+
 describe('IQ Detection admin-only integration surface', () => {
   it('registers /admin/iq-detection with requiresAuth and requiresAdmin', () => {
     const matched = routes.find((r) => r.path === '/admin/iq-detection')
