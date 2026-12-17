@@ -1404,10 +1404,6 @@ func (s *IQDetectionService) releaseInFlight(key iqInFlightKey) {
 	delete(s.inFlight, key)
 }
 
-func (s *IQDetectionService) isGroupInFlight(groupID int64) bool {
-	return len(s.groupInFlightBenchmarks(groupID)) > 0
-}
-
 func (s *IQDetectionService) groupInFlightBenchmarks(groupID int64) []string {
 	s.inFlightMu.Lock()
 	defer s.inFlightMu.Unlock()
