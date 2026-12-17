@@ -40,19 +40,28 @@ func (r *IQDetectionRunner) Start() {
 		ctx, cancel := context.WithCancel(context.Background())
 		r.cancel = cancel
 
-		go func() {
-			defer close(r.done)
-			ticker := time.NewTicker(iqDetectionRunnerTickInterval)
-			defer ticker.Stop()
+		// 抽检最长可持续 30 分钟。恢复巡检使用独立的每分钟计时器。
+		var workers sync.WaitGroup
+		startWorker := func(tick func(context.Context)) {
+			workers.Go(func() {
+				ticker := time.NewTicker(iqDetectionRunnerTickInterval)
+				defer ticker.Stop()
 
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-ticker.C:
-					r.Tick(ctx)
+				for {
+					select {
+					case <-ctx.Done():
+						return
+					case <-ticker.C:
+						tick(ctx)
+					}
 				}
-			}
+			})
+		}
+		startWorker(r.recover)
+		startWorker(r.patrol)
+		go func() {
+			workers.Wait()
+			close(r.done)
 		}()
 
 		logger.LegacyPrintf("service.iq_detection_runner", "[IQDetectionRunner] started (tick=%s)", iqDetectionRunnerTickInterval)
@@ -84,6 +93,17 @@ func (r *IQDetectionRunner) Tick(parentCtx context.Context) {
 	if r == nil || r.svc == nil {
 		return
 	}
+	r.recover(parentCtx)
+	r.patrol(parentCtx)
+}
+
+func (r *IQDetectionRunner) recover(parentCtx context.Context) {
+	ctx, cancel := context.WithTimeout(parentCtx, iqDetectionRunnerTickInterval)
+	defer cancel()
+	r.svc.recoverIQAccounts(ctx)
+}
+
+func (r *IQDetectionRunner) patrol(parentCtx context.Context) {
 	ctx, cancel := context.WithTimeout(parentCtx, iqDetectionRunnerPatrolTimeout)
 	defer cancel()
 

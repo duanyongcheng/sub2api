@@ -19,9 +19,19 @@ import (
 )
 
 type handlerIQRepoStub struct {
+	service.IQDetectionQuarantineRepository
 	mu   sync.Mutex
 	cfg  service.IQDetectionConfig
 	runs []service.IQDetectionRun
+
+	quarantineFilter service.IQDetectionQuarantineFilter
+	quarantineLogs   []service.IQDetectionQuarantineLog
+	quarantineTotal  int64
+	quarantineErr    error
+}
+
+func (r *handlerIQRepoStub) CountQuarantinedAccounts(context.Context) (int64, error) {
+	return 0, nil
 }
 
 func (r *handlerIQRepoStub) GetConfig(_ context.Context) (*service.IQDetectionConfig, error) {
@@ -116,6 +126,13 @@ func (r *handlerIQRepoStub) ListRuns(_ context.Context, _ service.IQDetectionRun
 	return cp, int64(len(cp)), nil
 }
 
+func (r *handlerIQRepoStub) ListQuarantineLogs(_ context.Context, filter service.IQDetectionQuarantineFilter) ([]service.IQDetectionQuarantineLog, int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.quarantineFilter = filter
+	return r.quarantineLogs, r.quarantineTotal, r.quarantineErr
+}
+
 func (r *handlerIQRepoStub) PruneGroupRuns(_ context.Context, _ int64, _ int) error {
 	return nil
 }
@@ -171,6 +188,7 @@ func setupIQDetectionTestRouterWithProber(prober service.IQDetectionProber) (*gi
 			22: {ID: 22, Name: "gemini-group", Platform: service.PlatformGemini, Status: service.StatusActive},
 			33: {ID: 33, Name: "composite-group", Platform: service.PlatformComposite, Status: service.StatusActive},
 			44: {ID: 44, Name: "typesafe-group", Platform: service.PlatformTypeSafe, Status: service.StatusActive},
+			55: {ID: 55, Name: "quarantine", Platform: service.PlatformOpenAI, Status: service.StatusDisabled},
 		},
 	}
 	accountRepo := &handlerIQAccountRepoStub{
@@ -190,6 +208,7 @@ func setupIQDetectionTestRouterWithProber(prober service.IQDetectionProber) (*gi
 	grp.PUT("/config", h.UpdateConfig)
 	grp.GET("/overview", h.GetOverview)
 	grp.GET("/runs", h.ListRuns)
+	grp.GET("/quarantine-logs", h.ListQuarantineLogs)
 	grp.POST("/run", h.RunNow)
 	return r, repo, svc
 }
@@ -348,6 +367,7 @@ func TestIQDetectionHandler_ConfigOverviewRunsAndRunNow(t *testing.T) {
 	router.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Contains(t, rec.Body.String(), `"verdict":"normal"`)
+	require.Contains(t, rec.Body.String(), `"quarantined_count":0`)
 
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodGet, "/api/v1/admin/iq-detection/runs?page=1&page_size=20&group_id=11&verdict=normal", nil)
@@ -481,6 +501,146 @@ func TestIQDetectionHandler_UserVisibleConfigRoundTrip(t *testing.T) {
 	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/admin/iq-detection/config", nil))
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Contains(t, rec.Body.String(), `"user_visible":false`)
+}
+
+func TestIQDetectionHandler_QuarantineConfigRoundTripAndCompat(t *testing.T) {
+	router, repo := setupIQDetectionTestRouter()
+	const path = "/api/v1/admin/iq-detection/config"
+	config := func(payload map[string]any) map[string]any {
+		t.Helper()
+		var rec *httptest.ResponseRecorder
+		if payload == nil {
+			rec = httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		} else {
+			rec = doJSON(t, router, http.MethodPut, path, payload)
+		}
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var result struct {
+			Data map[string]any `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &result))
+		return result.Data
+	}
+
+	require.Subset(t, config(nil), map[string]any{
+		"auto_quarantine_enabled": false, "quarantine_group_id": nil, "recovery_group_id": nil,
+		"quarantine_duration_minutes": float64(180), "quarantine_min_available": float64(10),
+	})
+	updated := config(map[string]any{
+		"version": 1, "group_ids": []int64{11}, "user_visible": true,
+		"group_models": map[string]string{}, "group_benchmarks": map[string][]string{},
+		"auto_quarantine_enabled": true, "quarantine_group_id": 55, "recovery_group_id": 11,
+		"quarantine_duration_minutes": 45, "quarantine_min_available": 0,
+	})
+	want := map[string]any{
+		"auto_quarantine_enabled": true, "quarantine_group_id": float64(55), "recovery_group_id": float64(11),
+		"quarantine_duration_minutes": float64(45), "quarantine_min_available": float64(0),
+	}
+	require.Subset(t, updated, want)
+	require.Subset(t, config(nil), want)
+
+	// 旧客户端只更新巡检设置，保留新字段及显式设置的 0 保底。
+	legacy := config(map[string]any{"version": 2, "enabled": true, "interval_hours": 6, "group_ids": []int64{11}})
+	require.Subset(t, legacy, want)
+	require.Equal(t, float64(360), legacy["interval_minutes"])
+	stale := doJSON(t, router, http.MethodPut, path, map[string]any{"version": 2, "group_ids": []int64{55}})
+	require.Equal(t, http.StatusConflict, stale.Code)
+	require.True(t, repo.cfg.AutoQuarantineEnabled)
+
+	// 单独清空恢复组，其余字段按请求是否出现分别合并。
+	want["recovery_group_id"] = nil
+	want["quarantine_min_available"] = float64(7)
+	require.Subset(t, config(map[string]any{
+		"version": 3, "group_ids": []int64{11}, "recovery_group_id": nil, "quarantine_min_available": 7,
+	}), want)
+	want["auto_quarantine_enabled"] = false
+	want["quarantine_group_id"] = nil
+	want["quarantine_min_available"] = float64(0)
+	require.Subset(t, config(map[string]any{
+		"version": 4, "auto_quarantine_enabled": false, "quarantine_group_id": nil, "quarantine_min_available": 0,
+	}), want)
+	require.Subset(t, config(nil), want)
+}
+
+func TestIQDetectionHandler_QuarantineConfigInvalid(t *testing.T) {
+	router, repo := setupIQDetectionTestRouter()
+	const path = "/api/v1/admin/iq-detection/config"
+	for _, payload := range []map[string]any{
+		{"auto_quarantine_enabled": true},
+		{"auto_quarantine_enabled": nil},
+		{"quarantine_group_id": 0},
+		{"quarantine_group_id": "55"},
+		{"quarantine_group_id": 55, "group_ids": []int64{55}},
+		{"quarantine_group_id": 55, "recovery_group_id": 0},
+		{"quarantine_group_id": 55, "recovery_group_id": 55},
+		{"quarantine_group_id": 55, "recovery_group_id": 22},
+		{"quarantine_group_id": 11, "recovery_group_id": 55},
+		{"quarantine_duration_minutes": nil},
+		{"quarantine_duration_minutes": 0, "quarantine_min_available": 0},
+		{"quarantine_duration_minutes": 14},
+		{"quarantine_duration_minutes": 1441},
+		{"quarantine_min_available": nil},
+		{"quarantine_min_available": -1},
+		{"quarantine_min_available": 1001},
+	} {
+		payload["version"] = 1
+		rec := doJSON(t, router, http.MethodPut, path, payload)
+		require.Equal(t, http.StatusBadRequest, rec.Code, "payload=%v", payload)
+		require.Equal(t, int64(1), repo.cfg.Version)
+	}
+}
+
+func TestIQDetectionHandler_ListQuarantineLogs(t *testing.T) {
+	router, repo := setupIQDetectionTestRouter()
+	get := func(query string, status int) json.RawMessage {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/iq-detection/quarantine-logs"+query, nil)
+		router.ServeHTTP(rec, req)
+		require.Equal(t, status, rec.Code, rec.Body.String())
+		var result struct {
+			Data json.RawMessage `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &result))
+		return result.Data
+	}
+	empty := get("", http.StatusOK)
+	require.JSONEq(t, `{"items":[],"total":0,"page":1,"page_size":20,"pages":1}`, string(empty))
+	require.Equal(t, service.IQDetectionQuarantineFilter{Page: 1, PageSize: 20}, repo.quarantineFilter)
+
+	now := time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)
+	due := now.Add(3 * time.Hour)
+	repo.quarantineLogs = []service.IQDetectionQuarantineLog{{
+		ID: 7, AccountID: 42, AccountName: "sample", Platform: service.PlatformOpenAI,
+		BenchmarkType: service.IQBenchmarkCandyLogic, TriggerReason: "overload_503", ReasonDetail: "503",
+		OriginalGroupIDs: []int64{11}, OriginalGroupNames: []string{"codex-group"},
+		QuarantineGroupID: 55, QuarantineGroupName: "quarantine",
+		RestoredGroupIDs: []int64{}, RestoredGroupNames: []string{},
+		Status: "quarantined", QuarantinedAt: now, RecoverAfter: &due, CreatedAt: now,
+	}}
+	repo.quarantineTotal = 101
+	logs := get("?page=2&page_size=200&status=%20quarantined%20&trigger_reason=overload_503", http.StatusOK)
+	require.Equal(t, service.IQDetectionQuarantineFilter{
+		Page: 2, PageSize: 100, Status: "quarantined", TriggerReason: "overload_503",
+	}, repo.quarantineFilter)
+	require.JSONEq(t, `{
+		"items": [{
+			"id":7, "account_id":42, "account_name":"sample", "platform":"openai",
+			"run_id":null, "benchmark_type":"candy_logic", "trigger_reason":"overload_503", "reason_detail":"503",
+			"original_group_ids":[11], "original_group_names":["codex-group"],
+			"quarantine_group_id":55, "quarantine_group_name":"quarantine",
+			"restored_group_ids":[], "restored_group_names":[], "status":"quarantined",
+			"quarantined_at":"2026-12-16T09:00:00Z", "recover_after":"2026-12-16T12:00:00Z",
+			"recovered_at":null, "created_at":"2026-12-16T09:00:00Z"
+		}],
+		"total":101, "page":2, "page_size":100, "pages":2
+	}`, string(logs))
+
+	get("?status=unknown", http.StatusBadRequest)
+	get("?trigger_reason=unknown", http.StatusBadRequest)
+	repo.quarantineErr = errors.New("database unavailable")
+	get("?status=recovered&trigger_reason=manual_quarantine", http.StatusInternalServerError)
 }
 
 func TestIQDetectionHandler_PerGroupBenchmarksRoundTripAndCompat(t *testing.T) {

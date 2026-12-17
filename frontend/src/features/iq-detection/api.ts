@@ -4,7 +4,10 @@ import type { AdminGroup, PaginatedResponse } from '@/types'
 import { isIQDetectionSupportedPlatform } from './platformModels'
 import type {
   IQDetectionConfig,
+  IQDetectionConfigUpdate,
   IQDetectionOverview,
+  IQDetectionQuarantineLog,
+  IQDetectionQuarantineLogListParams,
   IQDetectionRun,
   IQDetectionRunBatchResult,
   IQDetectionRunListParams,
@@ -22,7 +25,7 @@ export async function getIQDetectionConfig(signal?: AbortSignal): Promise<IQDete
 }
 
 export async function updateIQDetectionConfig(
-  payload: IQDetectionConfig
+  payload: IQDetectionConfigUpdate
 ): Promise<IQDetectionConfig> {
   const { data } = await apiClient.put<IQDetectionConfig>('/admin/iq-detection/config', payload)
   return data
@@ -62,6 +65,25 @@ export async function listIQDetectionRuns(
   return data
 }
 
+export async function listIQDetectionQuarantineLogs(
+  params: IQDetectionQuarantineLogListParams = {},
+  signal?: AbortSignal
+): Promise<PaginatedResponse<IQDetectionQuarantineLog>> {
+  const { data } = await apiClient.get<PaginatedResponse<IQDetectionQuarantineLog>>(
+    '/admin/iq-detection/quarantine-logs',
+    {
+      params: {
+        page: params.page ?? 1,
+        page_size: Math.min(100, Math.max(1, params.page_size ?? 20)),
+        ...(params.status && { status: params.status }),
+        ...(params.trigger_reason && { trigger_reason: params.trigger_reason })
+      },
+      signal
+    }
+  )
+  return data
+}
+
 export async function runIQDetectionNow(
   input: IQDetectionRunNowInput = {}
 ): Promise<IQDetectionRunBatchResult> {
@@ -80,35 +102,33 @@ export async function runIQDetectionNow(
  * 遵循 .trellis/spec/frontend/groups-workspace.md 目录规范。
  */
 export async function fetchAllIQDetectionGroups(signal?: AbortSignal): Promise<AdminGroup[]> {
-  const collected: AdminGroup[] = []
-  let page = 1
-  let totalPages = 1
-
-  while (page <= totalPages) {
-    if (signal?.aborted) {
-      break
+  // Validate the unfiltered catalogue before deciding that a saved group has disappeared.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const collected = new Map<number, AdminGroup>()
+    let pageSize = GROUP_CATALOG_PAGE_SIZE
+    let pages = 1
+    let total = 0
+    for (let page = 1; page <= pages; page++) {
+      signal?.throwIfAborted()
+      const resp = await adminAPI.groups.list(
+        page,
+        pageSize,
+        { sort_by: 'sort_order', sort_order: 'asc' },
+        { signal }
+      )
+      signal?.throwIfAborted()
+      if (resp.page_size > 0) pageSize = resp.page_size
+      pages = resp.pages
+      total = resp.total
+      for (const group of resp.items) collected.set(group.id, group)
     }
-    const resp = await adminAPI.groups.list(
-      page,
-      GROUP_CATALOG_PAGE_SIZE,
-      {
-        sort_by: 'sort_order',
-        sort_order: 'asc'
-      },
-      { signal }
-    )
-    if (Array.isArray(resp.items)) {
-      for (const item of resp.items) {
-        if (isIQDetectionSupportedPlatform(item.platform)) {
-          collected.push(item)
-        }
-      }
+    if (collected.size === total) {
+      return Array.from(collected.values()).filter((group) =>
+        isIQDetectionSupportedPlatform(group.platform)
+      )
     }
-    totalPages = Math.max(1, resp.pages || 1)
-    page += 1
   }
-
-  return collected
+  throw new Error('Incomplete IQ detection group catalogue')
 }
 
 /** @deprecated 请改用 fetchAllIQDetectionGroups。 */

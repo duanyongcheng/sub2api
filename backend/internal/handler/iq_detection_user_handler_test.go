@@ -16,6 +16,7 @@ import (
 )
 
 type iqUserRepoStub struct {
+	service.IQDetectionQuarantineRepository
 	cfg        service.IQDetectionConfig
 	runs       []service.IQDetectionRun
 	listCalls  int
@@ -109,6 +110,9 @@ func newIQUserTestRouter(t *testing.T, userVisible bool) (*gin.Engine, *iqUserRe
 	gin.SetMode(gin.TestMode)
 	cfg := service.DefaultIQDetectionConfig()
 	cfg.UserVisible = userVisible
+	cfg.AutoQuarantineEnabled = true
+	cfg.QuarantineGroupID = new(int64(900))
+	cfg.RecoveryGroupID = new(int64(901))
 	cfg.GroupIDs = []int64{10, 30}
 	cfg.BenchmarkTypes = []string{service.IQBenchmarkCandyLogic, service.IQBenchmarkPelicanSVG}
 	now := time.Date(2026, time.November, 20, 8, 0, 0, 0, time.UTC)
@@ -265,6 +269,7 @@ func assertIQUserBodyHasNoHiddenFields(t *testing.T, body string) {
 	for _, forbidden := range []string{
 		"account_id", "account_name", "error_message", "input_tokens", "output_tokens", "reasoning_tokens",
 		"answer_preview", "answer_text", "samples", "response_model", "trigger_type", "updated_by",
+		"quarantine", "recovery_group_id", "trigger_reason", "original_group_ids",
 		"LEAK_", "leak-model", "777",
 	} {
 		require.False(t, strings.Contains(body, forbidden), "response leaked %q: %s", forbidden, body)

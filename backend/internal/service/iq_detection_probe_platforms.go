@@ -392,26 +392,26 @@ func parseAnthropicIQStream(body io.Reader, fallbackModel string) (*IQDetectionP
 		inputTokens   int
 		outputTokens  int
 		seenEvent     bool
-		seenStop      bool
+		completion    iqProbeCompletion
 	)
 
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || !sseDataPrefix.MatchString(line) {
-			continue
+	for frame, err := range iqProbeSSEFrames(scanner, "Anthropic Messages stream error") {
+		if err != nil {
+			return nil, err
 		}
-		jsonStr := sseDataPrefix.ReplaceAllString(line, "")
+		jsonStr := frame.Data
 		if jsonStr == "[DONE]" {
-			seenStop = true
+			completion.finished = true
 			break
-		}
-		if !gjson.Valid(jsonStr) {
-			continue
 		}
 		seenEvent = true
 
-		eventType := gjson.Get(jsonStr, "type").String()
-		switch eventType {
+		completion.observeReason(gjson.Get(jsonStr, "stop_reason"))
+		if frame.EventType == "message_stop" {
+			completion.finished = true
+			break
+		}
+		switch frame.EventType {
 		case "message_start":
 			if m := strings.TrimSpace(gjson.Get(jsonStr, "message.model").String()); m != "" {
 				responseModel = m
@@ -444,6 +444,7 @@ func parseAnthropicIQStream(body io.Reader, fallbackModel string) (*IQDetectionP
 				}
 			}
 		case "message_delta":
+			completion.observeReason(gjson.Get(jsonStr, "delta.stop_reason"))
 			usage := gjson.Get(jsonStr, "usage")
 			if usage.Exists() {
 				if inTok := int(usage.Get("input_tokens").Int()); inTok > 0 {
@@ -453,31 +454,18 @@ func parseAnthropicIQStream(body io.Reader, fallbackModel string) (*IQDetectionP
 					outputTokens = outTok
 				}
 			}
-		case "message_stop":
-			seenStop = true
-		case "error":
-			errMsg := strings.TrimSpace(gjson.Get(jsonStr, "error.message").String())
-			if errMsg == "" {
-				errMsg = strings.TrimSpace(gjson.Get(jsonStr, "message").String())
-			}
-			if errMsg == "" {
-				errMsg = "Anthropic Messages stream error"
-			}
-			return nil, errors.New(errMsg)
-		}
-		if seenStop {
-			break
 		}
 	}
 
-	if !seenStop {
-		if err := scanner.Err(); err != nil {
-			return nil, fmt.Errorf("read anthropic stream: %w", err)
-		}
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("read anthropic stream: %w", err)
 	}
 	answer := strings.Join(deltas, "")
 	if !seenEvent && strings.TrimSpace(answer) == "" {
 		return nil, errors.New("invalid Anthropic Messages stream: no events received")
+	}
+	if err := completion.check(); err != nil {
+		return nil, err
 	}
 	if responseModel == "" {
 		responseModel = fallbackModel
@@ -491,21 +479,30 @@ func parseAnthropicIQStream(body io.Reader, fallbackModel string) (*IQDetectionP
 }
 
 func parseUnaryAnthropicJSON(raw []byte, fallbackModel string) (*IQDetectionProbeResult, error) {
-	if errMsg := strings.TrimSpace(gjson.GetBytes(raw, "error.message").String()); errMsg != "" {
-		return nil, errors.New(errMsg)
+	if !gjson.ValidBytes(raw) {
+		return nil, errors.New("invalid Anthropic Messages JSON")
 	}
-	responseModel := strings.TrimSpace(gjson.GetBytes(raw, "model").String())
+	root := gjson.ParseBytes(raw)
+	if failure := iqProbePayloadError(root, root.Get("type").String(), "Anthropic Messages error"); failure != nil {
+		return nil, failure
+	}
+	completion := iqProbeCompletion{finished: true}
+	completion.observeReason(root.Get("stop_reason"))
+	if err := completion.check(); err != nil {
+		return nil, err
+	}
+	responseModel := strings.TrimSpace(root.Get("model").String())
 	if responseModel == "" {
 		responseModel = fallbackModel
 	}
-	usage := gjson.GetBytes(raw, "usage")
+	usage := root.Get("usage")
 	inputTokens := int(usage.Get("input_tokens").Int()) +
 		int(usage.Get("cache_creation_input_tokens").Int()) +
 		int(usage.Get("cache_read_input_tokens").Int())
 	outputTokens := int(usage.Get("output_tokens").Int())
 
 	var parts []string
-	content := gjson.GetBytes(raw, "content")
+	content := root.Get("content")
 	if content.IsArray() {
 		for _, block := range content.Array() {
 			bType := block.Get("type").String()
@@ -800,33 +797,30 @@ func parseGeminiIQStream(body io.Reader, fallbackModel string) (*IQDetectionProb
 		outputTokens    int
 		reasoningTokens int
 		seenChunk       bool
+		hasFinalUsage   bool
+		completion      iqProbeCompletion
 	)
 
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || !sseDataPrefix.MatchString(line) {
-			continue
+	for frame, err := range iqProbeSSEFrames(scanner, "Gemini stream error") {
+		if err != nil {
+			return nil, err
 		}
-		jsonStr := sseDataPrefix.ReplaceAllString(line, "")
-		if jsonStr == "[DONE]" {
+		if frame.Data == "[DONE]" {
+			completion.finished = true
 			break
-		}
-		if !gjson.Valid(jsonStr) {
-			continue
 		}
 		seenChunk = true
 
-		root := gjson.Parse(jsonStr)
-		if errMsg := strings.TrimSpace(root.Get("error.message").String()); errMsg != "" {
-			return nil, errors.New(errMsg)
-		}
+		root := gjson.Parse(frame.Data)
 		if wrapped := root.Get("response"); wrapped.Exists() && wrapped.IsObject() {
 			root = wrapped
-			if errMsg := strings.TrimSpace(root.Get("error.message").String()); errMsg != "" {
-				return nil, errors.New(errMsg)
-			}
 		}
 
+		reason := root.Get("candidates.0.finishReason")
+		completion.observeReason(reason)
+		// 部分 Gemini / Code Assist 上游省略 finishReason，仅接受末帧完整的输入、输出用量。
+		usage := root.Get("usageMetadata")
+		hasFinalUsage = !reason.Exists() && usage.Get("promptTokenCount").Int() > 0 && usage.Get("candidatesTokenCount").Int() > 0
 		extractGeminiChunk(root, &parts, &responseModel, &inputTokens, &outputTokens, &reasoningTokens)
 	}
 	if err := scanner.Err(); err != nil {
@@ -834,6 +828,12 @@ func parseGeminiIQStream(body io.Reader, fallbackModel string) (*IQDetectionProb
 	}
 	if !seenChunk {
 		return nil, errors.New("invalid Gemini stream: no JSON chunks received")
+	}
+	if hasFinalUsage {
+		completion.finished = true
+	}
+	if err := completion.check(); err != nil {
+		return nil, err
 	}
 	if responseModel == "" {
 		responseModel = fallbackModel
@@ -848,10 +848,11 @@ func parseGeminiIQStream(body io.Reader, fallbackModel string) (*IQDetectionProb
 }
 
 func parseUnaryGeminiJSON(raw []byte, fallbackModel string) (*IQDetectionProbeResult, error) {
-	root := gjson.ParseBytes(raw)
-	if errMsg := strings.TrimSpace(root.Get("error.message").String()); errMsg != "" {
-		return nil, errors.New(errMsg)
+	if !gjson.ValidBytes(raw) {
+		return nil, errors.New("invalid Gemini JSON")
 	}
+	root := gjson.ParseBytes(raw)
+	completion := iqProbeCompletion{finished: true}
 	var (
 		parts           []string
 		responseModel   string
@@ -859,26 +860,18 @@ func parseUnaryGeminiJSON(raw []byte, fallbackModel string) (*IQDetectionProbeRe
 		outputTokens    int
 		reasoningTokens int
 	)
-	if root.IsArray() {
-		for _, elem := range root.Array() {
-			target := elem
-			if wrapped := elem.Get("response"); wrapped.Exists() && wrapped.IsObject() {
-				target = wrapped
-			}
-			if errMsg := strings.TrimSpace(target.Get("error.message").String()); errMsg != "" {
-				return nil, errors.New(errMsg)
-			}
-			extractGeminiChunk(target, &parts, &responseModel, &inputTokens, &outputTokens, &reasoningTokens)
+	for _, chunk := range root.Array() {
+		if failure := iqProbePayloadError(chunk, chunk.Get("type").String(), "Gemini error"); failure != nil {
+			return nil, failure
 		}
-	} else {
-		target := root
-		if wrapped := root.Get("response"); wrapped.Exists() && wrapped.IsObject() {
-			target = wrapped
+		if wrapped := chunk.Get("response"); wrapped.IsObject() {
+			chunk = wrapped
 		}
-		if errMsg := strings.TrimSpace(target.Get("error.message").String()); errMsg != "" {
-			return nil, errors.New(errMsg)
-		}
-		extractGeminiChunk(target, &parts, &responseModel, &inputTokens, &outputTokens, &reasoningTokens)
+		completion.observeReason(chunk.Get("candidates.0.finishReason"))
+		extractGeminiChunk(chunk, &parts, &responseModel, &inputTokens, &outputTokens, &reasoningTokens)
+	}
+	if err := completion.check(); err != nil {
+		return nil, err
 	}
 	if responseModel == "" {
 		responseModel = fallbackModel

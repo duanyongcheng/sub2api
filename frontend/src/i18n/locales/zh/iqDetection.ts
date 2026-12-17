@@ -4,6 +4,7 @@ export default {
   tabs: {
     aria: '智商检测导航切换',
     overview: '检测概览',
+    quarantine: '降智隔离记录',
     settings: '检测配置'
   },
   benchmark: {
@@ -60,7 +61,7 @@ export default {
   },
   overview: {
     groupsTitle: '目标分组实时状态',
-    groupsSubtitle: '仅对配置中的分组抽样探测，不会全量遍历池内账号，也不修改任何账号调度状态。',
+    groupsSubtitle: '从已配置的分组中抽样检测。开启自动隔离后，满足隔离条件的账号将暂停调度。',
     emptyTitle: '尚未配置需要检测智商的分组',
     emptyDescription: '请先切换到「检测配置」选择需要抽检的供应商分组，并按分组指定探测模型与评测题型，保存后即可一键发起智商检测。',
     colGroup: '分组',
@@ -150,6 +151,49 @@ export default {
     colPreview: '回答摘要 / 诊断结论',
     colActions: '操作'
   },
+  quarantine: {
+    title: '降智自动隔离与恢复',
+    enable: '自动移动到降智分组',
+    hint: '手动抽检或定时巡检时，若黑袋摸糖题答错或上游过载（503、529 等），将同平台账号移入隔离分组并暂停调度。',
+    group: '降智隔离分组',
+    groupHint: '可选择已停用的分组。检测目标分组不能用作隔离分组。',
+    groupRequired: '请选择可用的降智隔离分组。',
+    recovery: '默认恢复分组（可选）',
+    recoveryHint: '可选择同平台的其他启用分组。到期后优先回原分组。若原分组均已删除，或账号由人工移入隔离组并暂停调度满设定时长，则回到此分组并重新调度。',
+    recoveryInvalid: '请选择同平台的其他启用分组，或选择“无”清空。',
+    minimum: '原分组保底可用账号数',
+    minimumHint: '任一原启用分组的可用账号数小于或等于此值时跳过隔离。默认 10，设为 0 可取消限制。',
+    duration: '停用恢复时长（分钟）',
+    durationHint: '可设为 15–1440 分钟，默认 180 分钟（3 小时）。关闭自动隔离后，已有隔离记录仍按期检查恢复。',
+    rangeError: '请输入 {min} 到 {max} 之间的整数。',
+    count: '当前有 {count} 个账号正在隔离',
+    allStatuses: '全部状态',
+    allReasons: '全部触发原因',
+    reason: '触发原因',
+    statuses: {
+      quarantined: '隔离停用中',
+      recovered: '已自动恢复',
+      skipped_low_capacity: '保底跳过',
+      cancelled: '人工介入或取消'
+    },
+    reasons: {
+      candy_failed: '摸糖检测失败',
+      overload_503: '上游过载 / 503',
+      manual_quarantine: '人工移入降智组'
+    },
+    original: '原分组',
+    target: '计划隔离组',
+    isolation: '降智组',
+    restored: '恢复分组',
+    startedAt: '隔离时间',
+    expectedAt: '预计恢复',
+    plannedAt: '原定恢复',
+    recoveredAt: '实际恢复',
+    skippedAt: '跳过时间',
+    empty: '暂无匹配的降智隔离记录',
+    failed: '隔离记录加载失败，请点击“刷新数据”重试。',
+    stale: '刷新失败，当前显示上次加载的隔离记录。'
+  },
   settings: {
     title: '智商检测参数与分组配置',
     description: '选择参与抽检的供应商分组，按分组独立指定探测模型与评测题型，并配置共享推理强度与定时巡检周期。',
@@ -158,7 +202,8 @@ export default {
     saveAndRun: '保存并立即抽检',
     saving: '保存中...',
     savedSuccess: '智商检测配置已保存',
-    conflictError: '配置已被其他管理员修改，已重新加载最新配置，请确认后再保存。',
+    conflictError: '其他管理员已更新配置。当前草稿已保留，重新加载会丢弃未保存的更改。',
+    reloadConfig: '放弃草稿并重新加载',
     groupsSectionTitle: '检测分组、探测模型与评测题型',
     groupsSectionHint: '覆盖全部具体 LLM 平台（不含组合分组与 TypeSafe）；勾选分组后可按分组独立设置探测模型与评测题型，抽检不落计费日志。',
     platformFilterAll: '全部平台',
@@ -208,7 +253,7 @@ export default {
     methodologyBullet3: '全平台真实网关对齐：OpenAI、Anthropic、Gemini、Antigravity、Grok 及国产/聚合平台均走原生协议，纯诊断不扣费、不触发熔断。',
     pelicanMethodologyBullet1: '结构与动画综合打分（0-100 分）：解析 HTML/SVG 闭合完整性、纯离线合规、图元数、贝塞尔曲线、动画驱动数与双车轮几何结构。',
     pelicanMethodologyBullet2: '严格隔离沙箱实时画廊：无同源权限且强制断网 CSP 的 iframe 沙箱并排播放各分组画作，直观识别降智退化。',
-    pelicanMethodologyBullet3: '无副作用纯诊断：鹈鹕题单次约输出 2000-6000 tokens，推荐用于手动深度复核或低频巡检。',
+    pelicanMethodologyBullet3: '鹈鹕题单次约输出 2000-6000 tokens，推荐用于手动深度复核或低频巡检。',
     userVisibleSectionTitle: '对用户公开',
     userVisibleSectionHint: '开启后，用户可在侧边栏打开只读的「模型智商检测」页面，仅显示其可用分组的结论、趋势与鹈鹕画作；不包含账号、错误详情、Token 用量和原始回答。默认关闭。',
     userVisibleLabel: '对用户公开检测结果',

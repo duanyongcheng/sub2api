@@ -1,14 +1,16 @@
 import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
+import Pagination from '@/components/common/Pagination.vue'
 import en from '@/i18n/locales/en'
 import zh from '@/i18n/locales/zh'
 import { routes } from '@/router'
 import type {
   IQDetectionConfig,
   IQDetectionOverview,
+  IQDetectionQuarantineLog,
   IQDetectionRun
 } from '../types'
 import IQDetectionView from '../IQDetectionView.vue'
@@ -29,6 +31,7 @@ const apiMocks = vi.hoisted(() => ({
   updateIQDetectionConfig: vi.fn(),
   getIQDetectionOverview: vi.fn(),
   listIQDetectionRuns: vi.fn(),
+  listIQDetectionQuarantineLogs: vi.fn(),
   runIQDetectionNow: vi.fn(),
   fetchAllIQDetectionGroups: vi.fn(),
   fetchAllOpenAIGroups: vi.fn()
@@ -92,6 +95,11 @@ const sampleConfig = (): IQDetectionConfig => ({
   model: 'gpt-5.4',
   reasoning_effort: 'medium',
   tests_per_group: 1,
+  auto_quarantine_enabled: false,
+  quarantine_group_id: null,
+  recovery_group_id: null,
+  quarantine_duration_minutes: 180,
+  quarantine_min_available: 10,
   last_scheduled_at: null,
   updated_at: '2026-11-15T08:00:00Z',
   updated_by: 1,
@@ -150,7 +158,8 @@ const sampleOverview = (): IQDetectionOverview => ({
     warning_count: 0,
     degraded_count: 0,
     error_count: 0,
-    untested_count: 0
+    untested_count: 0,
+    quarantined_count: 0
   },
   groups: [
     {
@@ -165,12 +174,57 @@ const sampleOverview = (): IQDetectionOverview => ({
   ]
 })
 
+const quarantineLog = (overrides: Partial<IQDetectionQuarantineLog> = {}): IQDetectionQuarantineLog => ({
+  id: 42,
+  account_id: 77,
+  account_name: 'codex-team-01',
+  platform: 'openai',
+  run_id: 901,
+  benchmark_type: 'candy_logic',
+  trigger_reason: 'candy_failed',
+  reason_detail: 'Answer <b>20</b>',
+  original_group_ids: [10, 11],
+  original_group_names: ['Codex Pro Pool', ''],
+  quarantine_group_id: 20,
+  quarantine_group_name: 'Review Pool',
+  restored_group_ids: [],
+  restored_group_names: [],
+  status: 'quarantined',
+  quarantined_at: '2026-12-16T01:30:00Z',
+  recover_after: '2026-12-16T04:30:00Z',
+  recovered_at: null,
+  created_at: '2026-12-16T01:30:00Z',
+  ...overrides
+})
+
+const logPage = (items: IQDetectionQuarantineLog[], total = items.length, page = 1) => ({
+  items, total, page, page_size: 20, pages: Math.ceil(total / 20)
+})
+
+async function openOptions(trigger: HTMLElement) {
+  trigger.click()
+  await flushPromises()
+  const menu = document.activeElement?.closest('[role="listbox"]')
+  if (!menu) throw new Error('Expected focus in the active dropdown')
+  return Array.from(menu.querySelectorAll<HTMLElement>('[role="option"]'))
+}
+
+async function selectOption(trigger: HTMLElement, value: string) {
+  const options = await openOptions(trigger)
+  const option = options.find((item) => item.dataset.optionValue === value)
+  if (!option) throw new Error(`Missing option: ${value}`)
+  option.click()
+  await flushPromises()
+}
+
 const AppLayoutStub = { template: '<div data-testid="app-layout"><slot /></div>' }
 const BaseDialogStub = {
   props: ['show', 'title', 'width'],
   emits: ['close'],
   template: '<div v-if="show" data-testid="detail-dialog"><h3>{{ title }}</h3><slot /><slot name="footer" /></div>'
 }
+
+enableAutoUnmount(afterEach)
 
 beforeEach(() => {
   document.body.innerHTML = ''
@@ -217,6 +271,7 @@ describe('IQDetectionView', () => {
     routerMocks.replace.mockClear()
 
     apiMocks.getIQDetectionOverview.mockResolvedValue(sampleOverview())
+    apiMocks.listIQDetectionQuarantineLogs.mockResolvedValue(logPage([quarantineLog()]))
     apiMocks.listIQDetectionRuns.mockResolvedValue({
       items: [sampleRun()],
       total: 1,
@@ -234,8 +289,10 @@ describe('IQDetectionView', () => {
 
   function mountView() {
     return mount(IQDetectionView, {
+      attachTo: document.body,
       global: {
         stubs: {
+          RouterLink: RouterLinkStub,
           AppLayout: AppLayoutStub,
           BaseDialog: BaseDialogStub
         }
@@ -337,7 +394,8 @@ describe('IQDetectionView', () => {
         warning_count: 0,
         degraded_count: 0,
         error_count: 0,
-        untested_count: 0
+        untested_count: 0,
+        quarantined_count: 0
       },
       groups: []
     })
@@ -359,6 +417,183 @@ describe('IQDetectionView', () => {
     await flushPromises()
 
     expect(routerMocks.replace).toHaveBeenCalledWith({ query: { tab: 'settings' } })
+  })
+
+  it('loads the quarantine tab on demand, reads the global badge and renders status-specific history safely', async () => {
+    const overview = sampleOverview()
+    overview.summary.quarantined_count = 7
+    apiMocks.getIQDetectionOverview.mockResolvedValue(overview)
+    apiMocks.listIQDetectionQuarantineLogs.mockResolvedValue(logPage([
+      quarantineLog(),
+      quarantineLog({
+        id: 43, status: 'recovered', trigger_reason: 'manual_quarantine',
+        original_group_ids: [], original_group_names: [], run_id: null, benchmark_type: '',
+        restored_group_ids: [30], restored_group_names: ['Fallback Pool'],
+        recover_after: null, recovered_at: '2026-12-16T04:30:12Z'
+      }),
+      quarantineLog({
+        id: 44, status: 'skipped_low_capacity', trigger_reason: 'overload_503',
+        reason_detail: '10 available', quarantined_at: null, recover_after: null
+      }),
+      quarantineLog({ id: 45, status: 'cancelled', reason_detail: 'Manually enabled' })
+    ]))
+    const wrapper = mountView()
+    await flushPromises()
+    expect(apiMocks.listIQDetectionQuarantineLogs).not.toHaveBeenCalled()
+    expect(wrapper.get('[data-testid="iq-quarantine-count"]').text()).toBe('7')
+    await wrapper.get('#iq-tab-overview').trigger('keydown', { key: 'ArrowRight' })
+    await flushPromises()
+    expect(document.activeElement?.id).toBe('iq-tab-quarantine')
+    expect(routerMocks.replace).toHaveBeenCalledWith({ query: { tab: 'quarantine' } })
+    expect(wrapper.get('#iq-tab-quarantine').attributes('aria-selected')).toBe('true')
+    expect(apiMocks.listIQDetectionQuarantineLogs).toHaveBeenCalledTimes(1)
+    const active = wrapper.get('[data-testid="iq-quarantine-log-42"]')
+    expect(active.text()).toContain('codex-team-01')
+    expect(active.text()).toContain('摸糖检测失败')
+    expect(active.text()).toContain('Answer <b>20</b>')
+    expect(active.find('b').exists()).toBe(false)
+    expect(active.text()).toContain('Codex Pro Pool, #11')
+    expect(active.text()).toContain('Review Pool')
+    expect(active.text()).toContain('预计恢复')
+    const recovered = wrapper.get('[data-testid="iq-quarantine-log-43"]').text()
+    expect(recovered).toContain('已自动恢复')
+    expect(recovered).toContain('人工移入降智组')
+    expect(recovered).toContain('Fallback Pool')
+    expect(recovered).toContain('实际恢复')
+    const skipped = wrapper.get('[data-testid="iq-quarantine-log-44"]').text()
+    expect(skipped).toContain('保底跳过')
+    expect(skipped).toContain('上游过载 / 503')
+    expect(skipped).toContain('跳过时间')
+    expect(skipped).not.toContain('隔离时间')
+    expect(wrapper.get('[data-testid="iq-quarantine-log-45"]').text()).toContain('人工介入')
+    await wrapper.get('#iq-tab-quarantine').trigger('keydown', { key: 'Home' })
+    expect(document.activeElement?.id).toBe('iq-tab-overview')
+  })
+
+  it('deep links to the log, filters both dimensions, resets pagination and ignores stale responses', async () => {
+    routerMocks.query = { tab: 'quarantine' }
+    const list = apiMocks.listIQDetectionQuarantineLogs
+    let finishOld!: (data: ReturnType<typeof logPage>) => void
+    list.mockResolvedValueOnce(logPage([quarantineLog()], 41))
+      .mockImplementationOnce(() => new Promise((resolve) => { finishOld = resolve }))
+      .mockResolvedValue(logPage([quarantineLog({ account_name: 'Filtered account' })], 41))
+    const wrapper = mountView()
+    await flushPromises()
+    expect(apiMocks.listIQDetectionRuns).not.toHaveBeenCalled()
+    wrapper.getComponent(Pagination).vm.$emit('update:page', 2)
+    await flushPromises()
+    expect(list.mock.calls[1][0].page).toBe(2)
+    await selectOption(wrapper.get<HTMLButtonElement>('#iq-quarantine-status').element, 'quarantined')
+    expect(list.mock.calls[1][1].aborted).toBe(true)
+    finishOld(logPage([quarantineLog({ account_name: 'Stale account' })], 41, 2))
+    await flushPromises()
+    expect(wrapper.text()).toContain('Filtered account')
+    expect(wrapper.text()).not.toContain('Stale account')
+    await selectOption(wrapper.get<HTMLButtonElement>('#iq-quarantine-reason').element, 'candy_failed')
+    expect(list).toHaveBeenLastCalledWith({
+      page: 1, page_size: 20, status: 'quarantined', trigger_reason: 'candy_failed'
+    }, expect.anything())
+    wrapper.getComponent(Pagination).vm.$emit('update:pageSize', 50)
+    await flushPromises()
+    expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1, page_size: 50 }), expect.anything())
+    list.mockResolvedValueOnce(logPage([]))
+    await wrapper.get('[data-testid="iq-quarantine-reset"]').trigger('click')
+    await flushPromises()
+    expect(list).toHaveBeenLastCalledWith(expect.objectContaining({
+      page: 1, status: undefined, trigger_reason: undefined
+    }), expect.anything())
+    expect(wrapper.text()).toContain('暂无匹配的降智隔离记录')
+  })
+
+  it('retries an initial log error and retains the current page if the next page fails', async () => {
+    routerMocks.query = { tab: 'quarantine' }
+    apiMocks.listIQDetectionQuarantineLogs
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(logPage([quarantineLog()], 21))
+      .mockRejectedValueOnce(new Error('offline'))
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('隔离记录加载失败')
+    await wrapper.get('[data-testid="iq-quarantine-refresh"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    const next = wrapper.get<HTMLButtonElement>('#iq-panel-quarantine nav button:last-child')
+    next.element.focus()
+    await next.trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(next.element)
+    expect(wrapper.getComponent(Pagination).props('page')).toBe(1)
+    expect(wrapper.get('[role="alert"]').text()).toContain('上次加载')
+    expect(wrapper.text()).toContain('codex-team-01')
+  })
+
+  it('refreshes the active log and badge on recovery and returns to the remaining page', async () => {
+    vi.useFakeTimers()
+    try {
+      routerMocks.query = { tab: 'quarantine' }
+      const initial = sampleOverview()
+      initial.summary.quarantined_count = 1
+      apiMocks.getIQDetectionOverview.mockResolvedValueOnce(initial)
+      const list = apiMocks.listIQDetectionQuarantineLogs
+      list.mockResolvedValueOnce(logPage([quarantineLog()], 21))
+        .mockResolvedValueOnce(logPage([quarantineLog()], 21, 2))
+        .mockResolvedValueOnce(logPage([], 20, 2))
+        .mockResolvedValueOnce(logPage([quarantineLog({ status: 'recovered' })], 20))
+      const wrapper = mountView()
+      await flushPromises()
+      wrapper.getComponent(Pagination).vm.$emit('update:page', 2)
+      await flushPromises()
+      expect(wrapper.get('[data-testid="iq-quarantine-count"]').text()).toBe('1')
+      await vi.advanceTimersByTimeAsync(60_000)
+      await flushPromises()
+      expect(apiMocks.getIQDetectionOverview).toHaveBeenCalledTimes(2)
+      expect(list.mock.calls.map(([params]) => params.page)).toEqual([1, 2, 2, 1])
+      expect(wrapper.text()).toContain('已自动恢复')
+      expect(wrapper.find('[data-testid="iq-quarantine-count"]').exists()).toBe(false)
+      await wrapper.get('#iq-tab-overview').trigger('click')
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(list).toHaveBeenCalledTimes(4)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('preserves an unsaved quarantine draft across tabs, background polling and log refresh errors', async () => {
+    vi.useFakeTimers()
+    try {
+      const overview = sampleOverview()
+      overview.groups[0].in_flight = true
+      apiMocks.getIQDetectionOverview.mockResolvedValue(overview)
+      apiMocks.fetchAllIQDetectionGroups.mockResolvedValue([
+        { id: 20, name: 'Review Pool', platform: 'openai', status: 'inactive' }
+      ])
+      const wrapper = mountView()
+      await flushPromises()
+      await wrapper.get('#iq-tab-overview').trigger('keydown', { key: 'End' })
+      await flushPromises()
+      await wrapper.get('#iq-quarantine-toggle').trigger('click')
+      await wrapper.get('#iq-quarantine-min-available').setValue('0')
+      await vi.advanceTimersByTimeAsync(3000)
+      await flushPromises()
+      expect(wrapper.get<HTMLInputElement>('#iq-quarantine-min-available').element.value).toBe('0')
+      await wrapper.get('#iq-tab-quarantine').trigger('click')
+      await flushPromises()
+      apiMocks.listIQDetectionQuarantineLogs.mockRejectedValueOnce(new Error('offline'))
+      await vi.advanceTimersByTimeAsync(3000)
+      await flushPromises()
+      expect(wrapper.get('[role="alert"]').text()).toContain('上次加载')
+      expect(wrapper.text()).toContain('codex-team-01')
+      await wrapper.get('[data-testid="iq-quarantine-refresh"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+      expect(apiMocks.listIQDetectionQuarantineLogs).toHaveBeenCalledTimes(3)
+      await wrapper.get('#iq-tab-settings').trigger('click')
+      await flushPromises()
+      expect(wrapper.get<HTMLInputElement>('#iq-quarantine-min-available').element.value).toBe('0')
+      expect(wrapper.text()).toContain('有未保存更改')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('displays scheduled patrol badge for 30-minute and 1-hour intervals', async () => {
@@ -452,6 +687,22 @@ describe('IQDetectionView', () => {
 })
 
 describe('IQDetectionSettingsPanel', () => {
+  const quarantineGroups = [
+    { id: 10, name: 'Codex Pro Pool', platform: 'openai', status: 'active' },
+    { id: 15, name: 'Claude Pool', platform: 'anthropic', status: 'active' },
+    { id: 20, name: 'Review Pool', platform: 'openai', status: 'inactive' },
+    { id: 21, name: 'Offline', platform: 'openai', status: 'inactive' },
+    { id: 30, name: 'Backup', platform: 'openai', status: 'active' }
+  ]
+
+  function mountSettings(overrides: Partial<IQDetectionConfig> = {}) {
+    apiMocks.fetchAllIQDetectionGroups.mockResolvedValue(quarantineGroups)
+    return mount(IQDetectionSettingsPanel, {
+      props: { initialConfig: { ...sampleConfig(), ...overrides } },
+      global: { stubs: { RouterLink: RouterLinkStub } }
+    })
+  }
+
   beforeEach(() => {
     Object.values(apiMocks).forEach((fn) => fn.mockReset())
     Object.values(storeMocks).forEach((fn) => fn.mockReset())
@@ -488,8 +739,180 @@ describe('IQDetectionSettingsPanel', () => {
     }))
   })
 
+  it('defaults legacy payloads, allows inactive quarantine, and saves zero and explicit null across updates', async () => {
+    const wrapper = mountSettings({
+      auto_quarantine_enabled: undefined, quarantine_duration_minutes: undefined,
+      quarantine_min_available: undefined, quarantine_group_id: undefined, recovery_group_id: undefined
+    })
+    await flushPromises()
+    const toggle = wrapper.get('#iq-quarantine-toggle')
+    const save = wrapper.get<HTMLButtonElement>('[data-testid="iq-save-config-btn"]')
+    const saveAndRun = wrapper.get<HTMLButtonElement>('[data-testid="iq-save-and-run-btn"]')
+    expect(toggle.attributes('aria-checked')).toBe('false')
+    await toggle.trigger('click')
+    expect(save.element.disabled).toBe(true)
+    expect(saveAndRun.element.disabled).toBe(true)
+    expect(wrapper.get<HTMLInputElement>('#iq-quarantine-duration').element.value).toBe('180')
+    const minimum = wrapper.get<HTMLInputElement>('#iq-quarantine-min-available')
+    expect(minimum.element.value).toBe('10')
+    const group = wrapper.get<HTMLButtonElement>('#iq-quarantine-group')
+    const candidates = await openOptions(group.element)
+    expect(candidates.map((item) => item.dataset.optionValue)).toEqual(['15', '20', '21', '30'])
+    const inactive = candidates.find((item) => item.dataset.optionValue === '20')
+    expect(inactive?.textContent).toContain('已停用')
+    inactive?.click()
+    await flushPromises()
+    const recovery = wrapper.get<HTMLButtonElement>('#iq-recovery-group')
+    const options = await openOptions(recovery.element)
+    expect(options.map((item) => item.dataset.optionValue)).toEqual(['', '10', '30'])
+    options[1].click()
+    await minimum.setValue('0')
+    await wrapper.get('#iq-quarantine-duration').setValue('15')
+    await save.trigger('click')
+    await flushPromises()
+    expect(apiMocks.updateIQDetectionConfig).toHaveBeenCalledWith(expect.objectContaining({
+      auto_quarantine_enabled: true,
+      quarantine_group_id: 20,
+      recovery_group_id: 10,
+      quarantine_duration_minutes: 15,
+      quarantine_min_available: 0
+    }))
+    expect(save.element.disabled).toBe(true)
+    expect(minimum.element.value).toBe('0')
+    await selectOption(recovery.element, '')
+    await saveAndRun.trigger('click')
+    await flushPromises()
+    expect(apiMocks.updateIQDetectionConfig).toHaveBeenLastCalledWith(expect.objectContaining({
+      version: 3, recovery_group_id: null, quarantine_group_id: 20, quarantine_min_available: 0
+    }))
+    expect(wrapper.emitted('saved-and-run')).toHaveLength(1)
+  })
+
+  it('protects the active isolation group from selection and clears recovery on platform changes', async () => {
+    const wrapper = mountSettings({
+      auto_quarantine_enabled: true, quarantine_group_id: 30, recovery_group_id: 10
+    })
+    await flushPromises()
+    expect(wrapper.get<HTMLInputElement>('[data-testid="iq-group-checkbox-30"]').element.disabled).toBe(true)
+    await wrapper.get('[data-testid="iq-select-active-groups-btn"]').trigger('click')
+    await wrapper.get('[data-testid="iq-save-config-btn"]').trigger('click')
+    await flushPromises()
+    expect(apiMocks.updateIQDetectionConfig).toHaveBeenCalledWith(expect.objectContaining({
+      group_ids: [10, 15], quarantine_group_id: 30, recovery_group_id: 10
+    }))
+    await wrapper.get('[data-testid="iq-group-checkbox-15"]').setValue(false)
+    await selectOption(wrapper.get<HTMLButtonElement>('#iq-quarantine-group').element, '15')
+    await wrapper.get('[data-testid="iq-save-config-btn"]').trigger('click')
+    await flushPromises()
+    expect(apiMocks.updateIQDetectionConfig).toHaveBeenLastCalledWith(expect.objectContaining({
+      quarantine_group_id: 15, recovery_group_id: null
+    }))
+  })
+
+  it('protects edits from a late initial GET and an older overview after the PUT succeeds', async () => {
+    let finishGet!: (config: IQDetectionConfig) => void
+    apiMocks.getIQDetectionConfig.mockImplementationOnce(() => new Promise((resolve) => { finishGet = resolve }))
+    const wrapper = mount(IQDetectionSettingsPanel, { global: { stubs: { RouterLink: RouterLinkStub } } })
+    await flushPromises()
+    const config = { ...sampleConfig(), auto_quarantine_enabled: true, quarantine_group_id: 15 }
+    await wrapper.setProps({ initialConfig: config })
+    const minimum = wrapper.get<HTMLInputElement>('#iq-quarantine-min-available')
+    await minimum.setValue('0')
+    finishGet(config)
+    await flushPromises()
+    expect(minimum.element.value).toBe('0')
+    await wrapper.get('[data-testid="iq-save-config-btn"]').trigger('click')
+    await flushPromises()
+    expect(apiMocks.updateIQDetectionConfig).toHaveBeenCalledTimes(1)
+    await wrapper.setProps({ initialConfig: { ...config } })
+    expect(minimum.element.value).toBe('0')
+    expect(wrapper.text()).not.toContain('有未保存更改')
+  })
+
+  it('validates integer boundaries before either save path and keeps unsaved edits after a conflict', async () => {
+    const wrapper = mountSettings({ auto_quarantine_enabled: true, quarantine_group_id: 20 })
+    await flushPromises()
+    const save = wrapper.get<HTMLButtonElement>('[data-testid="iq-save-config-btn"]')
+    const saveAndRun = wrapper.get<HTMLButtonElement>('[data-testid="iq-save-and-run-btn"]')
+    const duration = wrapper.get<HTMLInputElement>('#iq-quarantine-duration')
+    const minimum = wrapper.get<HTMLInputElement>('#iq-quarantine-min-available')
+    for (const value of ['14', '1441', '25.5', '']) {
+      await duration.setValue(value)
+      expect(duration.attributes('aria-invalid')).toBe('true')
+      expect(saveAndRun.element.disabled).toBe(true)
+    }
+    await duration.setValue('1440')
+    for (const value of ['-1', '1001', '10.5', '']) {
+      await minimum.setValue(value)
+      expect(minimum.attributes('aria-invalid')).toBe('true')
+      expect(save.element.disabled).toBe(true)
+    }
+    await minimum.setValue('1000')
+    await wrapper.setProps({ initialConfig: { ...sampleConfig(), version: 3 } })
+    expect(save.element.disabled).toBe(false)
+    apiMocks.updateIQDetectionConfig.mockRejectedValueOnce({ status: 409 })
+    await save.trigger('click')
+    await flushPromises()
+    expect(apiMocks.updateIQDetectionConfig).toHaveBeenCalledWith(expect.objectContaining({
+      version: 2, quarantine_duration_minutes: 1440, quarantine_min_available: 1000
+    }))
+    expect(wrapper.get('[role="alert"]').text()).toContain('当前草稿已保留')
+    expect(duration.element.value).toBe('1440')
+    expect(minimum.element.value).toBe('1000')
+    apiMocks.getIQDetectionConfig.mockResolvedValue({ ...sampleConfig(), version: 3 })
+    await wrapper.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('#iq-quarantine-toggle').attributes('aria-checked')).toBe('false')
+    expect(save.element.disabled).toBe(true)
+  })
+
+  it.each([
+    [999, 10, null, null],
+    [10, 30, null, null],
+    [20, 20, 20, null],
+    [20, 15, 20, null],
+    [20, 21, 20, null],
+    [20, 10, 20, 10]
+  ])('cleans invalid groups when disabling quarantine (%s, %s)', async (group, recovery, savedGroup, savedRecovery) => {
+    const wrapper = mountSettings({
+      auto_quarantine_enabled: true, quarantine_group_id: group, recovery_group_id: recovery
+    })
+    await flushPromises()
+    expect(wrapper.get<HTMLButtonElement>('[data-testid="iq-save-and-run-btn"]').element.disabled)
+      .toBe(recovery !== savedRecovery)
+    await wrapper.get('#iq-quarantine-toggle').trigger('click')
+    await wrapper.get('[data-testid="iq-save-config-btn"]').trigger('click')
+    await flushPromises()
+    expect(apiMocks.updateIQDetectionConfig).toHaveBeenCalledWith(expect.objectContaining({
+      auto_quarantine_enabled: false, quarantine_group_id: savedGroup, recovery_group_id: savedRecovery
+    }))
+  })
+
+  it('keeps valid IDs while a failed catalogue is retried and clears a new conflict even when off', async () => {
+    apiMocks.fetchAllIQDetectionGroups.mockRejectedValueOnce(new Error('failed page'))
+    const wrapper = mountSettings({ quarantine_group_id: 30, recovery_group_id: 10 })
+    await flushPromises()
+    await wrapper.get('[data-testid="iq-interval-opt-30"]').trigger('click')
+    const save = wrapper.get<HTMLButtonElement>('[data-testid="iq-save-config-btn"]')
+    expect(save.element.disabled).toBe(true)
+    await wrapper.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+    await save.trigger('click')
+    await flushPromises()
+    expect(apiMocks.updateIQDetectionConfig).toHaveBeenCalledWith(expect.objectContaining({
+      quarantine_group_id: 30, recovery_group_id: 10
+    }))
+    await wrapper.get('[data-testid="iq-group-checkbox-30"]').setValue(true)
+    await save.trigger('click')
+    await flushPromises()
+    expect(apiMocks.updateIQDetectionConfig).toHaveBeenLastCalledWith(expect.objectContaining({
+      group_ids: [10, 30], quarantine_group_id: null, recovery_group_id: null
+    }))
+  })
+
   it('loads multi-platform group catalog, filters by platform, configures per-group models, and saves updated config', async () => {
     const wrapper = mount(IQDetectionSettingsPanel, {
+      global: { stubs: { RouterLink: RouterLinkStub } },
       props: {
         initialConfig: { ...sampleConfig(), group_ids: [10], group_models: { '10': 'gpt-5.4' } }
       }
@@ -532,6 +955,7 @@ describe('IQDetectionSettingsPanel', () => {
 
   it('renders 30m and 1h patrol interval options and persists selected frequencies', async () => {
     const wrapper = mount(IQDetectionSettingsPanel, {
+      global: { stubs: { RouterLink: RouterLinkStub } },
       props: {
         initialConfig: { ...sampleConfig(), group_ids: [10], interval_minutes: 720 }
       }
@@ -563,6 +987,7 @@ describe('IQDetectionSettingsPanel', () => {
 
   it('removes right-side global benchmark cards and supports independent per-group benchmark toggles plus batch fill', async () => {
     const wrapper = mount(IQDetectionSettingsPanel, {
+      global: { stubs: { RouterLink: RouterLinkStub } },
       props: {
         initialConfig: {
           ...sampleConfig(),
@@ -934,7 +1359,8 @@ describe('Pelican SVG benchmark sandbox, gallery, and manual override', () => {
         warning_count: 0,
         degraded_count: 0,
         error_count: 0,
-        untested_count: 0
+        untested_count: 0,
+        quarantined_count: 0
       },
       groups: [
         {

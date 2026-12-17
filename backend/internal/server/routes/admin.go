@@ -928,6 +928,7 @@ func registerIQDetectionRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		iq.PUT("/config", h.Admin.IQDetection.UpdateConfig)
 		iq.GET("/overview", h.Admin.IQDetection.GetOverview)
 		iq.GET("/runs", h.Admin.IQDetection.ListRuns)
+		iq.GET("/quarantine-logs", h.Admin.IQDetection.ListQuarantineLogs)
 		iq.POST("/run", h.Admin.IQDetection.RunNow)
 	}
 }

@@ -194,7 +194,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	pluginKVStore := repository.NewPluginKVStore(redisClient)
 	pluginManager := service.ProvidePluginManager(pluginRepository, secretEncryptor, configConfig, pluginHostInfo, pluginKVStore, openAIGatewayService)
 	iqDetectionProber := service.ProvideIQDetectionProber(accountRepository, openAITokenProvider, claudeTokenProvider, geminiTokenProvider, grokTokenProvider, antigravityTokenProvider, httpUpstream, configConfig, settingService, tlsFingerprintProfileService, pluginManager, openAIGatewayService)
-	iqDetectionService := service.NewIQDetectionService(iqDetectionRepository, groupRepository, accountRepository, iqDetectionProber)
+	iqDetectionService := service.ProvideIQDetectionService(iqDetectionRepository, groupRepository, accountRepository, iqDetectionProber, settingService, billingService)
 	iqDetectionUserHandler := handler.NewIQDetectionUserHandler(iqDetectionService, apiKeyService)
 	dashboardAggregationRepository := repository.NewDashboardAggregationRepository(db)
 	dashboardStatsCache := repository.NewDashboardCache(redisClient, configConfig)

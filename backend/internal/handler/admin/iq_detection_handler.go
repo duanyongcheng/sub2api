@@ -1,12 +1,14 @@
 package admin
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"strconv"
 	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -83,6 +85,21 @@ func (h *IQDetectionHandler) GetConfig(c *gin.Context) {
 	response.Success(c, cfg)
 }
 
+// 旧客户端可以省略开关和数值字段，显式 null 仅适用于分组 ID。
+type iqConfigScalar[T bool | int] struct {
+	value *T
+}
+
+func (f *iqConfigScalar[T]) UnmarshalJSON(data []byte) error {
+	if err := json.Unmarshal(data, &f.value); err != nil {
+		return err
+	}
+	if f.value == nil {
+		return service.ErrIQDetectionInvalidConfig
+	}
+	return nil
+}
+
 // UpdateConfig PUT /api/v1/admin/iq-detection/config
 func (h *IQDetectionHandler) UpdateConfig(c *gin.Context) {
 	var req struct {
@@ -92,45 +109,57 @@ func (h *IQDetectionHandler) UpdateConfig(c *gin.Context) {
 		UserVisiblePtr      *bool              `json:"user_visible"`
 		GroupModelsPtr      map[int64]string   `json:"group_models"`
 		GroupBenchmarksPtr  map[int64][]string `json:"group_benchmarks"`
+
+		AutoQuarantineEnabled     iqConfigScalar[bool]   `json:"auto_quarantine_enabled"`
+		QuarantineGroupID         dto.NullableInt64Field `json:"quarantine_group_id"`
+		RecoveryGroupID           dto.NullableInt64Field `json:"recovery_group_id"`
+		QuarantineDurationMinutes iqConfigScalar[int]    `json:"quarantine_duration_minutes"`
+		QuarantineMinAvailable    iqConfigScalar[int]    `json:"quarantine_min_available"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, "invalid iq detection config payload")
 		return
 	}
-	input := req.IQDetectionConfig
-	var current *service.IQDetectionConfig
-	loadCurrent := func() (*service.IQDetectionConfig, error) {
-		if current != nil {
-			return current, nil
-		}
-		cfg, err := h.svc.GetConfig(c.Request.Context())
-		if err != nil {
-			return nil, err
-		}
-		current = cfg
-		return current, nil
+	if duration := req.QuarantineDurationMinutes.value; duration != nil && *duration == 0 {
+		response.BadRequest(c, "quarantine_duration_minutes must be positive")
+		return
 	}
-	if req.UserVisiblePtr != nil {
-		input.UserVisible = *req.UserVisiblePtr
-	} else {
-		// 旧版前端未携带 user_visible 时保持当前值；若期间被他人修改，乐观锁 version 校验会返回 409。
-		cur, err := loadCurrent()
+
+	// 用同一份配置补齐旧客户端省略的字段，写入时仍校验请求中的 version。
+	cur := &service.IQDetectionConfig{}
+	if req.UserVisiblePtr == nil || req.GroupModelsPtr == nil || req.GroupBenchmarksPtr == nil ||
+		req.AutoQuarantineEnabled.value == nil || !req.QuarantineGroupID.Set || !req.RecoveryGroupID.Set ||
+		req.QuarantineDurationMinutes.value == nil || req.QuarantineMinAvailable.value == nil {
+		var err error
+		cur, err = h.svc.GetConfig(c.Request.Context())
 		if err != nil {
 			response.ErrorFrom(c, err)
 			return
 		}
-		input.UserVisible = cur.UserVisible
+		if req.Version > 0 && req.Version != cur.Version {
+			response.Error(c, http.StatusConflict, service.ErrIQDetectionConfigConflict.Error())
+			return
+		}
 	}
+	input := req.IQDetectionConfig
+	input.UserVisible = boolValueOrDefault(req.UserVisiblePtr, cur.UserVisible)
+	input.AutoQuarantineEnabled = boolValueOrDefault(req.AutoQuarantineEnabled.value, cur.AutoQuarantineEnabled)
+	input.QuarantineDurationMinutes = intValueOrDefault(req.QuarantineDurationMinutes.value, cur.QuarantineDurationMinutes)
+	input.QuarantineMinAvailable = intValueOrDefault(req.QuarantineMinAvailable.value, cur.QuarantineMinAvailable)
+	input.QuarantineGroupID = cur.QuarantineGroupID
+	if req.QuarantineGroupID.Set {
+		input.QuarantineGroupID = req.QuarantineGroupID.Value
+	}
+	input.RecoveryGroupID = cur.RecoveryGroupID
+	if req.RecoveryGroupID.Set {
+		input.RecoveryGroupID = req.RecoveryGroupID.Value
+	}
+
 	if req.GroupModelsPtr != nil {
 		input.GroupModels = req.GroupModelsPtr
 	} else {
 		// 旧版前端未携带 group_models 时：仅在未变更全局 model 时保留既有分组模型映射；
 		// 若旧客户端修改了全局 model，则交由服务层重新解析。
-		cur, err := loadCurrent()
-		if err != nil {
-			response.ErrorFrom(c, err)
-			return
-		}
 		if len(cur.GroupModels) > 0 && (strings.TrimSpace(input.Model) == "" || strings.TrimSpace(input.Model) == strings.TrimSpace(cur.Model)) {
 			copied := make(map[int64]string, len(cur.GroupModels))
 			for k, v := range cur.GroupModels {
@@ -144,11 +173,6 @@ func (h *IQDetectionHandler) UpdateConfig(c *gin.Context) {
 	} else {
 		// 旧版前端未携带 group_benchmarks 时：仅在未显式修改全局题型时保留既有分组题型映射；
 		// 若旧客户端显式切换了全局 benchmark_type / benchmark_types，则交由服务层按新全局题型重新解析。
-		cur, err := loadCurrent()
-		if err != nil {
-			response.ErrorFrom(c, err)
-			return
-		}
 		if len(cur.GroupBenchmarks) > 0 && !didLegacyGlobalBenchmarksChange(cur, input.BenchmarkTypes, input.BenchmarkType) {
 			copied := make(map[int64][]string, len(cur.GroupBenchmarks))
 			for k, v := range cur.GroupBenchmarks {
@@ -227,6 +251,27 @@ func (h *IQDetectionHandler) ListRuns(c *gin.Context) {
 		BenchmarkType: benchmarkType,
 		Page:          page,
 		PageSize:      pageSize,
+	})
+	if err != nil {
+		if errors.Is(err, service.ErrIQDetectionInvalidConfig) {
+			response.BadRequest(c, err.Error())
+			return
+		}
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Paginated(c, items, total, page, pageSize)
+}
+
+// ListQuarantineLogs GET /api/v1/admin/iq-detection/quarantine-logs
+func (h *IQDetectionHandler) ListQuarantineLogs(c *gin.Context) {
+	page, pageSize := response.ParsePagination(c)
+	pageSize = min(pageSize, 100)
+	items, total, err := h.svc.ListQuarantineLogs(c.Request.Context(), service.IQDetectionQuarantineFilter{
+		Page:          page,
+		PageSize:      pageSize,
+		Status:        strings.TrimSpace(c.Query("status")),
+		TriggerReason: strings.TrimSpace(c.Query("trigger_reason")),
 	})
 	if err != nil {
 		if errors.Is(err, service.ErrIQDetectionInvalidConfig) {

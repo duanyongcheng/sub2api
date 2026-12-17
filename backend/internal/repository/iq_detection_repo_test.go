@@ -19,9 +19,12 @@ func TestIQDetectionRepository_ConfigAndScheduledWindowIntervalMinutes(t *testin
 	repo := NewIQDetectionRepository(db)
 	now := time.Date(2026, time.November, 15, 10, 30, 0, 0, time.UTC)
 	actorID := int64(1)
+	quarantineID, recoveryID := int64(30), int64(40)
 
 	// 1. UpdateConfig with 30 minutes interval, dual benchmarks, per-group models, and per-group benchmarks enabled
-	mock.ExpectQuery(`UPDATE iq_detection_config\s+SET version = version \+ 1,\s+enabled = \$1,\s+interval_minutes = \$2,\s+interval_hours = \$3,\s+benchmark_type = \$4,\s+benchmark_types = \$5[\s\S]+group_benchmarks, '\{\}'::jsonb\) IS DISTINCT FROM \$14::jsonb[\s\S]+group_benchmarks = \$14`).
+	mock.ExpectQuery(`UPDATE iq_detection_config\s+SET version = version \+ 1,\s+enabled = \$1,\s+interval_minutes = \$2,\s+interval_hours = \$3,\s+benchmark_type = \$4,\s+benchmark_types = \$5[\s\S]+group_benchmarks, '\{\}'::jsonb\) IS DISTINCT FROM \$14::jsonb[\s\S]+group_benchmarks = \$14,
+		auto_quarantine_enabled = \$15, quarantine_group_id = \$16, recovery_group_id = \$17,
+		quarantine_duration_minutes = \$18, quarantine_min_available = \$19,[\s\S]+RETURNING[\s\S]+`+iqQuarantineColumnsPattern).
 		WithArgs(
 			true,
 			30,
@@ -37,6 +40,7 @@ func TestIQDetectionRepository_ConfigAndScheduledWindowIntervalMinutes(t *testin
 			false,
 			[]byte(`{"10":"gpt-5.4","20":"claude-sonnet-4-6"}`),
 			[]byte(`{"10":["candy_logic"],"20":["candy_logic","pelican_svg"]}`),
+			true, quarantineID, recoveryID, 75, 0,
 		).
 		WillReturnRows(
 			sqlmock.NewRows(iqDetectionConfigRowColumns()).AddRow(
@@ -55,6 +59,7 @@ func TestIQDetectionRepository_ConfigAndScheduledWindowIntervalMinutes(t *testin
 				false,
 				[]byte(`{"10":"gpt-5.4","20":"claude-sonnet-4-6"}`),
 				[]byte(`{"10":["candy_logic"],"20":["candy_logic","pelican_svg"]}`),
+				true, quarantineID, recoveryID, 75, 0,
 			),
 		)
 
@@ -69,6 +74,12 @@ func TestIQDetectionRepository_ConfigAndScheduledWindowIntervalMinutes(t *testin
 		ReasoningEffort: "medium",
 		TestsPerGroup:   3,
 		UpdatedBy:       &actorID,
+
+		AutoQuarantineEnabled:     true,
+		QuarantineGroupID:         &quarantineID,
+		RecoveryGroupID:           &recoveryID,
+		QuarantineDurationMinutes: 75,
+		QuarantineMinAvailable:    0,
 	}, 1)
 	require.NoError(t, err)
 	require.Equal(t, 30, updated.IntervalMinutes)
@@ -76,9 +87,16 @@ func TestIQDetectionRepository_ConfigAndScheduledWindowIntervalMinutes(t *testin
 	require.Equal(t, map[int64]string{10: "gpt-5.4", 20: "claude-sonnet-4-6"}, updated.GroupModels)
 	require.Equal(t, map[int64][]string{10: {service.IQBenchmarkCandyLogic}, 20: {service.IQBenchmarkCandyLogic, service.IQBenchmarkPelicanSVG}}, updated.GroupBenchmarks)
 	require.Equal(t, int64(2), updated.Version)
+	require.Equal(t, &actorID, updated.UpdatedBy)
+	require.Nil(t, updated.LastScheduledAt)
+	require.True(t, updated.AutoQuarantineEnabled)
+	require.Equal(t, &quarantineID, updated.QuarantineGroupID)
+	require.Equal(t, &recoveryID, updated.RecoveryGroupID)
+	require.Equal(t, 75, updated.QuarantineDurationMinutes)
+	require.Zero(t, updated.QuarantineMinAvailable)
 
 	// 2. ClaimScheduledWindow uses interval_minutes * INTERVAL '1 minute' and returns benchmark_types + group_models + group_benchmarks
-	mock.ExpectQuery(`last_scheduled_at \+ \(interval_minutes \* INTERVAL '1 minute'\) <= \$1`).
+	mock.ExpectQuery(`last_scheduled_at \+ \(interval_minutes \* INTERVAL '1 minute'\) <= \$1[\s\S]+RETURNING[\s\S]+` + iqQuarantineColumnsPattern).
 		WithArgs(now).
 		WillReturnRows(
 			sqlmock.NewRows(iqDetectionConfigRowColumns()).AddRow(
@@ -97,6 +115,7 @@ func TestIQDetectionRepository_ConfigAndScheduledWindowIntervalMinutes(t *testin
 				false,
 				[]byte(`{"10":"gpt-5.4","20":"claude-sonnet-4-6"}`),
 				[]byte(`{"10":["candy_logic"],"20":["pelican_svg"]}`),
+				true, quarantineID, nil, 90, 6,
 			),
 		)
 
@@ -104,17 +123,26 @@ func TestIQDetectionRepository_ConfigAndScheduledWindowIntervalMinutes(t *testin
 	require.NoError(t, err)
 	require.True(t, claimed)
 	require.Equal(t, 60, claimedCfg.IntervalMinutes)
+	require.Equal(t, &now, claimedCfg.LastScheduledAt)
+	require.True(t, claimedCfg.AutoQuarantineEnabled)
+	require.Equal(t, &quarantineID, claimedCfg.QuarantineGroupID)
+	require.Nil(t, claimedCfg.RecoveryGroupID)
+	require.Equal(t, 90, claimedCfg.QuarantineDurationMinutes)
+	require.Equal(t, 6, claimedCfg.QuarantineMinAvailable)
 	require.Equal(t, []string{service.IQBenchmarkCandyLogic, service.IQBenchmarkPelicanSVG}, claimedCfg.BenchmarkTypes)
 	require.Equal(t, map[int64]string{10: "gpt-5.4", 20: "claude-sonnet-4-6"}, claimedCfg.GroupModels)
 	require.Equal(t, map[int64][]string{10: {service.IQBenchmarkCandyLogic}, 20: {service.IQBenchmarkPelicanSVG}}, claimedCfg.GroupBenchmarks)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
+const iqQuarantineColumnsPattern = `auto_quarantine_enabled, quarantine_group_id, recovery_group_id, quarantine_duration_minutes, quarantine_min_available`
+
 func iqDetectionConfigRowColumns() []string {
 	return []string{
 		"version", "enabled", "interval_minutes", "benchmark_type", "benchmark_types", "group_ids",
 		"model", "reasoning_effort", "tests_per_group",
 		"last_scheduled_at", "updated_at", "updated_by", "user_visible", "group_models", "group_benchmarks",
+		"auto_quarantine_enabled", "quarantine_group_id", "recovery_group_id", "quarantine_duration_minutes", "quarantine_min_available",
 	}
 }
 
@@ -125,16 +153,23 @@ func TestIQDetectionRepository_UserVisibleRoundTrip(t *testing.T) {
 
 	repo := NewIQDetectionRepository(db)
 	now := time.Date(2026, time.November, 20, 9, 0, 0, 0, time.UTC)
+	quarantineID, recoveryID := int64(30), int64(40)
 
-	mock.ExpectQuery(`SELECT version, enabled, interval_minutes,[\s\S]+updated_by, user_visible,[\s\S]+group_models[\s\S]+group_benchmarks[\s\S]+FROM iq_detection_config`).
+	mock.ExpectQuery(`SELECT version, enabled, interval_minutes,[\s\S]+updated_by, user_visible,[\s\S]+group_models[\s\S]+group_benchmarks[\s\S]+` + iqQuarantineColumnsPattern + ` FROM iq_detection_config`).
 		WillReturnRows(sqlmock.NewRows(iqDetectionConfigRowColumns()).AddRow(
 			int64(3), false, 720, service.IQBenchmarkCandyLogic,
 			pq.Array([]string{service.IQBenchmarkCandyLogic}), pq.Array([]int64{10}),
 			"gpt-5.4", "medium", 1, nil, now, nil, true, []byte(`{"10":"gpt-5.4"}`), []byte(`{"10":["pelican_svg"]}`),
+			true, quarantineID, recoveryID, 75, 0,
 		))
 	cfg, err := repo.GetConfig(context.Background())
 	require.NoError(t, err)
 	require.True(t, cfg.UserVisible)
+	require.True(t, cfg.AutoQuarantineEnabled)
+	require.Equal(t, &quarantineID, cfg.QuarantineGroupID)
+	require.Equal(t, &recoveryID, cfg.RecoveryGroupID)
+	require.Equal(t, 75, cfg.QuarantineDurationMinutes)
+	require.Zero(t, cfg.QuarantineMinAvailable)
 	require.Equal(t, map[int64]string{10: "gpt-5.4"}, cfg.GroupModels)
 	require.Equal(t, map[int64][]string{10: {service.IQBenchmarkPelicanSVG}}, cfg.GroupBenchmarks)
 
@@ -143,11 +178,13 @@ func TestIQDetectionRepository_UserVisibleRoundTrip(t *testing.T) {
 			false, 720, 12, service.IQBenchmarkCandyLogic,
 			pq.Array([]string{service.IQBenchmarkCandyLogic}), pq.Array([]int64{10}),
 			"gpt-5.4", "medium", 1, nil, int64(3), true, []byte(`{}`), []byte(`{}`),
+			false, nil, nil, 180, 10,
 		).
 		WillReturnRows(sqlmock.NewRows(iqDetectionConfigRowColumns()).AddRow(
 			int64(4), false, 720, service.IQBenchmarkCandyLogic,
 			pq.Array([]string{service.IQBenchmarkCandyLogic}), pq.Array([]int64{10}),
 			"gpt-5.4", "medium", 1, nil, now, nil, true, []byte(`{}`), []byte(`{}`),
+			false, nil, nil, 180, 10,
 		))
 	updated, err := repo.UpdateConfig(context.Background(), service.IQDetectionConfig{
 		UserVisible:     true,
@@ -157,9 +194,17 @@ func TestIQDetectionRepository_UserVisibleRoundTrip(t *testing.T) {
 		Model:           "gpt-5.4",
 		ReasoningEffort: "medium",
 		TestsPerGroup:   1,
+
+		QuarantineDurationMinutes: 180,
+		QuarantineMinAvailable:    10,
 	}, 3)
 	require.NoError(t, err)
 	require.True(t, updated.UserVisible)
+	require.False(t, updated.AutoQuarantineEnabled)
+	require.Nil(t, updated.QuarantineGroupID)
+	require.Nil(t, updated.RecoveryGroupID)
+	require.Equal(t, 180, updated.QuarantineDurationMinutes)
+	require.Equal(t, 10, updated.QuarantineMinAvailable)
 	require.Equal(t, map[int64]string{}, updated.GroupModels)
 	require.Equal(t, map[int64][]string{}, updated.GroupBenchmarks)
 	require.Equal(t, int64(4), updated.Version)
