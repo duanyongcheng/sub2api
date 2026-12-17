@@ -2016,10 +2016,6 @@ func (r *accountRepository) BindGroups(ctx context.Context, accountID int64, gro
 	if adminaccess.RestrictedFromContext(ctx) != nil {
 		return r.scopedAdminBindGroups(ctx, accountID, groupIDs)
 	}
-	existingGroupIDs, err := r.loadAccountGroupIDs(ctx, accountID)
-	if err != nil {
-		return err
-	}
 	// 使用事务保证删除旧绑定与创建新绑定的原子性
 	tx, err := r.client.Tx(ctx)
 	if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
@@ -2034,19 +2030,28 @@ func (r *accountRepository) BindGroups(ctx context.Context, accountID int64, gro
 		// 已处于外部事务中（ErrTxStarted），复用当前 client
 		txClient = r.client
 	}
+	// 先锁账号再读取原绑定，保证与自动隔离、恢复及其他整组替换串行。
+	if _, err := txClient.Account.Query().Where(dbaccount.IDEQ(accountID)).ForUpdate().OnlyID(ctx); err != nil {
+		return translatePersistenceError(err, service.ErrAccountNotFound, nil)
+	}
+	var existingGroupIDs []int64
+	err = txClient.AccountGroup.Query().
+		Where(dbaccountgroup.AccountIDEQ(accountID)).
+		Select(dbaccountgroup.FieldGroupID).Scan(ctx, &existingGroupIDs)
+	if err != nil {
+		return err
+	}
 	if err := lockLiveGroups(ctx, txClient, groupIDs); err != nil {
 		return err
 	}
 
-	if _, err := txClient.AccountGroup.Delete().Where(dbaccountgroup.AccountIDEQ(accountID)).Exec(ctx); err != nil {
-		return err
+	// 保留未移出分组的入组时间，编辑备注或调整顺序时只更新优先级。
+	remove := txClient.AccountGroup.Delete().Where(dbaccountgroup.AccountIDEQ(accountID))
+	if len(groupIDs) > 0 {
+		remove.Where(dbaccountgroup.GroupIDNotIn(groupIDs...))
 	}
-
-	if len(groupIDs) == 0 {
-		if tx != nil {
-			return tx.Commit()
-		}
-		return nil
+	if _, err := remove.Exec(ctx); err != nil {
+		return err
 	}
 
 	builders := make([]*dbent.AccountGroupCreate, 0, len(groupIDs))
@@ -2058,8 +2063,12 @@ func (r *accountRepository) BindGroups(ctx context.Context, accountID int64, gro
 		)
 	}
 
-	if _, err := txClient.AccountGroup.CreateBulk(builders...).Save(ctx); err != nil {
-		return err
+	if len(builders) > 0 {
+		if err := txClient.AccountGroup.CreateBulk(builders...).
+			OnConflictColumns(dbaccountgroup.FieldAccountID, dbaccountgroup.FieldGroupID).
+			UpdatePriority().Exec(ctx); err != nil {
+			return err
+		}
 	}
 
 	if tx != nil {

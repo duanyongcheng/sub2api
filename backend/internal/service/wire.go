@@ -997,7 +997,7 @@ var ProviderSet = wire.NewSet(
 	ProvideChannelMonitorV2Aggregator,
 	NewChannelMonitorRequestTemplateService,
 	ProvideIQDetectionProber,
-	NewIQDetectionService,
+	ProvideIQDetectionService,
 	ProvideIQDetectionRunner,
 	ProvideUserPlatformQuotaUsageFlusher,
 	NewUsageBillingLaneCombiner,
@@ -1033,6 +1033,14 @@ func ProvideIQDetectionProber(
 		pluginManager,
 		openaiGatewayService,
 	)
+}
+
+// ProvideIQDetectionService 复用调度侧额度阈值和账号启用时的定价校验。
+func ProvideIQDetectionService(repo IQDetectionRepository, groups GroupRepository, accounts AccountRepository, prober IQDetectionProber, settings *SettingService, billing *BillingService) *IQDetectionService {
+	svc := NewIQDetectionService(repo, groups, accounts, prober)
+	svc.settings = settings
+	svc.pricing = billing
+	return svc
 }
 
 // ProvideIQDetectionRunner 创建并启动智商检测定时巡检器。

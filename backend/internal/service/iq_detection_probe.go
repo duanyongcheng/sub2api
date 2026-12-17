@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"net/http"
 	"strings"
 	"sync"
@@ -499,17 +500,6 @@ func buildChatCompletionsIQProbePayload(model, effort, prompt string) map[string
 	}
 }
 
-func formatIQProbeHTTPError(source string, statusCode int, body []byte) error {
-	msg := strings.TrimSpace(extractUpstreamErrorMessage(body))
-	if msg == "" {
-		msg = truncateRunes(string(body), 200)
-	}
-	if msg == "" {
-		return fmt.Errorf("%s HTTP %d", source, statusCode)
-	}
-	return fmt.Errorf("%s HTTP %d: %s", source, statusCode, msg)
-}
-
 func peekFirstNonSpaceByte(br *bufio.Reader, source string) (byte, error) {
 	for {
 		b, err := br.ReadByte()
@@ -525,6 +515,79 @@ func peekFirstNonSpaceByte(br *bufio.Reader, source string) (byte, error) {
 			}
 			return b, nil
 		}
+	}
+}
+
+const iqProbeMaxPendingSSEBytes = 1 << 20
+
+// 完整的 data 行立即交给调用方，兼容连续发帧和终止事件后保持连接的上游。
+// 跨行 JSON 只在帧边界合并校验一次。
+func iqProbeSSEFrames(scanner *bufio.Scanner, fallback string) iter.Seq2[openAICompatSSEFrame, error] {
+	return func(yield func(openAICompatSSEFrame, error) bool) {
+		var eventType string
+		var pending strings.Builder
+		emit := func(data string) bool {
+			name := effectiveOpenAISSEEventType([]byte(data), eventType)
+			eventType = ""
+			if failure := iqProbePayloadError(gjson.Parse(data), name, fallback); failure != nil {
+				yield(openAICompatSSEFrame{}, failure)
+				return false
+			}
+			return yield(openAICompatSSEFrame{EventType: name, Data: data}, nil)
+		}
+		flush := func() bool {
+			data := pending.String()
+			pending.Reset()
+			if data == "" {
+				return true
+			}
+			if !gjson.Valid(data) {
+				// 丢弃损坏的帧会把之前收到的片段当作完整回答。
+				yield(openAICompatSSEFrame{}, errors.New("invalid JSON in IQ probe SSE event"))
+				return false
+			}
+			return emit(data)
+		}
+
+		for scanner.Scan() {
+			line := strings.TrimSpace(scanner.Text())
+			name, isEvent := extractOpenAISSEEventLine(line)
+			if line == "" || isEvent {
+				if !flush() {
+					return
+				}
+				eventType = name
+				continue
+			}
+			data, ok := extractOpenAISSEDataLine(line)
+			if !ok {
+				continue
+			}
+			if data == "[DONE]" {
+				if flush() {
+					yield(openAICompatSSEFrame{Data: data}, nil)
+				}
+				return
+			}
+			if pending.Len() == 0 {
+				if gjson.Valid(data) {
+					if !emit(data) {
+						return
+					}
+					continue
+				}
+				if !strings.HasPrefix(data, "{") && !strings.HasPrefix(data, "[") {
+					continue
+				}
+			}
+			if pending.Len()+len(data)+1 > iqProbeMaxPendingSSEBytes {
+				yield(openAICompatSSEFrame{}, fmt.Errorf("IQ probe SSE event exceeds %d bytes", iqProbeMaxPendingSSEBytes))
+				return
+			}
+			_, _ = pending.WriteString(data)
+			_ = pending.WriteByte('\n')
+		}
+		flush()
 	}
 }
 
@@ -561,22 +624,18 @@ func parseResponsesIQStream(body io.Reader, fallbackModel string) (*IQDetectionP
 		seenCompleted   bool
 	)
 
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || !sseDataPrefix.MatchString(line) {
-			continue
+	for frame, err := range iqProbeSSEFrames(scanner, "OpenAI Responses stream error") {
+		if err != nil {
+			return nil, err
 		}
-		jsonStr := sseDataPrefix.ReplaceAllString(line, "")
+		jsonStr := frame.Data
 		if jsonStr == "[DONE]" {
+			// 部分兼容上游只发送正文和显式结束标记。
+			seenCompleted = len(deltas) > 0 || strings.TrimSpace(fallbackText) != ""
 			break
 		}
-		if !gjson.Valid(jsonStr) {
-			continue
-		}
 
-		eventType := gjson.Get(jsonStr, "type").String()
-		stopStream := false
-		switch eventType {
+		switch frame.EventType {
 		case "response.created", "response.in_progress":
 			if m := strings.TrimSpace(gjson.Get(jsonStr, "response.model").String()); m != "" {
 				responseModel = m
@@ -591,7 +650,6 @@ func parseResponsesIQStream(body io.Reader, fallbackModel string) (*IQDetectionP
 			}
 		case "response.completed", "response.done":
 			seenCompleted = true
-			stopStream = true
 			if m := strings.TrimSpace(gjson.Get(jsonStr, "response.model").String()); m != "" {
 				responseModel = m
 			}
@@ -608,23 +666,8 @@ func parseResponsesIQStream(body io.Reader, fallbackModel string) (*IQDetectionP
 			if fallbackText == "" {
 				fallbackText = extractResponsesOutputText(gjson.Get(jsonStr, "response.output"))
 			}
-		case "response.failed":
-			errMsg := strings.TrimSpace(gjson.Get(jsonStr, "response.error.message").String())
-			if errMsg == "" {
-				errMsg = "OpenAI Responses failed"
-			}
-			return nil, errors.New(errMsg)
-		case "error":
-			errMsg := strings.TrimSpace(gjson.Get(jsonStr, "error.message").String())
-			if errMsg == "" {
-				errMsg = strings.TrimSpace(gjson.Get(jsonStr, "message").String())
-			}
-			if errMsg == "" {
-				errMsg = "OpenAI Responses stream error"
-			}
-			return nil, errors.New(errMsg)
 		}
-		if stopStream {
+		if seenCompleted {
 			break
 		}
 	}
@@ -632,14 +675,12 @@ func parseResponsesIQStream(body io.Reader, fallbackModel string) (*IQDetectionP
 		if err := scanner.Err(); err != nil {
 			return nil, fmt.Errorf("read responses stream: %w", err)
 		}
+		return nil, errors.New("responses stream ended before completion")
 	}
 
 	answer := strings.Join(deltas, "")
 	if strings.TrimSpace(answer) == "" {
 		answer = fallbackText
-	}
-	if !seenCompleted && strings.TrimSpace(answer) == "" {
-		return nil, errors.New("responses stream ended before completion")
 	}
 	if responseModel == "" {
 		responseModel = fallbackModel
@@ -655,12 +696,19 @@ func parseResponsesIQStream(body io.Reader, fallbackModel string) (*IQDetectionP
 }
 
 func parseUnaryResponsesJSON(raw []byte, fallbackModel string) (*IQDetectionProbeResult, error) {
-	if errMsg := strings.TrimSpace(gjson.GetBytes(raw, "error.message").String()); errMsg != "" {
-		return nil, errors.New(errMsg)
+	if !gjson.ValidBytes(raw) {
+		return nil, errors.New("invalid Responses JSON")
 	}
 	root := gjson.ParseBytes(raw)
+	if failure := iqProbePayloadError(root, root.Get("type").String(), "OpenAI Responses failed"); failure != nil {
+		return nil, failure
+	}
 	if respObj := root.Get("response"); respObj.Exists() && respObj.IsObject() {
 		root = respObj
+	}
+	switch root.Get("status").String() {
+	case "in_progress", "queued":
+		return nil, errors.New("OpenAI Responses incomplete")
 	}
 	responseModel := strings.TrimSpace(root.Get("model").String())
 	if responseModel == "" {
@@ -715,6 +763,37 @@ func extractResponsesOutputText(output gjson.Result) string {
 	return strings.Join(parts, "")
 }
 
+// 结束原因可能早于用量帧或上游错误。读完再判定，避免 [DONE] 覆盖显式截断。
+type iqProbeCompletion struct {
+	finished  bool
+	truncated bool
+}
+
+func (c *iqProbeCompletion) observeReason(reason gjson.Result) {
+	value := strings.ToUpper(openAIJSONString(reason))
+	switch value {
+	case "LENGTH", "MAX_TOKENS", "MAX_OUTPUT_TOKENS", "MODEL_CONTEXT_WINDOW_EXCEEDED",
+		"CONTENT_FILTER", "REFUSAL", "PAUSE_TURN", "CANCELLED", "CANCELED", "INCOMPLETE":
+		c.truncated = true
+	case "STOP", "END_TURN", "STOP_SEQUENCE", "TOOL_CALLS", "FUNCTION_CALL", "TOOL_USE":
+		c.finished = true
+	default:
+		if isGeminiContentFilterFinishReason(value) {
+			c.truncated = true
+		}
+	}
+}
+
+func (c iqProbeCompletion) check() error {
+	if c.truncated {
+		return errors.New("IQ probe output was interrupted or filtered")
+	}
+	if !c.finished {
+		return errors.New("IQ probe stream ended before completion")
+	}
+	return nil
+}
+
 // parseChatCompletionsIQStream 流式逐行解析 /v1/chat/completions SSE 流（收到 [DONE] 立即返回；兼容单包 JSON 响应回退）。
 func parseChatCompletionsIQStream(body io.Reader, fallbackModel string) (*IQDetectionProbeResult, error) {
 	br := bufio.NewReaderSize(body, 64*1024)
@@ -744,27 +823,20 @@ func parseChatCompletionsIQStream(body io.Reader, fallbackModel string) (*IQDete
 		outputTokens    int
 		reasoningTokens int
 		seenChunk       bool
-		seenDone        bool
+		completion      iqProbeCompletion
 	)
 
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || !sseDataPrefix.MatchString(line) {
-			continue
+	for frame, err := range iqProbeSSEFrames(scanner, "Chat Completions stream error") {
+		if err != nil {
+			return nil, err
 		}
-		jsonStr := sseDataPrefix.ReplaceAllString(line, "")
+		jsonStr := frame.Data
 		if jsonStr == "[DONE]" {
-			seenDone = true
+			completion.finished = true
 			break
-		}
-		if !gjson.Valid(jsonStr) {
-			continue
 		}
 		seenChunk = true
 
-		if errMsg := strings.TrimSpace(gjson.Get(jsonStr, "error.message").String()); errMsg != "" {
-			return nil, errors.New(errMsg)
-		}
 		if m := strings.TrimSpace(gjson.Get(jsonStr, "model").String()); m != "" {
 			responseModel = m
 		}
@@ -772,6 +844,7 @@ func parseChatCompletionsIQStream(body io.Reader, fallbackModel string) (*IQDete
 		choices := gjson.Get(jsonStr, "choices")
 		if choices.IsArray() {
 			for _, ch := range choices.Array() {
+				completion.observeReason(ch.Get("finish_reason"))
 				if d := ch.Get("delta.content").String(); d != "" {
 					deltas = append(deltas, d)
 				} else if msg := ch.Get("message.content").String(); msg != "" {
@@ -794,13 +867,14 @@ func parseChatCompletionsIQStream(body io.Reader, fallbackModel string) (*IQDete
 			}
 		}
 	}
-	if !seenDone {
-		if err := scanner.Err(); err != nil {
-			return nil, fmt.Errorf("read chat completions stream: %w", err)
-		}
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("read chat completions stream: %w", err)
 	}
 	if !seenChunk {
 		return nil, errors.New("invalid Chat Completions stream: no JSON chunks received")
+	}
+	if err := completion.check(); err != nil {
+		return nil, err
 	}
 	if responseModel == "" {
 		responseModel = fallbackModel
@@ -816,15 +890,24 @@ func parseChatCompletionsIQStream(body io.Reader, fallbackModel string) (*IQDete
 }
 
 func parseUnaryChatCompletionsJSON(raw []byte, fallbackModel string) (*IQDetectionProbeResult, error) {
-	if errMsg := strings.TrimSpace(gjson.GetBytes(raw, "error.message").String()); errMsg != "" {
-		return nil, errors.New(errMsg)
+	if !gjson.ValidBytes(raw) {
+		return nil, errors.New("invalid Chat Completions JSON")
 	}
-	responseModel := strings.TrimSpace(gjson.GetBytes(raw, "model").String())
+	root := gjson.ParseBytes(raw)
+	if failure := iqProbePayloadError(root, root.Get("type").String(), "Chat Completions error"); failure != nil {
+		return nil, failure
+	}
+	completion := iqProbeCompletion{finished: true}
+	completion.observeReason(root.Get("choices.0.finish_reason"))
+	if err := completion.check(); err != nil {
+		return nil, err
+	}
+	responseModel := strings.TrimSpace(root.Get("model").String())
 	if responseModel == "" {
 		responseModel = fallbackModel
 	}
-	inTok, outTok, reasonTok := extractChatCompletionsUsageFromGJSON(gjson.GetBytes(raw, "usage"))
-	answer := gjson.GetBytes(raw, "choices.0.message.content").String()
+	inTok, outTok, reasonTok := extractChatCompletionsUsageFromGJSON(root.Get("usage"))
+	answer := root.Get("choices.0.message.content").String()
 	return &IQDetectionProbeResult{
 		InputTokens:     inTok,
 		OutputTokens:    outTok,

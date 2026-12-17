@@ -13,11 +13,16 @@ import (
 )
 
 type iqDetectionRepoMemoryStub struct {
+	IQDetectionQuarantineRepository
 	mu      sync.Mutex
 	cfg     IQDetectionConfig
 	runs    []IQDetectionRun
 	nextID  int64
 	claimed bool
+}
+
+func (r *iqDetectionRepoMemoryStub) CountQuarantinedAccounts(context.Context) (int64, error) {
+	return 0, nil
 }
 
 func newIQDetectionRepoMemoryStub() *iqDetectionRepoMemoryStub {
@@ -181,6 +186,18 @@ func (g *iqDetectionGroupRepoStub) GetByIDLite(_ context.Context, id int64) (*Gr
 type iqDetectionAccountRepoStub struct {
 	AccountRepository
 	byGroup map[int64][]Account
+}
+
+func (a *iqDetectionAccountRepoStub) GetByID(_ context.Context, id int64) (*Account, error) {
+	for groupID, accounts := range a.byGroup {
+		for _, account := range accounts {
+			if account.ID == id {
+				account.GroupIDs = []int64{groupID}
+				return &account, nil
+			}
+		}
+	}
+	return nil, ErrAccountNotFound
 }
 
 func (a *iqDetectionAccountRepoStub) ListSchedulableByGroupIDAndPlatform(_ context.Context, groupID int64, platform string) ([]Account, error) {

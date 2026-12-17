@@ -21,25 +21,22 @@ func NewIQDetectionRepository(db *sql.DB) service.IQDetectionRepository {
 	return &iqDetectionRepository{db: db}
 }
 
-func (r *iqDetectionRepository) GetConfig(ctx context.Context) (*service.IQDetectionConfig, error) {
+const iqDetectionConfigColumns = `version, enabled, interval_minutes,
+	COALESCE(benchmark_type, 'candy_logic'),
+	COALESCE(benchmark_types, ARRAY[COALESCE(benchmark_type, 'candy_logic')]::TEXT[]),
+	COALESCE(group_ids, '{}'), model, reasoning_effort, tests_per_group,
+	last_scheduled_at, updated_at, updated_by, user_visible,
+	COALESCE(group_models, '{}'::jsonb), COALESCE(group_benchmarks, '{}'::jsonb),
+	auto_quarantine_enabled, quarantine_group_id, recovery_group_id,
+	quarantine_duration_minutes, quarantine_min_available`
+
+func scanIQDetectionConfig(row *sql.Row) (*service.IQDetectionConfig, error) {
 	var (
 		cfg                service.IQDetectionConfig
-		lastSched          sql.NullTime
-		updatedBy          sql.NullInt64
 		rawGroupModels     []byte
 		rawGroupBenchmarks []byte
 	)
-	err := r.db.QueryRowContext(ctx, `
-		SELECT version, enabled, interval_minutes,
-		       COALESCE(benchmark_type, 'candy_logic'),
-		       COALESCE(benchmark_types, ARRAY[COALESCE(benchmark_type, 'candy_logic')]::TEXT[]),
-		       COALESCE(group_ids, '{}'), model, reasoning_effort, tests_per_group,
-		       last_scheduled_at, updated_at, updated_by, user_visible,
-		       COALESCE(group_models, '{}'::jsonb),
-		       COALESCE(group_benchmarks, '{}'::jsonb)
-		FROM iq_detection_config
-		WHERE id = 1`,
-	).Scan(
+	err := row.Scan(
 		&cfg.Version,
 		&cfg.Enabled,
 		&cfg.IntervalMinutes,
@@ -49,13 +46,36 @@ func (r *iqDetectionRepository) GetConfig(ctx context.Context) (*service.IQDetec
 		&cfg.Model,
 		&cfg.ReasoningEffort,
 		&cfg.TestsPerGroup,
-		&lastSched,
+		&cfg.LastScheduledAt,
 		&cfg.UpdatedAt,
-		&updatedBy,
+		&cfg.UpdatedBy,
 		&cfg.UserVisible,
 		&rawGroupModels,
 		&rawGroupBenchmarks,
+		&cfg.AutoQuarantineEnabled,
+		&cfg.QuarantineGroupID,
+		&cfg.RecoveryGroupID,
+		&cfg.QuarantineDurationMinutes,
+		&cfg.QuarantineMinAvailable,
 	)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.GroupIDs == nil {
+		cfg.GroupIDs = []int64{}
+	}
+	cfg.GroupModels = unmarshalIQGroupModels(rawGroupModels)
+	cfg.GroupBenchmarks = unmarshalIQGroupBenchmarks(rawGroupBenchmarks)
+	cfg.BenchmarkTypes = service.EffectiveIQBenchmarkTypes(&cfg)
+	cfg.BenchmarkType = cfg.BenchmarkTypes[0]
+	cfg.BuiltinPrompt = service.IQDetectionPromptForBenchmark(cfg.BenchmarkType)
+	cfg.BuiltinPrompts = service.BuiltinIQDetectionPrompts()
+	return &cfg, nil
+}
+
+func (r *iqDetectionRepository) GetConfig(ctx context.Context) (*service.IQDetectionConfig, error) {
+	row := r.db.QueryRowContext(ctx, `SELECT `+iqDetectionConfigColumns+` FROM iq_detection_config WHERE id = 1`)
+	cfg, err := scanIQDetectionConfig(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		_, _ = r.db.ExecContext(ctx, `INSERT INTO iq_detection_config (id) VALUES (1) ON CONFLICT (id) DO NOTHING`)
 		def := service.DefaultIQDetectionConfig()
@@ -65,24 +85,7 @@ func (r *iqDetectionRepository) GetConfig(ctx context.Context) (*service.IQDetec
 	if err != nil {
 		return nil, fmt.Errorf("get iq detection config: %w", err)
 	}
-	if cfg.GroupIDs == nil {
-		cfg.GroupIDs = []int64{}
-	}
-	cfg.GroupModels = unmarshalIQGroupModels(rawGroupModels)
-	cfg.GroupBenchmarks = unmarshalIQGroupBenchmarks(rawGroupBenchmarks)
-	if lastSched.Valid {
-		t := lastSched.Time
-		cfg.LastScheduledAt = &t
-	}
-	if updatedBy.Valid {
-		uid := updatedBy.Int64
-		cfg.UpdatedBy = &uid
-	}
-	cfg.BenchmarkTypes = service.EffectiveIQBenchmarkTypes(&cfg)
-	cfg.BenchmarkType = cfg.BenchmarkTypes[0]
-	cfg.BuiltinPrompt = service.IQDetectionPromptForBenchmark(cfg.BenchmarkType)
-	cfg.BuiltinPrompts = service.BuiltinIQDetectionPrompts()
-	return &cfg, nil
+	return cfg, nil
 }
 
 func (r *iqDetectionRepository) UpdateConfig(
@@ -98,14 +101,7 @@ func (r *iqDetectionRepository) UpdateConfig(
 	groupModelsBytes := marshalIQGroupModels(cfg.GroupModels)
 	groupBenchmarksBytes := marshalIQGroupBenchmarks(cfg.GroupBenchmarks)
 
-	var (
-		updated            service.IQDetectionConfig
-		lastSched          sql.NullTime
-		updatedBy          sql.NullInt64
-		rawGroupModels     []byte
-		rawGroupBenchmarks []byte
-	)
-	err := r.db.QueryRowContext(ctx, `
+	row := r.db.QueryRowContext(ctx, `
 		UPDATE iq_detection_config
 		SET version = version + 1,
 		    enabled = $1,
@@ -127,15 +123,14 @@ func (r *iqDetectionRepository) UpdateConfig(
 		    user_visible = $12,
 		    group_models = $13,
 		    group_benchmarks = $14,
+		    auto_quarantine_enabled = $15,
+		    quarantine_group_id = $16,
+		    recovery_group_id = $17,
+		    quarantine_duration_minutes = $18,
+		    quarantine_min_available = $19,
 		    updated_at = NOW()
 		WHERE id = 1 AND version = $11
-		RETURNING version, enabled, interval_minutes,
-		          COALESCE(benchmark_type, 'candy_logic'),
-		          COALESCE(benchmark_types, ARRAY[COALESCE(benchmark_type, 'candy_logic')]::TEXT[]),
-		          COALESCE(group_ids, '{}'), model, reasoning_effort, tests_per_group,
-		          last_scheduled_at, updated_at, updated_by, user_visible,
-		          COALESCE(group_models, '{}'::jsonb),
-		          COALESCE(group_benchmarks, '{}'::jsonb)`,
+		RETURNING `+iqDetectionConfigColumns,
 		cfg.Enabled,
 		cfg.IntervalMinutes,
 		cfg.IntervalMinutes/60,
@@ -150,61 +145,27 @@ func (r *iqDetectionRepository) UpdateConfig(
 		cfg.UserVisible,
 		groupModelsBytes,
 		groupBenchmarksBytes,
-	).Scan(
-		&updated.Version,
-		&updated.Enabled,
-		&updated.IntervalMinutes,
-		&updated.BenchmarkType,
-		pq.Array(&updated.BenchmarkTypes),
-		pq.Array(&updated.GroupIDs),
-		&updated.Model,
-		&updated.ReasoningEffort,
-		&updated.TestsPerGroup,
-		&lastSched,
-		&updated.UpdatedAt,
-		&updatedBy,
-		&updated.UserVisible,
-		&rawGroupModels,
-		&rawGroupBenchmarks,
+		cfg.AutoQuarantineEnabled,
+		cfg.QuarantineGroupID,
+		cfg.RecoveryGroupID,
+		cfg.QuarantineDurationMinutes,
+		cfg.QuarantineMinAvailable,
 	)
+	updated, err := scanIQDetectionConfig(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, service.ErrIQDetectionConfigConflict
 	}
 	if err != nil {
 		return nil, fmt.Errorf("update iq detection config: %w", err)
 	}
-	if updated.GroupIDs == nil {
-		updated.GroupIDs = []int64{}
-	}
-	updated.GroupModels = unmarshalIQGroupModels(rawGroupModels)
-	updated.GroupBenchmarks = unmarshalIQGroupBenchmarks(rawGroupBenchmarks)
-	if lastSched.Valid {
-		t := lastSched.Time
-		updated.LastScheduledAt = &t
-	}
-	if updatedBy.Valid {
-		uid := updatedBy.Int64
-		updated.UpdatedBy = &uid
-	}
-	updated.BenchmarkTypes = service.EffectiveIQBenchmarkTypes(&updated)
-	updated.BenchmarkType = updated.BenchmarkTypes[0]
-	updated.BuiltinPrompt = service.IQDetectionPromptForBenchmark(updated.BenchmarkType)
-	updated.BuiltinPrompts = service.BuiltinIQDetectionPrompts()
-	return &updated, nil
+	return updated, nil
 }
 
 func (r *iqDetectionRepository) ClaimScheduledWindow(
 	ctx context.Context,
 	now time.Time,
 ) (*service.IQDetectionConfig, bool, error) {
-	var (
-		cfg                service.IQDetectionConfig
-		lastSched          sql.NullTime
-		updatedBy          sql.NullInt64
-		rawGroupModels     []byte
-		rawGroupBenchmarks []byte
-	)
-	err := r.db.QueryRowContext(ctx, `
+	row := r.db.QueryRowContext(ctx, `
 		UPDATE iq_detection_config
 		SET last_scheduled_at = $1
 		WHERE id = 1
@@ -214,55 +175,17 @@ func (r *iqDetectionRepository) ClaimScheduledWindow(
 		      last_scheduled_at IS NULL
 		      OR last_scheduled_at + (interval_minutes * INTERVAL '1 minute') <= $1
 		  )
-		RETURNING version, enabled, interval_minutes,
-		          COALESCE(benchmark_type, 'candy_logic'),
-		          COALESCE(benchmark_types, ARRAY[COALESCE(benchmark_type, 'candy_logic')]::TEXT[]),
-		          COALESCE(group_ids, '{}'), model, reasoning_effort, tests_per_group,
-		          last_scheduled_at, updated_at, updated_by, user_visible,
-		          COALESCE(group_models, '{}'::jsonb),
-		          COALESCE(group_benchmarks, '{}'::jsonb)`,
+		RETURNING `+iqDetectionConfigColumns,
 		now.UTC(),
-	).Scan(
-		&cfg.Version,
-		&cfg.Enabled,
-		&cfg.IntervalMinutes,
-		&cfg.BenchmarkType,
-		pq.Array(&cfg.BenchmarkTypes),
-		pq.Array(&cfg.GroupIDs),
-		&cfg.Model,
-		&cfg.ReasoningEffort,
-		&cfg.TestsPerGroup,
-		&lastSched,
-		&cfg.UpdatedAt,
-		&updatedBy,
-		&cfg.UserVisible,
-		&rawGroupModels,
-		&rawGroupBenchmarks,
 	)
+	cfg, err := scanIQDetectionConfig(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
 	}
 	if err != nil {
 		return nil, false, fmt.Errorf("claim iq detection scheduled window: %w", err)
 	}
-	if cfg.GroupIDs == nil {
-		cfg.GroupIDs = []int64{}
-	}
-	cfg.GroupModels = unmarshalIQGroupModels(rawGroupModels)
-	cfg.GroupBenchmarks = unmarshalIQGroupBenchmarks(rawGroupBenchmarks)
-	if lastSched.Valid {
-		t := lastSched.Time
-		cfg.LastScheduledAt = &t
-	}
-	if updatedBy.Valid {
-		uid := updatedBy.Int64
-		cfg.UpdatedBy = &uid
-	}
-	cfg.BenchmarkTypes = service.EffectiveIQBenchmarkTypes(&cfg)
-	cfg.BenchmarkType = cfg.BenchmarkTypes[0]
-	cfg.BuiltinPrompt = service.IQDetectionPromptForBenchmark(cfg.BenchmarkType)
-	cfg.BuiltinPrompts = service.BuiltinIQDetectionPrompts()
-	return &cfg, true, nil
+	return cfg, true, nil
 }
 
 func marshalIQGroupModels(groupModels map[int64]string) []byte {
@@ -323,7 +246,9 @@ func (r *iqDetectionRepository) CreateRun(ctx context.Context, run *service.IQDe
 	}
 	run.BenchmarkType = service.NormalizeIQBenchmarkType(run.BenchmarkType)
 
+	// 单样本隔离在探针结束后立即生效，汇总批次落库时再原子关联本次的记录。
 	err = r.db.QueryRowContext(ctx, `
+		WITH saved_run AS (
 		INSERT INTO iq_detection_runs (
 			group_id, group_name, platform, trigger_type, benchmark_type,
 			requested_model, reasoning_effort,
@@ -341,7 +266,13 @@ func (r *iqDetectionRepository) CreateRun(ctx context.Context, run *service.IQDe
 			$19, $20, $21,
 			$22, $23
 		)
-		RETURNING id, created_at`,
+		RETURNING id, created_at
+		), linked AS (
+		    UPDATE iq_detection_quarantine_logs
+		    SET run_id = (SELECT id FROM saved_run)
+		    WHERE id = ANY($24::bigint[]) AND run_id IS NULL
+		)
+		SELECT id, created_at FROM saved_run`,
 		run.GroupID,
 		run.GroupName,
 		run.Platform,
@@ -365,6 +296,7 @@ func (r *iqDetectionRepository) CreateRun(ctx context.Context, run *service.IQDe
 		samplesBytes,
 		run.StartedAt.UTC(),
 		run.CompletedAt.UTC(),
+		pq.Array(run.QuarantineLogIDs),
 	).Scan(&run.ID, &run.CreatedAt)
 	if err != nil {
 		return fmt.Errorf("insert iq detection run: %w", err)

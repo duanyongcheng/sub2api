@@ -77,6 +77,12 @@ type IQDetectionConfig struct {
 	UpdatedBy       *int64             `json:"updated_by"`
 	BuiltinPrompt   string             `json:"builtin_prompt"`
 	BuiltinPrompts  map[string]string  `json:"builtin_prompts,omitempty"`
+
+	AutoQuarantineEnabled     bool   `json:"auto_quarantine_enabled"`
+	QuarantineGroupID         *int64 `json:"quarantine_group_id"`
+	RecoveryGroupID           *int64 `json:"recovery_group_id"`
+	QuarantineDurationMinutes int    `json:"quarantine_duration_minutes"`
+	QuarantineMinAvailable    int    `json:"quarantine_min_available"`
 }
 
 // IQDetectionSample 单次抽检请求样本明细。
@@ -125,6 +131,7 @@ type IQDetectionRun struct {
 	AnswerPreview      string              `json:"answer_preview"`
 	ErrorMessage       string              `json:"error_message"`
 	Samples            []IQDetectionSample `json:"samples"`
+	QuarantineLogIDs   []int64             `json:"-"`
 	StartedAt          time.Time           `json:"started_at"`
 	CompletedAt        time.Time           `json:"completed_at"`
 	CreatedAt          time.Time           `json:"created_at"`
@@ -147,13 +154,14 @@ type IQDetectionGroupStatus struct {
 
 // IQDetectionOverviewSummary 管理端概览指标卡片汇总。
 type IQDetectionOverviewSummary struct {
-	ConfiguredCount int `json:"configured_count"`
-	TestedCount     int `json:"tested_count"`
-	NormalCount     int `json:"normal_count"`
-	WarningCount    int `json:"warning_count"`
-	DegradedCount   int `json:"degraded_count"`
-	ErrorCount      int `json:"error_count"`
-	UntestedCount   int `json:"untested_count"`
+	QuarantinedCount int64 `json:"quarantined_count"`
+	ConfiguredCount  int   `json:"configured_count"`
+	TestedCount      int   `json:"tested_count"`
+	NormalCount      int   `json:"normal_count"`
+	WarningCount     int   `json:"warning_count"`
+	DegradedCount    int   `json:"degraded_count"`
+	ErrorCount       int   `json:"error_count"`
+	UntestedCount    int   `json:"untested_count"`
 }
 
 // IQDetectionOverview 概览页完整返回结构。
@@ -195,6 +203,7 @@ type IQDetectionRunBatchResult struct {
 
 // IQDetectionRepository 智商检测持久化接口（由 repository 层实现，不引入 ent/redis）。
 type IQDetectionRepository interface {
+	IQDetectionQuarantineRepository
 	GetConfig(ctx context.Context) (*IQDetectionConfig, error)
 	UpdateConfig(ctx context.Context, cfg IQDetectionConfig, expectedVersion int64) (*IQDetectionConfig, error)
 	ClaimScheduledWindow(ctx context.Context, now time.Time) (*IQDetectionConfig, bool, error)
@@ -236,6 +245,9 @@ func DefaultIQDetectionConfig() IQDetectionConfig {
 		TestsPerGroup:   IQDetectionDefaultTestsPerGroup,
 		BuiltinPrompt:   IQDetectionCandyPrompt,
 		BuiltinPrompts:  BuiltinIQDetectionPrompts(),
+
+		QuarantineDurationMinutes: IQDetectionDefaultQuarantineDurationMinutes,
+		QuarantineMinAvailable:    IQDetectionDefaultQuarantineMinAvailable,
 	}
 }
 
@@ -283,6 +295,9 @@ func NormalizeAndValidateIQDetectionConfig(input IQDetectionConfig) (IQDetection
 	}
 
 	cfg.GroupIDs = deduplicatePositiveInt64s(cfg.GroupIDs)
+	if err := normalizeIQQuarantineConfig(&cfg); err != nil {
+		return cfg, err
+	}
 	groupModels, err := NormalizeIQGroupModels(cfg.GroupModels)
 	if err != nil {
 		return cfg, err
@@ -409,6 +424,8 @@ type IQDetectionService struct {
 	groupRepo   GroupRepository
 	accountRepo AccountRepository
 	prober      IQDetectionProber
+	settings    *SettingService
+	pricing     accountModelPricingLookup
 
 	inFlightMu sync.Mutex
 	inFlight   map[iqInFlightKey]struct{}
@@ -473,6 +490,9 @@ func (s *IQDetectionService) UpdateConfig(
 	}
 	normalized, err := NormalizeAndValidateIQDetectionConfig(input)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.validateIQQuarantineGroups(ctx, &normalized); err != nil {
 		return nil, err
 	}
 
@@ -552,6 +572,11 @@ func (s *IQDetectionService) GetOverview(ctx context.Context) (*IQDetectionOverv
 		return nil, err
 	}
 
+	// 先记录正在执行的任务，避免查询历史期间刚完成的任务被显示成“已完成、旧结果”。
+	inFlight := make(map[int64][]string, len(cfg.GroupIDs))
+	for _, gid := range cfg.GroupIDs {
+		inFlight[gid] = s.groupInFlightBenchmarks(gid)
+	}
 	latestByBench, err := s.repo.GetLatestRunsByGroupAndBenchmark(ctx, cfg.GroupIDs)
 	if err != nil {
 		return nil, err
@@ -560,6 +585,10 @@ func (s *IQDetectionService) GetOverview(ctx context.Context) (*IQDetectionOverv
 	groups := make([]IQDetectionGroupStatus, 0, len(cfg.GroupIDs))
 	summary := IQDetectionOverviewSummary{
 		ConfiguredCount: len(cfg.GroupIDs),
+	}
+	summary.QuarantinedCount, err = s.repo.CountQuarantinedAccounts(ctx)
+	if err != nil {
+		return nil, err
 	}
 
 	for _, gid := range cfg.GroupIDs {
@@ -595,7 +624,7 @@ func (s *IQDetectionService) GetOverview(ctx context.Context) (*IQDetectionOverv
 			}
 		}
 
-		inFlightBenchmarks := s.groupInFlightBenchmarks(gid)
+		inFlightBenchmarks := inFlight[gid]
 		item := IQDetectionGroupStatus{
 			GroupID:               gid,
 			GroupName:             fmt.Sprintf("#%d", gid),
@@ -714,6 +743,11 @@ func (s *IQDetectionService) prepareManualRun(ctx context.Context, input IQDetec
 		return nil, err
 	}
 
+	for _, id := range input.GroupIDs {
+		if id <= 0 {
+			return nil, fmt.Errorf("%w: group_ids must be positive", ErrIQDetectionInvalidConfig)
+		}
+	}
 	targetGroupIDs := deduplicatePositiveInt64s(input.GroupIDs)
 	if len(targetGroupIDs) == 0 {
 		targetGroupIDs = cfg.GroupIDs
@@ -981,10 +1015,12 @@ func (s *IQDetectionService) runClaimedTasks(
 			}()
 			effectiveRounds := EffectiveTestsPerGroupForBenchmark(tk.benchmarkType, testsPerGroup)
 			run := s.probeSingleGroup(ctx, cfg, tk.groupID, tk.benchmarkType, overrideModel, effort, effectiveRounds, triggerType)
-			if s.repo != nil && !s.isShuttingDown() {
+			if s.repo != nil && (!s.isShuttingDown() || len(run.QuarantineLogIDs) > 0) {
 				persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 				if createErr := s.repo.CreateRun(persistCtx, &run); createErr == nil {
 					_ = s.repo.PruneGroupRuns(persistCtx, tk.groupID, IQDetectionMaxRetentionPerGroup)
+				} else {
+					logger.LegacyPrintf("service.iq_detection", "save run group=%d benchmark=%s: %v", tk.groupID, tk.benchmarkType, createErr)
 				}
 				persistCancel()
 			}
@@ -1137,8 +1173,29 @@ func (s *IQDetectionService) probeSingleGroup(
 		probeTimeout = IQDetectionPelicanSingleProbeTimeout
 	}
 
-	for i := 0; i < testsPerGroup; i++ {
-		account := eligible[i%len(eligible)]
+	ctx = withOpenAIQuotaAutoPauseSettings(ctx, s.settings.GetOpenAIQuotaAutoPauseSettings(ctx))
+	thresholds := s.settings.GetAccountSchedulingThresholds(ctx)
+	next := 0
+	for len(samples) < testsPerGroup && len(eligible) > 0 {
+		if ctx.Err() != nil {
+			break
+		}
+		next %= len(eligible)
+		account := eligible[next]
+		if cfg.AutoQuarantineEnabled {
+			// 多题型或多分组可能同时抽到同一账号。上一个样本执行期间，账号可能已被移出。
+			current, err := s.accountRepo.GetByID(ctx, account.ID)
+			if err != nil {
+				run.ErrorMessage = fmt.Sprintf("复核抽检账号 #%d 失败: %v", account.ID, err)
+				break
+			}
+			if current == nil || current.Platform != group.Platform || !containsInt64(current.GroupIDs, groupID) ||
+				!IQDetectionAccountAvailable(ctx, current, group, thresholds) {
+				eligible = append(eligible[:next], eligible[next+1:]...)
+				continue
+			}
+			account = *current
+		}
 		sampleStart := time.Now()
 		probeCtx, cancel := context.WithTimeout(ctx, probeTimeout)
 		probeRes, probeErr := s.prober.ProbeAccount(probeCtx, &account, model, effort, prompt)
@@ -1149,76 +1206,87 @@ func (s *IQDetectionService) probeSingleGroup(
 		}
 
 		sample := IQDetectionSample{
-			RunIndex:    i + 1,
+			RunIndex:    len(samples) + 1,
 			AccountID:   account.ID,
 			AccountName: account.Name,
 			AccountType: account.Type,
 			LatencyMs:   latencyMs,
 		}
 
+		var rawAnswer string
+		if probeRes != nil {
+			rawAnswer = strings.TrimSpace(strings.ReplaceAll(probeRes.AnswerText, "\x00", ""))
+		}
+		if probeErr == nil && rawAnswer == "" {
+			probeErr = errors.New("上游未返回可评分的回答")
+		}
 		if probeErr != nil {
-			sample.ErrorMessage = probeErr.Error()
+			sample.ErrorMessage = strings.ReplaceAll(probeErr.Error(), "\x00", "")
 			if firstErrorMsg == "" {
 				firstErrorMsg = sample.ErrorMessage
 			}
-			samples = append(samples, sample)
-			continue
-		}
-
-		sample.Graded = true
-		sample.Protocol = probeRes.Protocol
-		sample.InputTokens = probeRes.InputTokens
-		sample.OutputTokens = probeRes.OutputTokens
-		sample.ReasoningTokens = probeRes.ReasoningTokens
-		sample.ResponseModel = probeRes.ResponseModel
-		rawAnswer := strings.TrimSpace(probeRes.AnswerText)
-		sample.TPS = computeSampleTPS(sample.OutputTokens, sample.ReasoningTokens, sample.LatencyMs)
-
-		if benchmarkType == IQBenchmarkPelicanSVG {
-			eval, artifactHTML := EvaluatePelicanSVG(rawAnswer)
-			sample.Score = eval.Score
-			sample.PelicanEval = &eval
-			sample.ArtifactHTML = artifactHTML
-			sample.OK = eval.Score >= IQPelicanPassScore && eval.HasSVG && eval.HasAnimation && eval.OfflineCompliant
-			if artifactHTML != "" {
-				// 避免在 AnswerText 与 ArtifactHTML 中重复保存几十 KB 的 HTML 源码
-				sample.AnswerText = formatPelicanAnswerSummary(eval)
-			} else {
-				sample.AnswerText = truncateRunes(rawAnswer, 2000)
-			}
-			totalScore += eval.Score
-			if firstAnswerPreview == "" {
-				firstAnswerPreview = formatPelicanAnswerSummary(eval)
-			}
 		} else {
-			sample.AnswerText = rawAnswer
-			sample.OK = MatchStandaloneNumber(sample.AnswerText, IQDetectionCandyExpectedAnswer)
+			sample.Graded = true
+			sample.Protocol = probeRes.Protocol
+			sample.InputTokens = probeRes.InputTokens
+			sample.OutputTokens = probeRes.OutputTokens
+			sample.ReasoningTokens = probeRes.ReasoningTokens
+			sample.ResponseModel = strings.ReplaceAll(probeRes.ResponseModel, "\x00", "")
+			sample.TPS = computeSampleTPS(sample.OutputTokens, sample.ReasoningTokens, sample.LatencyMs)
+
+			if benchmarkType == IQBenchmarkPelicanSVG {
+				eval, artifactHTML := EvaluatePelicanSVG(rawAnswer)
+				sample.Score = eval.Score
+				sample.PelicanEval = &eval
+				sample.ArtifactHTML = artifactHTML
+				sample.OK = eval.Score >= IQPelicanPassScore && eval.HasSVG && eval.HasAnimation && eval.OfflineCompliant
+				if artifactHTML != "" {
+					// 避免在 AnswerText 与 ArtifactHTML 中重复保存几十 KB 的 HTML 源码
+					sample.AnswerText = formatPelicanAnswerSummary(eval)
+				} else {
+					sample.AnswerText = truncateRunes(rawAnswer, 2000)
+				}
+				totalScore += eval.Score
+				if firstAnswerPreview == "" {
+					firstAnswerPreview = formatPelicanAnswerSummary(eval)
+				}
+			} else {
+				sample.AnswerText = rawAnswer
+				sample.OK = MatchStandaloneNumber(sample.AnswerText, IQDetectionCandyExpectedAnswer)
+				if sample.OK {
+					sample.Score = 100
+					totalScore += 100
+				}
+				if firstAnswerPreview == "" && sample.AnswerText != "" {
+					firstAnswerPreview = truncateRunes(sample.AnswerText, IQDetectionMaxAnswerPreviewRune)
+				}
+			}
+
+			gradedCount++
 			if sample.OK {
-				sample.Score = 100
-				totalScore += 100
+				correctCount++
 			}
-			if firstAnswerPreview == "" && sample.AnswerText != "" {
-				firstAnswerPreview = truncateRunes(sample.AnswerText, IQDetectionMaxAnswerPreviewRune)
+			totalInputTokens += sample.InputTokens
+			totalOutputTokens += sample.OutputTokens
+			totalReasonTokens += sample.ReasoningTokens
+			totalLatencyMs += sample.LatencyMs
+			totalTPS += sample.TPS
+
+			if firstResponseModel == "" && sample.ResponseModel != "" {
+				firstResponseModel = sample.ResponseModel
 			}
-		}
-
-		gradedCount++
-		if sample.OK {
-			correctCount++
-		}
-		totalInputTokens += sample.InputTokens
-		totalOutputTokens += sample.OutputTokens
-		totalReasonTokens += sample.ReasoningTokens
-		totalLatencyMs += sample.LatencyMs
-		totalTPS += sample.TPS
-
-		if firstResponseModel == "" && sample.ResponseModel != "" {
-			firstResponseModel = sample.ResponseModel
 		}
 
 		samples = append(samples, sample)
+		if s.quarantineIQSample(ctx, cfg, &run, sample, probeErr) {
+			// 保留下一位候选的位置，避免小池多轮抽检重复使用刚刚停调的账号。
+			eligible = append(eligible[:next], eligible[next+1:]...)
+		} else {
+			next++
+		}
 	}
 
+	run.TestsCount = len(samples)
 	run.Samples = samples
 	run.GradedCount = gradedCount
 	run.CorrectCount = correctCount
@@ -1233,7 +1301,12 @@ func (s *IQDetectionService) probeSingleGroup(
 		run.AvgLatencyMs = int(math.Round(float64(totalLatencyMs) / float64(gradedCount)))
 		run.AvgTPS = math.Round((totalTPS/float64(gradedCount))*10) / 10
 	} else {
-		run.ErrorMessage = firstErrorMsg
+		if run.ErrorMessage == "" {
+			run.ErrorMessage = firstErrorMsg
+		}
+		if run.ErrorMessage == "" && len(samples) == 0 {
+			run.ErrorMessage = "候选账号已移组或暂停调度"
+		}
 	}
 
 	if benchmarkType == IQBenchmarkPelicanSVG {
@@ -1242,8 +1315,8 @@ func (s *IQDetectionService) probeSingleGroup(
 		run.Verdict = EvaluateIQDetectionVerdict(gradedCount, correctCount)
 	}
 
-	if run.ErrorMessage == "" && firstErrorMsg != "" && gradedCount < testsPerGroup {
-		run.ErrorMessage = fmt.Sprintf("部分样本请求异常（%d/%d 失败）：%s", testsPerGroup-gradedCount, testsPerGroup, firstErrorMsg)
+	if run.ErrorMessage == "" && firstErrorMsg != "" && gradedCount < run.TestsCount {
+		run.ErrorMessage = fmt.Sprintf("部分样本请求异常（%d/%d 失败）：%s", run.TestsCount-gradedCount, run.TestsCount, firstErrorMsg)
 	}
 
 	run.CompletedAt = time.Now()
@@ -1279,15 +1352,11 @@ func (s *IQDetectionService) listEligibleGroupAccounts(ctx context.Context, grou
 		return nil, err
 	}
 	trimmedModel := strings.TrimSpace(model)
+	ctx = withOpenAIQuotaAutoPauseSettings(ctx, s.settings.GetOpenAIQuotaAutoPauseSettings(ctx))
+	thresholds := s.settings.GetAccountSchedulingThresholds(ctx)
 	eligible := make([]Account, 0, len(accounts))
 	for _, acc := range accounts {
-		if !acc.IsSchedulable() {
-			continue
-		}
-		if group.RequireOAuthOnly && strings.EqualFold(acc.Type, AccountTypeAPIKey) {
-			continue
-		}
-		if group.RequirePrivacySet && !acc.IsPrivacySet() {
+		if !IQDetectionAccountAvailable(ctx, &acc, group, thresholds) {
 			continue
 		}
 		if trimmedModel != "" {
