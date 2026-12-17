@@ -22,7 +22,15 @@ export interface IQDetectionPelicanEval {
   issues?: string[]
 }
 
-export interface IQDetectionConfig {
+export interface IQDetectionQuarantineConfig {
+  auto_quarantine_enabled: boolean
+  quarantine_group_id: number | null
+  recovery_group_id: number | null
+  quarantine_duration_minutes: number
+  quarantine_min_available: number
+}
+
+export interface IQDetectionConfig extends IQDetectionQuarantineConfig {
   version: number
   enabled: boolean
   interval_minutes: IQDetectionIntervalMinutes
@@ -43,6 +51,47 @@ export interface IQDetectionConfig {
   updated_by: number | null
   builtin_prompt: string
   builtin_prompts?: Record<string, string>
+}
+
+/** On PUT, omitting a setting preserves it. An explicit null clears a group ID. */
+export type IQDetectionConfigUpdate = Omit<IQDetectionConfig, keyof IQDetectionQuarantineConfig> &
+  Partial<IQDetectionQuarantineConfig>
+
+export type IQDetectionQuarantineStatus =
+  | 'quarantined'
+  | 'recovered'
+  | 'skipped_low_capacity'
+  | 'cancelled'
+
+export type IQDetectionQuarantineReason = 'candy_failed' | 'overload_503' | 'manual_quarantine'
+
+export interface IQDetectionQuarantineLog {
+  id: number
+  account_id: number
+  account_name: string
+  platform: string
+  run_id: number | null
+  benchmark_type: IQDetectionBenchmarkType | ''
+  trigger_reason: IQDetectionQuarantineReason
+  reason_detail: string
+  original_group_ids: number[]
+  original_group_names: string[]
+  quarantine_group_id: number
+  quarantine_group_name: string
+  restored_group_ids: number[]
+  restored_group_names: string[]
+  status: IQDetectionQuarantineStatus
+  quarantined_at: string | null
+  recover_after: string | null
+  recovered_at: string | null
+  created_at: string | null
+}
+
+export interface IQDetectionQuarantineLogListParams {
+  page?: number
+  page_size?: number
+  status?: IQDetectionQuarantineStatus | ''
+  trigger_reason?: IQDetectionQuarantineReason | ''
 }
 
 export interface IQDetectionSample {
@@ -116,6 +165,7 @@ export interface IQDetectionOverviewSummary {
   degraded_count: number
   error_count: number
   untested_count: number
+  quarantined_count: number
 }
 
 export interface IQDetectionOverview {

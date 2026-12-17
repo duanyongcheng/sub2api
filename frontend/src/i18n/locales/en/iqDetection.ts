@@ -4,6 +4,7 @@ export default {
   tabs: {
     aria: 'IQ detection navigation tabs',
     overview: 'Overview',
+    quarantine: 'Quarantine log',
     settings: 'Configuration'
   },
   benchmark: {
@@ -60,7 +61,7 @@ export default {
   },
   overview: {
     groupsTitle: 'Configured Group Status',
-    groupsSubtitle: 'Samples schedulable accounts per configured group without sweeping the entire pool or mutating account scheduling state.',
+    groupsSubtitle: 'Samples accounts in configured groups. Automatic quarantine pauses scheduling for accounts that meet the quarantine criteria.',
     emptyTitle: 'No groups configured for IQ detection yet',
     emptyDescription: 'Switch to the Configuration tab to select provider groups and configure per-group probe models and benchmarks, then save and run a one-click probe.',
     colGroup: 'Group',
@@ -150,6 +151,49 @@ export default {
     colPreview: 'Answer Preview / Diagnostics',
     colActions: 'Actions'
   },
+  quarantine: {
+    title: 'Automatic quarantine and recovery',
+    enable: 'Move accounts to quarantine automatically',
+    hint: 'If a sampled account fails Candy Logic or encounters upstream overload (503 or 529), manual and scheduled checks can move it to a quarantine group on the same platform and pause scheduling.',
+    group: 'Quarantine group',
+    groupHint: 'Inactive groups are eligible. The quarantine group must be separate from the groups being tested.',
+    groupRequired: 'Select an eligible quarantine group.',
+    recovery: 'Fallback recovery group (optional)',
+    recoveryHint: 'Accounts return to their original groups first. This active group on the same platform takes over if all original groups were deleted or an administrator manually quarantined and paused the account for the full duration.',
+    recoveryInvalid: 'Select another active group on the same platform or choose None to clear the selection.',
+    minimum: 'Minimum available accounts',
+    minimumHint: 'Skip quarantine if any active source group has this many available accounts or fewer. The default is 10. Set 0 to disable this limit.',
+    duration: 'Quarantine duration (minutes)',
+    durationHint: 'Enter 15–1440 minutes. The default is 180 minutes (3 hours). Recovery checks continue for existing quarantines after you turn this off.',
+    rangeError: 'Enter a whole number from {min} to {max}.',
+    count: 'Accounts currently in quarantine: {count}',
+    allStatuses: 'All statuses',
+    allReasons: 'All triggers',
+    reason: 'Trigger',
+    statuses: {
+      quarantined: 'Quarantined',
+      recovered: 'Auto-recovered',
+      skipped_low_capacity: 'Skipped for capacity',
+      cancelled: 'Recovery cancelled'
+    },
+    reasons: {
+      candy_failed: 'Candy Logic failed',
+      overload_503: 'Upstream overload / 503',
+      manual_quarantine: 'Manual quarantine'
+    },
+    original: 'Original',
+    target: 'Target group',
+    isolation: 'Quarantine',
+    restored: 'Restored to',
+    startedAt: 'Quarantined',
+    expectedAt: 'Expected',
+    plannedAt: 'Planned',
+    recoveredAt: 'Recovered',
+    skippedAt: 'Skipped',
+    empty: 'No matching quarantine records',
+    failed: 'Could not load the quarantine log. Select Refresh to try again.',
+    stale: 'Refresh failed. Showing the last available quarantine records.'
+  },
   settings: {
     title: 'IQ Detection Scope & Parameters',
     description: 'Select provider groups with independent per-group probe models and benchmarks, and configure shared reasoning effort and scheduled patrol.',
@@ -158,7 +202,8 @@ export default {
     saveAndRun: 'Save & Probe Now',
     saving: 'Saving...',
     savedSuccess: 'IQ detection configuration saved',
-    conflictError: 'Configuration was updated by another administrator. Latest settings have been reloaded.',
+    conflictError: 'Another administrator updated the configuration. Your draft is still here. Reloading will discard unsaved changes.',
+    reloadConfig: 'Discard draft and reload',
     groupsSectionTitle: 'Target Groups, Models & Benchmarks',
     groupsSectionHint: 'Supports all concrete generative LLM platforms (excludes Composite and TypeSafe). Configure dedicated probe models and benchmarks on each selected group without writing billing logs.',
     platformFilterAll: 'All Platforms',
@@ -208,7 +253,7 @@ export default {
     methodologyBullet3: 'Authentic multi-platform parity: OpenAI, Anthropic, Gemini, Antigravity, Grok, and multi-protocol providers use native outbound protocols without billing or circuit-breaker side effects.',
     pelicanMethodologyBullet1: 'Structural & animation scoring (0-100): evaluates HTML/SVG completeness, offline compliance, primitive richness, Bezier curves, animation drivers, and wheel geometry.',
     pelicanMethodologyBullet2: 'Isolated live gallery preview: renders each group output inside an offline sandboxed iframe without same-origin access.',
-    pelicanMethodologyBullet3: 'Non-destructive diagnostics: Pelican SVG outputs typically consume 2000-6000 tokens; recommended for manual deep checks or low-frequency patrols.',
+    pelicanMethodologyBullet3: 'Pelican SVG outputs typically consume 2000-6000 tokens. Use it for manual checks or low-frequency patrols.',
     userVisibleSectionTitle: 'Visible to users',
     userVisibleSectionHint: 'When on, signed-in users get a read-only “Model IQ checks” page in their sidebar showing verdicts, trends and Pelican artwork for the groups they can use. Accounts, error details, token usage and raw answers are never shown. Off by default.',
     userVisibleLabel: 'Show IQ detection results to users',

@@ -15,34 +15,41 @@
       <div
         class="flex flex-wrap items-center justify-between gap-2.5"
       >
-        <div class="flex flex-wrap items-center gap-2">
+        <div class="flex min-w-0 flex-wrap items-center gap-2">
           <!-- Segmented View Switcher -->
           <div
-            class="seg"
+            class="seg w-full min-w-0 sm:w-auto"
             role="tablist"
             :aria-label="t('iqDetection.tabs.aria')"
           >
             <button
+              v-for="(tab, index) in tabs"
+              :id="`iq-tab-${tab}`"
+              :key="tab"
               type="button"
               role="tab"
-              data-testid="iq-tab-overview"
-              :class="{ on: activeTab === 'overview' }"
-              :aria-selected="activeTab === 'overview'"
-              @click="setTab('overview')"
+              :data-testid="`iq-tab-${tab}`"
+              class="inline-flex min-w-0 grow flex-wrap items-center justify-center gap-x-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 max-sm:!h-auto max-sm:min-h-11 max-sm:!px-1.5"
+              :class="{ on: activeTab === tab }"
+              :aria-selected="activeTab === tab"
+              :aria-controls="`iq-panel-${tab}`"
+              :aria-describedby="tab === 'quarantine' ? 'iq-quarantine-summary' : undefined"
+              :tabindex="activeTab === tab ? 0 : -1"
+              @click="setTab(tab)"
+              @keydown="onTabKeydown($event, index)"
             >
-              {{ t('iqDetection.tabs.overview') }}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              data-testid="iq-tab-settings"
-              :class="{ on: activeTab === 'settings' }"
-              :aria-selected="activeTab === 'settings'"
-              @click="setTab('settings')"
-            >
-              {{ t('iqDetection.tabs.settings') }}
+              <span class="[overflow-wrap:anywhere]">{{ t(`iqDetection.tabs.${tab}`) }}</span>
+              <span
+                v-if="tab === 'quarantine' && quarantinedCount > 0"
+                class="rounded-full bg-amber-500/15 px-1.5 font-mono text-xs tabular-nums text-amber-800 dark:text-amber-200"
+                aria-hidden="true"
+                data-testid="iq-quarantine-count"
+              >{{ quarantinedCount }}</span>
             </button>
           </div>
+          <span id="iq-quarantine-summary" class="sr-only" role="status" aria-atomic="true">
+            {{ overview ? t('iqDetection.quarantine.count', { count: quarantinedCount }) : '' }}
+          </span>
 
           <!-- Saved Patrol & Default Benchmark Telemetry Pills -->
           <template v-if="overview?.config">
@@ -178,17 +185,42 @@
         </div>
       </div>
 
-      <!-- Settings Tab -->
-      <IQDetectionSettingsPanel
-        v-if="activeTab === 'settings'"
-        :initial-config="overview?.config ?? null"
-        :running="runningAll"
-        @saved="handleConfigSaved"
-        @saved-and-run="handleConfigSavedAndRun"
+      <div
+        v-show="activeTab === 'settings'"
+        id="iq-panel-settings"
+        role="tabpanel"
+        aria-labelledby="iq-tab-settings"
+      >
+        <KeepAlive>
+          <IQDetectionSettingsPanel
+            v-if="activeTab === 'settings'"
+            :initial-config="overview?.config ?? null"
+            :running="runningAll"
+            @saved="handleConfigSaved"
+            @saved-and-run="handleConfigSavedAndRun"
+          />
+        </KeepAlive>
+      </div>
+
+      <IQDetectionQuarantinePanel
+        v-show="activeTab === 'quarantine'"
+        id="iq-panel-quarantine"
+        ref="quarantinePanel"
+        role="tabpanel"
+        aria-labelledby="iq-tab-quarantine"
+        :active="activeTab === 'quarantine'"
+        @refresh="loadOverview"
       />
 
       <!-- Overview Tab -->
-      <template v-else>
+      <div
+        v-show="activeTab === 'overview'"
+        id="iq-panel-overview"
+        role="tabpanel"
+        aria-labelledby="iq-tab-overview"
+        class="flex min-w-0 flex-col gap-4"
+      >
+        <template v-if="activeTab === 'overview'">
         <!-- Band 1: Unified Hairline Summary Strip + Attached Benchmark Mismatch Triage Bar -->
         <section
           class="overflow-hidden rounded-card border border-edge bg-surface shadow-xs"
@@ -1327,7 +1359,8 @@
             />
           </div>
         </section>
-      </template>
+        </template>
+      </div>
     </div>
 
     <IQDetectionRunDetailDialog
@@ -1381,10 +1414,12 @@ import {
   verdictDotClasses
 } from './verdictMeta'
 import IQDetectionSettingsPanel from './IQDetectionSettingsPanel.vue'
+import IQDetectionQuarantinePanel from './IQDetectionQuarantinePanel.vue'
 import IQDetectionRunDetailDialog from './IQDetectionRunDetailDialog.vue'
 import IQDetectionPelicanGallery from './IQDetectionPelicanGallery.vue'
 
-type ActiveTab = 'overview' | 'settings'
+const tabs = ['overview', 'quarantine', 'settings'] as const
+type ActiveTab = (typeof tabs)[number]
 type ManualRunSelection = 'configured' | IQDetectionBenchmarkType | 'both'
 
 const { t } = useI18n()
@@ -1392,13 +1427,19 @@ const route = useRoute()
 const router = useRouter()
 const appStore = useAppStore()
 
-const activeTab = ref<ActiveTab>(route.query.tab === 'settings' ? 'settings' : 'overview')
+function resolveTab(tab: unknown): ActiveTab {
+  return tab === 'settings' || tab === 'quarantine' ? tab : 'overview'
+}
+
+const activeTab = ref<ActiveTab>(resolveTab(route.query.tab))
 const loadingOverview = ref(false)
 const loadingHistory = ref(false)
 const runningAll = ref(false)
 const runningGroupIds = ref<Set<number>>(new Set())
 
 const overview = ref<IQDetectionOverview | null>(null)
+const quarantinedCount = computed(() => overview.value?.summary.quarantined_count ?? 0)
+const quarantinePanel = ref<InstanceType<typeof IQDetectionQuarantinePanel> | null>(null)
 const historyRuns = ref<IQDetectionRun[]>([])
 const historyTotal = ref(0)
 const historyPage = ref(1)
@@ -1602,9 +1643,29 @@ let historyAbort: AbortController | null = null
 watch(
   () => route.query.tab,
   (tab) => {
-    activeTab.value = tab === 'settings' ? 'settings' : 'overview'
+    activeTab.value = resolveTab(tab)
   }
 )
+
+watch(activeTab, (tab) => {
+  if (tab === 'quarantine' && !loadingOverview.value) void loadOverview()
+  if (tab === 'overview') void loadHistory()
+  else historyAbort?.abort()
+})
+
+function onTabKeydown(event: KeyboardEvent, index: number) {
+  const positions: Record<string, number> = {
+    ArrowRight: (index + 1) % tabs.length,
+    ArrowLeft: (index + tabs.length - 1) % tabs.length,
+    Home: 0,
+    End: tabs.length - 1
+  }
+  const next = tabs[positions[event.key]]
+  if (!next) return
+  event.preventDefault()
+  setTab(next)
+  document.getElementById(`iq-tab-${next}`)?.focus()
+}
 
 function setTab(next: ActiveTab): void {
   activeTab.value = next
@@ -1884,12 +1945,14 @@ async function loadOverview(): Promise<void> {
   overviewAbort = controller
   loadingOverview.value = true
   try {
-    overview.value = await getIQDetectionOverview(controller.signal)
+    const data = await getIQDetectionOverview(controller.signal)
+    if (controller.signal.aborted || data.config.version < (overview.value?.config.version ?? 0)) return
+    overview.value = data
     if (!manualRunBenchmarkTouched.value) {
       manualRunBenchmark.value = 'configured'
     }
   } catch (err) {
-    if (!axios.isCancel(err)) {
+    if (!controller.signal.aborted && !axios.isCancel(err)) {
       appStore.showError(extractApiErrorMessage(err, t('common.unknownError')))
     }
   } finally {
@@ -1915,10 +1978,11 @@ async function loadHistory(): Promise<void> {
       },
       controller.signal
     )
+    if (controller.signal.aborted) return
     historyRuns.value = resp.items ?? []
     historyTotal.value = resp.total ?? 0
   } catch (err) {
-    if (!axios.isCancel(err)) {
+    if (!controller.signal.aborted && !axios.isCancel(err)) {
       appStore.showError(extractApiErrorMessage(err, t('common.unknownError')))
     }
   } finally {
@@ -1929,7 +1993,10 @@ async function loadHistory(): Promise<void> {
 }
 
 async function reloadAll(): Promise<void> {
-  await Promise.all([loadOverview(), loadHistory()])
+  await Promise.all([
+    loadOverview(),
+    activeTab.value === 'overview' ? loadHistory() : quarantinePanel.value?.refresh()
+  ])
 }
 
 function onFilterChange(): void {
@@ -2116,40 +2183,35 @@ function notifyBatchResult(executed: number, skipped: number, isAsync = false): 
 }
 
 const IN_FLIGHT_POLL_INTERVAL_MS = 3000
+const QUARANTINE_POLL_INTERVAL_MS = 60_000
 const pendingManualCompletionToast = ref(false)
-const observedBackendInFlight = ref(false)
-let inFlightPollTimer: ReturnType<typeof setInterval> | null = null
+const inFlight = computed(() => overview.value?.groups.some((group) => group.in_flight) ?? false)
+const pollInterval = computed(() => {
+  if (inFlight.value) return IN_FLIGHT_POLL_INTERVAL_MS
+  const needsRecoveryUpdates = activeTab.value === 'quarantine' ||
+    quarantinedCount.value > 0 || overview.value?.config.auto_quarantine_enabled
+  return needsRecoveryUpdates ? QUARANTINE_POLL_INTERVAL_MS : 0
+})
 
-function syncInFlightPolling(): void {
-  const anyBackendInFlight = (overview.value?.groups ?? []).some((g) => g.in_flight)
-  if (anyBackendInFlight) {
-    observedBackendInFlight.value = true
-    if (!inFlightPollTimer) {
-      inFlightPollTimer = setInterval(() => {
-        if (!loadingOverview.value && !loadingHistory.value) {
-          void reloadAll()
-        }
-      }, IN_FLIGHT_POLL_INTERVAL_MS)
-    }
-  } else {
-    if (inFlightPollTimer) {
-      clearInterval(inFlightPollTimer)
-      inFlightPollTimer = null
-    }
-    if (observedBackendInFlight.value && pendingManualCompletionToast.value) {
-      pendingManualCompletionToast.value = false
-      appStore.showSuccess(t('iqDetection.messages.backgroundRunCompleted'))
-    }
-    observedBackendInFlight.value = false
+watch(inFlight, (running) => {
+  if (!running && pendingManualCompletionToast.value) {
+    pendingManualCompletionToast.value = false
+    appStore.showSuccess(t('iqDetection.messages.backgroundRunCompleted'))
   }
-}
+})
 
 watch(
-  () => overview.value?.groups,
-  () => {
-    syncInFlightPolling()
+  pollInterval,
+  (interval, _, onCleanup) => {
+    if (!interval) return
+    const timer = setInterval(() => {
+      if (loadingOverview.value || loadingHistory.value) return
+      if (inFlight.value || activeTab.value === 'quarantine') void reloadAll()
+      else void loadOverview()
+    }, interval)
+    onCleanup(() => clearInterval(timer))
   },
-  { deep: true }
+  { immediate: true }
 )
 
 onMounted(() => {
@@ -2157,10 +2219,6 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
-  if (inFlightPollTimer) {
-    clearInterval(inFlightPollTimer)
-    inFlightPollTimer = null
-  }
   overviewAbort?.abort()
   historyAbort?.abort()
 })

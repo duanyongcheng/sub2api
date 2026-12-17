@@ -35,7 +35,7 @@
             type="button"
             class="btn btn-secondary btn-sm"
             data-testid="iq-save-and-run-btn"
-            :disabled="saving || running || draft.group_ids.length === 0"
+            :disabled="saveBlocked || running || draft.group_ids.length === 0"
             @click="handleSaveAndRun"
           >
             <Icon name="play" size="xs" />
@@ -45,17 +45,26 @@
             type="button"
             class="btn btn-primary btn-sm"
             data-testid="iq-save-config-btn"
-            :disabled="saving || !dirty"
+            :disabled="saveBlocked || !dirty"
             @click="handleSave"
           >
             <Icon name="check" size="sm" />
             {{ saving ? t('iqDetection.settings.saving') : t('iqDetection.settings.save') }}
           </button>
         </div>
+        <div v-if="conflict" class="strip strip-warn w-full text-xs" role="alert">
+          {{ t('iqDetection.settings.conflictError') }}
+          <button type="button" class="btn btn-secondary btn-sm" :disabled="loading" @click="loadConfig(true)">
+            {{ t('iqDetection.settings.reloadConfig') }}
+          </button>
+        </div>
       </div>
 
       <!-- Asymmetric 2-Column Workspace: Target Groups (Left) + Probe/Schedule/Methodology (Right) -->
-      <div class="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.18fr)_minmax(0,1fr)] xl:items-start">
+      <div
+        class="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.18fr)_minmax(0,1fr)] xl:items-start"
+        :inert="saving || (loading && conflict)"
+      >
         <!-- Left Column: Target Groups Multi-Select -->
         <div class="overflow-hidden rounded-card border border-edge bg-surface shadow-xs">
           <div class="border-b border-edge bg-surface-2 px-4 py-3 sm:px-5">
@@ -93,7 +102,7 @@
                 type="button"
                 class="btn btn-secondary btn-sm"
                 data-testid="iq-select-active-groups-btn"
-                :disabled="loadingGroups || filteredGroups.length === 0"
+                :disabled="!groupsReady || filteredGroups.length === 0"
                 @click="selectActiveGroups"
               >
                 {{ t('iqDetection.settings.selectActiveGroups') }}
@@ -200,7 +209,13 @@
           </div>
 
           <div class="max-h-[620px] overflow-y-auto p-4 sm:p-5">
-            <div v-if="loadingGroups" class="py-10 text-center text-xs text-ink-3">
+            <div v-if="groupsFailed" class="space-y-2 py-6 text-center text-xs text-ink-2" role="alert">
+              <p>{{ t('admin.groups.failedToLoad') }}</p>
+              <button type="button" class="btn btn-secondary btn-sm" @click="loadGroups">
+                {{ t('common.tryAgain') }}
+              </button>
+            </div>
+            <div v-else-if="loadingGroups" class="py-10 text-center text-xs text-ink-3">
               {{ t('iqDetection.settings.loadingGroups') }}
             </div>
             <div
@@ -245,6 +260,7 @@
                     class="mt-0.5 h-4 w-4 shrink-0 rounded border-edge-strong accent-primary-600"
                     :data-testid="`iq-group-checkbox-${group.id}`"
                     :checked="selectedSet.has(group.id)"
+                    :disabled="isReservedGroup(group.id)"
                     @change="toggleGroup(group.id, group.platform)"
                   />
                   <div class="min-w-0 flex-1">
@@ -282,6 +298,9 @@
                             total: group.account_count ?? 0
                           })
                         }}
+                      </span>
+                      <span v-if="isReservedGroup(group.id)" class="text-amber-700 dark:text-amber-300">
+                        {{ t('iqDetection.quarantine.group') }}
                       </span>
                     </div>
                   </div>
@@ -397,8 +416,7 @@
           </div>
         </div>
 
-        <!-- Right Column: Probe Parameters + Schedule + User Visibility + Methodology -->
-        <div class="space-y-4">
+        <div class="min-w-0 space-y-4">
           <!-- 2. Shared Probe Parameters -->
           <div class="divide-y divide-edge overflow-hidden rounded-card border border-edge bg-surface shadow-xs">
             <div class="bg-surface-2 px-4 py-3 sm:px-5">
@@ -516,7 +534,133 @@
             </div>
           </div>
 
-          <!-- 4. Read-only user page visibility -->
+          <section
+            aria-labelledby="iq-quarantine-heading"
+            class="overflow-hidden rounded-card border border-edge bg-surface shadow-xs"
+            data-testid="iq-quarantine-settings"
+          >
+            <div class="bg-surface-2 px-4 py-3 sm:px-5">
+              <h3 id="iq-quarantine-heading" class="text-[13.5px] font-semibold text-ink">
+                {{ t('iqDetection.quarantine.title') }}
+              </h3>
+              <p id="iq-quarantine-hint" class="mt-0.5 text-xs leading-relaxed text-ink-2">
+                {{ t('iqDetection.quarantine.hint') }}
+              </p>
+            </div>
+            <div class="space-y-3.5 border-t border-edge px-4 py-3.5 sm:px-5">
+              <div class="flex items-center justify-between gap-3">
+                <label for="iq-quarantine-toggle" class="cursor-pointer text-[13px] font-semibold text-ink">
+                  {{ t('iqDetection.quarantine.enable') }}
+                </label>
+                <Toggle
+                  id="iq-quarantine-toggle"
+                  data-testid="iq-quarantine-toggle"
+                  :model-value="draft.auto_quarantine_enabled"
+                  aria-describedby="iq-quarantine-hint"
+                  @update:model-value="toggleQuarantine"
+                />
+              </div>
+              <template v-if="draft.auto_quarantine_enabled">
+                <div class="space-y-1.5">
+                  <label for="iq-quarantine-group" class="text-xs font-semibold text-ink">
+                    {{ t('iqDetection.quarantine.group') }} · {{ t('common.required') }}
+                  </label>
+                  <Select
+                    id="iq-quarantine-group"
+                    data-testid="iq-quarantine-group"
+                    :model-value="draft.quarantine_group_id"
+                    :options="quarantineOptions"
+                    :disabled="!groupsReady"
+                    :error="invalidQuarantineGroup"
+                    :placeholder="t('common.selectOption')"
+                    :empty-text="t('common.noGroupsAvailable')"
+                    :aria-label="groupSelectLabel(t('iqDetection.quarantine.group'), quarantineGroup)"
+                    aria-describedby="iq-quarantine-group-hint"
+                    @update:model-value="setQuarantineGroup"
+                  />
+                  <p id="iq-quarantine-group-hint" class="text-xs leading-relaxed text-ink-2">
+                    {{ t('iqDetection.quarantine.groupHint') }}
+                    <span v-if="invalidQuarantineGroup" class="block text-red-700 dark:text-red-300" role="alert">
+                      {{ t('iqDetection.quarantine.groupRequired') }}
+                    </span>
+                  </p>
+                </div>
+                <div class="space-y-1.5">
+                  <label for="iq-recovery-group" class="text-xs font-semibold text-ink">
+                    {{ t('iqDetection.quarantine.recovery') }}
+                  </label>
+                  <Select
+                    id="iq-recovery-group"
+                    v-model="draft.recovery_group_id"
+                    data-testid="iq-recovery-group"
+                    :options="recoveryOptions"
+                    :disabled="!groupsReady || !quarantineGroup"
+                    :error="invalidRecoveryGroup"
+                    :aria-label="groupSelectLabel(t('iqDetection.quarantine.recovery'), recoveryGroup)"
+                    aria-describedby="iq-recovery-group-hint"
+                  />
+                  <p id="iq-recovery-group-hint" class="text-xs leading-relaxed text-ink-2">
+                    {{ t('iqDetection.quarantine.recoveryHint') }}
+                    <span v-if="invalidRecoveryGroup" class="block text-red-700 dark:text-red-300" role="alert">
+                      {{ t('iqDetection.quarantine.recoveryInvalid') }}
+                    </span>
+                  </p>
+                </div>
+                <div class="grid gap-x-3 gap-y-1.5 sm:grid-cols-2">
+                  <div class="grid gap-y-1.5 sm:row-span-3 sm:grid-rows-subgrid">
+                    <label for="iq-quarantine-min-available" class="block text-xs font-semibold text-ink">
+                      {{ t('iqDetection.quarantine.minimum') }}
+                    </label>
+                    <input
+                      id="iq-quarantine-min-available"
+                      v-model.number="draft.quarantine_min_available"
+                      data-testid="iq-quarantine-min-available"
+                      class="input font-mono tabular-nums"
+                      type="number"
+                      min="0"
+                      max="1000"
+                      step="1"
+                      required
+                      :aria-invalid="!validMinimum"
+                      aria-describedby="iq-quarantine-min-hint"
+                    />
+                    <p id="iq-quarantine-min-hint" class="text-xs leading-relaxed text-ink-2">
+                      {{ t('iqDetection.quarantine.minimumHint') }}
+                      <span v-if="!validMinimum" class="block text-red-700 dark:text-red-300" role="alert">
+                        {{ t('iqDetection.quarantine.rangeError', { min: 0, max: 1000 }) }}
+                      </span>
+                    </p>
+                  </div>
+                  <div class="mt-2 grid gap-y-1.5 sm:row-span-3 sm:mt-0 sm:grid-rows-subgrid">
+                    <label for="iq-quarantine-duration" class="block text-xs font-semibold text-ink">
+                      {{ t('iqDetection.quarantine.duration') }}
+                    </label>
+                    <input
+                      id="iq-quarantine-duration"
+                      v-model.number="draft.quarantine_duration_minutes"
+                      data-testid="iq-quarantine-duration"
+                      class="input font-mono tabular-nums"
+                      type="number"
+                      min="15"
+                      max="1440"
+                      step="1"
+                      required
+                      :aria-invalid="!validDuration"
+                      aria-describedby="iq-quarantine-duration-hint"
+                    />
+                    <p id="iq-quarantine-duration-hint" class="text-xs leading-relaxed text-ink-2">
+                      {{ t('iqDetection.quarantine.durationHint') }}
+                      <span v-if="!validDuration" class="block text-red-700 dark:text-red-300" role="alert">
+                        {{ t('iqDetection.quarantine.rangeError', { min: 15, max: 1440 }) }}
+                      </span>
+                    </p>
+                  </div>
+                </div>
+              </template>
+            </div>
+          </section>
+
+          <!-- Read-only user page visibility -->
           <div
             class="overflow-hidden rounded-card border border-edge bg-surface shadow-xs"
             data-testid="iq-user-visible-section"
@@ -615,16 +759,20 @@
         </div>
       </div>
     </template>
+    <button v-else type="button" class="btn btn-secondary" @click="loadConfig()">
+      {{ t('common.tryAgain') }}
+    </button>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onActivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import axios from 'axios'
 import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import Toggle from '@/components/common/Toggle.vue'
+import Select, { type SelectOption } from '@/components/common/Select.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { listPlatformIds } from '@/constants/platformCatalog'
 import { platformBadgeClass, platformLabel } from '@/utils/platformColors'
@@ -679,7 +827,10 @@ const appStore = useAppStore()
 
 const loading = ref(false)
 const saving = ref(false)
-const loadingGroups = ref(false)
+const conflict = ref(false)
+const loadingGroups = ref(true)
+const groupsFailed = ref(false)
+const groupsReady = computed(() => !loadingGroups.value && !groupsFailed.value)
 const showPromptPreview = ref(false)
 const groupSearch = ref('')
 const selectedPlatformFilter = ref('')
@@ -691,6 +842,7 @@ const catalogGroups = ref<AdminGroup[]>([])
 const previewBenchmark = ref<IQDetectionBenchmarkType>('candy_logic')
 
 let groupsAbortController: AbortController | null = null
+let configAbortController: AbortController | null = null
 
 function formatIntervalOption(mins: IQDetectionIntervalMinutes): string {
   if (mins < 60) {
@@ -735,7 +887,12 @@ function serializeComparable(cfg: IQDetectionConfig): string {
     model: cfg.model.trim(),
     reasoning_effort: cfg.reasoning_effort,
     tests_per_group: cfg.tests_per_group,
-    user_visible: cfg.user_visible === true
+    user_visible: cfg.user_visible === true,
+    auto_quarantine_enabled: cfg.auto_quarantine_enabled,
+    quarantine_group_id: cfg.quarantine_group_id,
+    recovery_group_id: cfg.recovery_group_id,
+    quarantine_duration_minutes: cfg.quarantine_duration_minutes,
+    quarantine_min_available: cfg.quarantine_min_available
   })
 }
 
@@ -778,8 +935,14 @@ function applyServerConfig(cfg: IQDetectionConfig) {
     group_ids: groupIds,
     group_models: clonedGroupModels,
     group_benchmarks: clonedGroupBenchmarks,
-    user_visible: cfg.user_visible === true
+    user_visible: cfg.user_visible === true,
+    auto_quarantine_enabled: cfg.auto_quarantine_enabled === true,
+    quarantine_group_id: cfg.quarantine_group_id ?? null,
+    recovery_group_id: cfg.recovery_group_id ?? null,
+    quarantine_duration_minutes: cfg.quarantine_duration_minutes ?? 180,
+    quarantine_min_available: cfg.quarantine_min_available ?? 10
   }
+  conflict.value = false
   draft.value = cloned
   savedUserVisible.value = cloned.user_visible === true
   previewBenchmark.value = unionBenchTypes[unionBenchTypes.length - 1] ?? 'candy_logic'
@@ -812,12 +975,80 @@ const activePromptPreview = computed(() => {
   return draft.value.builtin_prompt
 })
 
-const dirty = computed(() => {
-  if (!draft.value) return false
-  return serializeComparable(draft.value) !== savedSnapshot.value
-})
-
 const selectedSet = computed(() => new Set<number>(draft.value?.group_ids ?? []))
+
+const quarantineCandidates = computed(() =>
+  catalogGroups.value.filter((group) => !selectedSet.value.has(group.id))
+)
+const quarantineGroup = computed(() =>
+  quarantineCandidates.value.find((group) => group.id === draft.value?.quarantine_group_id)
+)
+const recoveryCandidates = computed(() => {
+  const target = quarantineGroup.value
+  if (!target) return []
+  return catalogGroups.value.filter((group) =>
+    group.status === 'active' && group.platform === target.platform && group.id !== target.id
+  )
+})
+const recoveryGroup = computed(() =>
+  recoveryCandidates.value.find((group) => group.id === draft.value?.recovery_group_id)
+)
+
+function groupOption(group: AdminGroup): SelectOption {
+  const status = group.status === 'active' ? '' : ' · ' + t('iqDetection.groupStatus.inactive')
+  return { value: group.id, label: `${platformLabel(group.platform)} · ${group.name} #${group.id}${status}` }
+}
+
+function groupSelectLabel(label: string, group?: AdminGroup): string {
+  return `${label}, ${group ? groupOption(group).label : t('common.none')}`
+}
+
+const quarantineOptions = computed(() => quarantineCandidates.value.map(groupOption))
+const recoveryOptions = computed(() => [
+  { value: null, label: t('common.none') },
+  ...recoveryCandidates.value.map(groupOption)
+])
+
+const invalidQuarantineGroup = computed(() => groupsReady.value && !quarantineGroup.value)
+const invalidRecoveryGroup = computed(() =>
+  groupsReady.value && !!quarantineGroup.value && draft.value?.recovery_group_id != null && !recoveryGroup.value
+)
+const validMinimum = computed(() => {
+  const value = draft.value?.quarantine_min_available
+  return value != null && Number.isInteger(value) && value >= 0 && value <= 1000
+})
+const validDuration = computed(() => {
+  const value = draft.value?.quarantine_duration_minutes
+  return value != null && Number.isInteger(value) && value >= 15 && value <= 1440
+})
+const saveBlocked = computed(() => {
+  if (saving.value || loading.value || conflict.value || !groupsReady.value) return true
+  if (!validMinimum.value || !validDuration.value) return true
+  return draft.value?.auto_quarantine_enabled === true &&
+    (invalidQuarantineGroup.value || invalidRecoveryGroup.value)
+})
+const dirty = computed(() =>
+  draft.value !== null && serializeComparable(draft.value) !== savedSnapshot.value
+)
+
+function toggleQuarantine(enabled: boolean) {
+  if (!draft.value) return
+  draft.value.auto_quarantine_enabled = enabled
+  if (!enabled) {
+    if (!validMinimum.value) draft.value.quarantine_min_available = 10
+    if (!validDuration.value) draft.value.quarantine_duration_minutes = 180
+  }
+}
+
+function setQuarantineGroup(value: SelectOption['value']) {
+  if (!draft.value) return
+  draft.value.quarantine_group_id = typeof value === 'number' ? value : null
+  if (!recoveryGroup.value) draft.value.recovery_group_id = null
+}
+
+function isReservedGroup(id: number): boolean {
+  return draft.value?.auto_quarantine_enabled === true && quarantineGroup.value?.id === id
+}
 
 const groupPlatformMap = computed(() => {
   const map = new Map<number, string>()
@@ -984,7 +1215,7 @@ function selectActiveGroups() {
   const modelMap = ensureGroupModelMap()
   const benchMap = ensureGroupBenchmarkMap()
   for (const g of filteredGroups.value) {
-    if (g.status === 'active') {
+    if (g.status === 'active' && !isReservedGroup(g.id)) {
       next.add(g.id)
       const key = String(g.id)
       if (!modelMap[key]?.trim()) {
@@ -1005,35 +1236,40 @@ function clearSelectedGroups() {
   syncDraftUnionBenchmarks()
 }
 
-async function loadConfig() {
+async function loadConfig(discardChanges = false) {
+  configAbortController?.abort()
+  const controller = new AbortController()
+  configAbortController = controller
   loading.value = true
   try {
-    const cfg = await getIQDetectionConfig()
-    applyServerConfig(cfg)
+    const cfg = await getIQDetectionConfig(controller.signal)
+    if (controller.signal.aborted || cfg.version < (draft.value?.version ?? 0)) return
+    if (discardChanges || !dirty.value) applyServerConfig(cfg)
   } catch (err) {
-    appStore.showError(extractApiErrorMessage(err))
+    if (!controller.signal.aborted) appStore.showError(extractApiErrorMessage(err))
   } finally {
-    loading.value = false
+    if (configAbortController === controller) loading.value = false
   }
 }
 
 async function loadGroups() {
   groupsAbortController?.abort()
-  groupsAbortController = new AbortController()
+  const controller = new AbortController()
+  groupsAbortController = controller
   loadingGroups.value = true
+  groupsFailed.value = false
   try {
-    catalogGroups.value = await fetchAllIQDetectionGroups(groupsAbortController.signal)
+    const groups = await fetchAllIQDetectionGroups(controller.signal)
+    if (!controller.signal.aborted) catalogGroups.value = groups
   } catch (err) {
-    if (!axios.isCancel(err)) {
-      appStore.showError(extractApiErrorMessage(err))
-    }
+    if (!controller.signal.aborted && !axios.isCancel(err)) groupsFailed.value = true
   } finally {
-    loadingGroups.value = false
+    if (groupsAbortController === controller) loadingGroups.value = false
   }
 }
 
 async function persistDraft(): Promise<IQDetectionConfig | null> {
-  if (!draft.value || saving.value) return null
+  if (!draft.value || saveBlocked.value) return null
   if (!dirty.value) {
     return draft.value
   }
@@ -1057,6 +1293,9 @@ async function persistDraft(): Promise<IQDetectionConfig | null> {
     })
     const payload: IQDetectionConfig = {
       ...draft.value,
+      // Disabled settings can still point to deleted groups or a newly selected probe target.
+      quarantine_group_id: quarantineGroup.value?.id ?? null,
+      recovery_group_id: recoveryGroup.value?.id ?? null,
       benchmark_types: unionBenchmarks,
       benchmark_type: unionBenchmarks[0],
       group_models: cleanGroupModels,
@@ -1068,9 +1307,11 @@ async function persistDraft(): Promise<IQDetectionConfig | null> {
     appStore.showSuccess(t('iqDetection.settings.savedSuccess'))
     return updated
   } catch (err) {
-    if (axios.isAxiosError(err) && err.response?.status === 409) {
-      appStore.showError(t('iqDetection.settings.conflictError'))
-      await loadConfig()
+    if (
+      (axios.isAxiosError(err) && err.response?.status === 409) ||
+      (err && typeof err === 'object' && 'status' in err && err.status === 409)
+    ) {
+      conflict.value = true
     } else {
       appStore.showError(extractApiErrorMessage(err))
     }
@@ -1099,7 +1340,7 @@ async function handleSaveAndRun() {
 watch(
   () => props.initialConfig,
   (next) => {
-    if (next && !dirty.value) {
+    if (next && !saving.value && !dirty.value && next.version >= (draft.value?.version ?? 0)) {
       applyServerConfig(next)
     }
   },
@@ -1113,7 +1354,12 @@ onMounted(() => {
   void loadGroups()
 })
 
+onActivated(() => {
+  if (!loadingGroups.value) void loadGroups()
+})
+
 onUnmounted(() => {
+  configAbortController?.abort()
   groupsAbortController?.abort()
 })
 </script>

@@ -36,6 +36,7 @@ const adminApiMocks = vi.hoisted(() => ({
   getIQDetectionConfig: vi.fn(),
   updateIQDetectionConfig: vi.fn(),
   getIQDetectionOverview: vi.fn(),
+  listIQDetectionQuarantineLogs: vi.fn(),
   listIQDetectionRuns: vi.fn(),
   runIQDetectionNow: vi.fn(),
   fetchAllIQDetectionGroups: vi.fn(),
@@ -221,10 +222,12 @@ describe('User IQ detection route & navigation boundary', () => {
       '../user/IQDetectionPublicGroupSheet.vue',
       '../user/IQDetectionPublicTrend.vue',
       '../user/IQDetectionPublicGallery.vue',
-      '../user/publicApi.ts'
+      '../user/publicApi.ts',
+      '../user/publicTypes.ts'
     ].map(read)
     for (const src of files) {
       expect(src).not.toMatch(/runIQDetectionNow|updateIQDetectionConfig|\/admin\/iq-detection/)
+      expect(src).not.toMatch(/quarantine|recovery_group_id|trigger_reason|reason_detail|restored_group_ids/i)
       expect(src).not.toMatch(/error_message|response_model|answer_preview|account_name|reasoning_tokens|output_tokens/)
       expect(src).not.toContain('allow-same-origin')
       expect(src).not.toContain('srcdoc')
@@ -247,6 +250,20 @@ describe('IQDetectionPublicView', () => {
         pages: 1
       })
     )
+  })
+
+  it('never requests or renders quarantine data on the read-only route', async () => {
+    publicApiMocks.getIQDetectionPublicOverview.mockResolvedValue({
+      ...sampleOverview(),
+      summary: { quarantined_count: 34 },
+      config: { auto_quarantine_enabled: true, quarantine_group_id: 15 },
+      quarantine_logs: [{ account_name: 'private-account', reason_detail: 'private-log' }]
+    })
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.text()).toContain('Codex Pro Pool')
+    expect(wrapper.html()).not.toMatch(/private-account|private-log|iq-quarantine|降智隔离/)
+    for (const method of Object.values(adminApiMocks)) expect(method).not.toHaveBeenCalled()
   })
 
   it('renders methodology, per-group results, trends and sandboxed artwork without any action controls', async () => {
@@ -557,6 +574,11 @@ describe('Admin "visible to users" switch', () => {
   const baseConfig = (): IQDetectionConfig => ({
     version: 3,
     enabled: false,
+    auto_quarantine_enabled: false,
+    quarantine_group_id: null,
+    recovery_group_id: null,
+    quarantine_duration_minutes: 180,
+    quarantine_min_available: 10,
     interval_minutes: 720,
     group_ids: [10],
     model: 'gpt-5.4',
