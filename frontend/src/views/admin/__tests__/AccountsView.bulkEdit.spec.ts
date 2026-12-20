@@ -1,9 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { config, flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 
 import AccountsView from '../AccountsView.vue'
-
-config.global.stubs.RouterLink = { template: '<a><slot /></a>' }
 
 const {
   listAccounts,
@@ -213,7 +211,7 @@ describe('admin AccountsView bulk edit scope', () => {
     expect(wrapper.get('[data-test="bulk-edit-modal"]').attributes('data-target-mode')).toBe('filtered')
   })
 
-  it('keeps created_at available in column settings while hiding it by default', async () => {
+  it('renders the created_at column by default', async () => {
     listAccounts.mockResolvedValue({
       items: [
         {
@@ -273,10 +271,7 @@ describe('admin AccountsView bulk edit scope', () => {
     await flushPromises()
 
     const columnKeys = wrapper.findAll('[data-test="column-key"]').map(node => node.text())
-    expect(columnKeys).not.toContain('created_at')
-    const toggle = wrapper.findAll('label').find(label => label.text() === 'admin.accounts.columns.createdAt')!
-    await toggle.get('input').setValue(true)
-    await flushPromises()
+    expect(columnKeys).toContain('created_at')
     const columns = wrapper.getComponent(DataTableStub).props('columns') as Array<{ key: string; label: string; sortable: boolean }>
     expect(columns.find(column => column.key === 'created_at')).toMatchObject({
       label: 'admin.accounts.columns.createdAt',
