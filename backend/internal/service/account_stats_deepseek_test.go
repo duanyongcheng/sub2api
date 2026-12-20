@@ -204,3 +204,46 @@ func TestApplyAccountStatsCost_DeepSeekEffectiveUpstreamModel(t *testing.T) {
 		})
 	}
 }
+
+func TestApplyAccountStatsCostWithTurns_DeepSeekMultiTurnContract(t *testing.T) {
+	turns := []OpenAIUsage{
+		{InputTokens: 1_100_000, CacheReadInputTokens: 600_000, OutputTokens: 500_000},
+		{InputTokens: 900_000, CacheReadInputTokens: 400_000, OutputTokens: 500_000},
+	}
+	offPeak := time.Date(2026, time.August, 24, 12, 0, 0, 0, time.UTC)
+	peak := time.Date(2026, time.August, 24, 1, 0, 0, 0, time.UTC)
+
+	t.Run("ungrouped_without_channel_uses_nominal_cny_card", func(t *testing.T) {
+		usageLog := &UsageLog{}
+		applyAccountStatsCostWithTurns(context.Background(), usageLog, nil, nil,
+			1, 0, "deepseek-flash", "deepseek-flash",
+			UsageTokens{InputTokens: 1_000_000, OutputTokens: 1_000_000, CacheReadTokens: 1_000_000},
+			turns, 999, offPeak, true, 1)
+		require.NotNil(t, usageLog.AccountStatsCost)
+		require.InDelta(t, 5.02, *usageLog.AccountStatsCost, 1e-12)
+	})
+
+	t.Run("peak_window_doubles_nominal_turn_sum", func(t *testing.T) {
+		usageLog := &UsageLog{}
+		applyAccountStatsCostWithTurns(context.Background(), usageLog, nil, nil,
+			1, 0, "deepseek-v4-pro-0813", "deepseek-v4-pro-0813",
+			UsageTokens{InputTokens: 1_000_000, OutputTokens: 1_000_000, CacheReadTokens: 1_000_000},
+			turns, 999, peak, true, 1)
+		require.NotNil(t, usageLog.AccountStatsCost)
+		require.InDelta(t, 36.30, *usageLog.AccountStatsCost, 1e-12)
+	})
+
+	t.Run("lookup_error_preserves_nil_fallback", func(t *testing.T) {
+		cs := newTestChannelService(&mockChannelRepository{
+			listAllFn: func(context.Context) ([]Channel, error) {
+				return nil, errors.New("channel lookup unavailable")
+			},
+		})
+		usageLog := &UsageLog{}
+		applyAccountStatsCostWithTurns(context.Background(), usageLog, cs, newTestBillingService(),
+			1, 10, "deepseek-flash", "deepseek-flash",
+			UsageTokens{InputTokens: 1_000_000, OutputTokens: 1_000_000, CacheReadTokens: 1_000_000},
+			turns, 999, offPeak, true, 1)
+		require.Nil(t, usageLog.AccountStatsCost)
+	})
+}

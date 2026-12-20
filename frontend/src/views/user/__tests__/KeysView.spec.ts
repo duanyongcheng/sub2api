@@ -40,7 +40,6 @@ const messages: Record<string, string> = {
   'keys.apiKey': 'API Key',
   'keys.allGroups': 'All Groups',
   'keys.allStatus': 'All Status',
-  'keys.allTab': 'All',
   'keys.columnSettings': 'Column Settings',
   'keys.createKey': 'Create API Key',
   'keys.created': 'Created',
@@ -144,6 +143,17 @@ const AppLayoutStub = {
   template: '<div><slot /></div>',
 }
 
+const TablePageLayoutStub = {
+  template: `
+    <div>
+      <slot name="filters" />
+      <slot name="actions" />
+      <slot name="table" />
+      <slot name="pagination" />
+    </div>
+  `,
+}
+
 const DataTableStub = {
   name: 'DataTable',
   props: { columns: Array, data: Array, selectedKeys: Array, selectable: Boolean, loading: Boolean },
@@ -163,7 +173,6 @@ const DataTableStub = {
           <slot name="cell-id" :value="row.id" :row="row" />
         </div>
         <slot name="cell-name" :value="row.name" :row="row" />
-        <slot name="cell-group" :row="row" />
         <slot name="cell-actions" :row="row" />
         <div data-test="current-concurrency">
           <slot name="cell-current_concurrency" :value="row.current_concurrency" :row="row" />
@@ -214,15 +223,12 @@ const IconStub = {
   template: '<span data-test="icon">{{ name }}</span>',
 }
 
-const mountView = async (options?: { flatTable?: boolean }) => {
-  if (options?.flatTable) {
-    localStorage.setItem('api-key-group-by', '0')
-    localStorage.setItem('api-key-view-mode', 'list')
-  }
+const mountView = async () => {
   const wrapper = mount(KeysView, {
     global: {
       stubs: {
         AppLayout: AppLayoutStub,
+        TablePageLayout: TablePageLayoutStub,
         DataTable: DataTableStub,
         Pagination: PaginationStub,
         BaseDialog: {
@@ -235,7 +241,6 @@ const mountView = async (options?: { flatTable?: boolean }) => {
         Select: SelectStub,
         SearchInput: SearchInputStub,
         Icon: IconStub,
-        PlatformIcon: true,
         UseKeyModal: true,
         BulkEditKeysModal: true,
         EndpointPopover: true,
@@ -264,7 +269,7 @@ const getButtonByText = (wrapper: VueWrapper, text: string) => {
   return button
 }
 
-describe('user KeysView redesigned workspace', () => {
+describe('user KeysView column settings', () => {
   beforeEach(() => {
     localStorage.clear()
 
@@ -295,89 +300,6 @@ describe('user KeysView redesigned workspace', () => {
     isCurrentStep.mockReturnValue(false)
   })
 
-  it('defaults to grouped hairline bands and switches between cards and flat sortable table with persistence', async () => {
-    const groupedKey: ApiKey = {
-      ...createApiKey(),
-      id: 10,
-      name: 'Codex Main',
-      group_id: 7,
-      group: {
-        id: 7,
-        name: 'OpenAI pro',
-        description: null,
-        platform: 'openai',
-        rate_multiplier: 0.3,
-        is_exclusive: false,
-        status: 'active',
-        subscription_type: 'standard',
-        daily_limit_usd: null,
-        weekly_limit_usd: null,
-        monthly_limit_usd: null,
-        image_price_1k: null,
-        image_price_2k: null,
-        image_price_4k: null,
-        claude_code_only: false,
-        fallback_group_id: null,
-        fallback_group_id_on_invalid_request: null,
-        model_routing: null,
-        model_routing_enabled: false,
-        mcp_xml_inject: false,
-        supported_model_scopes: null,
-        allow_messages_dispatch: false,
-        default_mapped_model: '',
-        messages_dispatch_model_config: { opus_mapped_model: '', sonnet_mapped_model: '', haiku_mapped_model: '', exact_model_mappings: {} },
-        require_tls_fingerprint: false,
-        created_at: '',
-        updated_at: '',
-      },
-    }
-    listKeys.mockResolvedValueOnce({ items: [groupedKey], total: 1, page: 1, page_size: 20, pages: 1 })
-    const wrapper = await mountView()
-
-    expect(wrapper.findAll('[data-test="key-group-band"]')).toHaveLength(1)
-    expect(wrapper.find('[data-test="key-band-row"]').exists()).toBe(true)
-    expect(wrapper.find('[data-test="keys-flat-table"]').exists()).toBe(false)
-
-    // Switch to Cards view
-    await wrapper.get('[data-test="view-mode-cards"]').trigger('click')
-    await nextTick()
-    expect(localStorage.getItem('api-key-view-mode')).toBe('cards')
-    expect(wrapper.findAll('[data-test="key-card"]')).toHaveLength(1)
-
-    // Switch back to List and disable grouping -> Flat Sortable Table
-    await wrapper.get('[data-test="view-mode-list"]').trigger('click')
-    await wrapper.get('[data-test="toggle-group-by"]').trigger('click')
-    await nextTick()
-    expect(localStorage.getItem('api-key-group-by')).toBe('0')
-    expect(wrapper.find('[data-test="keys-flat-table"]').exists()).toBe(true)
-    wrapper.unmount()
-  })
-
-  it('filters by status tab and supports local quota-warning quick filter', async () => {
-    const healthy = { ...createApiKey(), id: 1, name: 'Healthy Key', quota: 10, quota_used: 2 }
-    const warning = { ...createApiKey(), id: 2, name: 'Near Limit Key', quota: 10, quota_used: 8.5 }
-    listKeys.mockResolvedValueOnce({ items: [healthy, warning], total: 2, page: 1, page_size: 20, pages: 1 })
-    const wrapper = await mountView()
-
-    expect(wrapper.findAll('[data-test="key-band-row"]')).toHaveLength(2)
-    await wrapper.get('[data-test="quota-warning-filter"]').trigger('click')
-    await nextTick()
-    expect(wrapper.findAll('[data-test="key-band-row"]')).toHaveLength(1)
-    expect(wrapper.text()).toContain('Near Limit Key')
-
-    // Clicking a status tab calls keysAPI.list with status filter
-    const inactiveTab = wrapper.findAll('[role="tab"]').find((tab) => tab.text().includes('Inactive'))!
-    await inactiveTab.trigger('click')
-    await flushPromises()
-    expect(listKeys).toHaveBeenLastCalledWith(
-      1,
-      20,
-      expect.objectContaining({ status: 'inactive' }),
-      expect.anything()
-    )
-    wrapper.unmount()
-  })
-
   it.each([
     { platform: 'openai', choice: 'codexHttp', app: 'codex', webSocket: false },
     { platform: 'openai', choice: 'codexWebSocket', app: 'codex', webSocket: true },
@@ -394,19 +316,14 @@ describe('user KeysView redesigned workspace', () => {
     const open = vi.spyOn(window, 'open').mockReturnValue(null)
 
     try {
-      const triggerImportFromMenu = async () => {
-        await wrapper.get('button[aria-haspopup="menu"]').trigger('click')
-        await nextTick()
-        await getButtonByText(wrapper, 'keys.importToCcSwitch').trigger('click')
-      }
-
-      await triggerImportFromMenu()
+      const importButton = getButtonByText(wrapper, 'keys.importToCcSwitch')
+      await importButton.trigger('click')
       expect(wrapper.find('[role="dialog"]').exists()).toBe(true)
       await wrapper.get('[data-test="close-dialog"]').trigger('click')
       expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
       expect(open).not.toHaveBeenCalled()
 
-      await triggerImportFromMenu()
+      await importButton.trigger('click')
       await getButtonByText(wrapper, `keys.ccsClientSelect.${choice}`).trigger('click')
       expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
       expect(open).toHaveBeenCalledTimes(1)
@@ -431,6 +348,52 @@ describe('user KeysView redesigned workspace', () => {
   })
 
   it.each([
+    { choice: 'claudeCode', app: 'claude' },
+    { choice: 'codexHttp', app: 'codex' },
+    { choice: 'geminiCli', app: 'gemini' },
+  ])('imports a composite key to CC Switch as $app after choosing $choice', async ({ choice, app }) => {
+    listKeys.mockResolvedValueOnce({
+      items: [{ ...createApiKey(), group_id: 1, group: { id: 1, name: 'Composite group', platform: 'composite' } }],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    const wrapper = await mountView()
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+
+    try {
+      await getButtonByText(wrapper, 'keys.importToCcSwitch').trigger('click')
+      expect(wrapper.find('[role="dialog"]').exists()).toBe(true)
+      expect(open).not.toHaveBeenCalled()
+      const dialogText = wrapper.get('[role="dialog"]').text()
+      expect(dialogText).toContain('keys.ccsClientSelect.claudeCode')
+      expect(dialogText).toContain('keys.ccsClientSelect.codexHttp')
+      expect(dialogText).toContain('keys.ccsClientSelect.geminiCli')
+      expect(dialogText).not.toContain('keys.ccsClientSelect.codexWebSocket')
+
+      await getButtonByText(wrapper, `keys.ccsClientSelect.${choice}`).trigger('click')
+      expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+      expect(open).toHaveBeenCalledTimes(1)
+      const params = new URL(open.mock.calls[0][0] as string).searchParams
+      expect(params.get('app')).toBe(app)
+
+      if (app === 'claude' || app === 'gemini') {
+        expect(params.get('endpoint')).toBe(window.location.origin)
+        expect(params.has('config')).toBe(false)
+      } else {
+        const { config } = JSON.parse(atob(params.get('config') || '')) as { config: string }
+        const [, provider] = config.split('[model_providers.sub2api]\n')
+        expect(provider).toContain('\nsupports_websockets = false\n')
+        expect(provider).toContain(`base_url = "${window.location.origin}"`)
+      }
+    } finally {
+      open.mockRestore()
+      wrapper.unmount()
+    }
+  })
+
+  it.each([
     { initialStatus: 'quota_exhausted', status: 'active', formStatus: 'active' },
     { initialStatus: 'inactive', status: 'inactive', formStatus: 'inactive' },
     { initialStatus: 'active', status: 'active', formStatus: 'inactive' },
@@ -441,7 +404,7 @@ describe('user KeysView redesigned workspace', () => {
     }
     listKeys.mockResolvedValueOnce({ items: [key], total: 1, page: 1, page_size: 20, pages: 1 })
     updateKey.mockResolvedValue({ ...key, status, quota_used: 0 })
-    const wrapper = await mountView({ flatTable: true })
+    const wrapper = await mountView()
     await getButtonByText(wrapper, 'common.edit').trigger('click')
     await wrapper.get('[data-tour="key-form-name"]').setValue('Unsaved name')
     const statusSelect = wrapper.findAllComponents({ name: 'Select' })
@@ -467,52 +430,28 @@ describe('user KeysView redesigned workspace', () => {
     wrapper.unmount()
   })
 
-  it('uses the default API key columns with low-frequency columns hidden in flat table mode', async () => {
-    const wrapper = await mountView({ flatTable: true })
+  it('uses the default API key columns with low-frequency columns hidden', async () => {
+    const wrapper = await mountView()
 
     expect(visibleColumnKeys(wrapper)).toEqual([
       'name',
+      'key',
       'group',
       'current_concurrency',
       'usage',
-      'rate_limit',
       'expires_at',
       'status',
-      'last_used_at',
+      'created_at',
       'actions',
     ])
-    expect(visibleColumnKeys(wrapper)).not.toContain('key')
-    expect(visibleColumnKeys(wrapper)).not.toContain('created_at')
+    expect(visibleColumnKeys(wrapper)).not.toContain('rate_limit')
+    expect(visibleColumnKeys(wrapper)).not.toContain('last_used_at')
     expect(visibleColumnKeys(wrapper)).not.toContain('last_used_ip')
     expect(visibleColumnKeys(wrapper)).not.toContain('id')
   })
 
-  it('requires confirmation before an inline group change and supports cancel', async () => {
-    getAvailableGroups.mockResolvedValue([{ id: 42, name: 'Target group', platform: 'openai', rate_multiplier: 0.8 }])
-    const wrapper = await mountView({ flatTable: true })
-    await wrapper.get('button[title="keys.clickToChangeGroup"]').trigger('click')
-    const option = wrapper.findComponent({ name: 'GroupOptionItem' }).element.closest('button')!
-    option.click()
-    await nextTick()
-    const confirmation = wrapper.findAllComponents({ name: 'ConfirmDialog' })
-      .find(dialog => dialog.props('title') === 'keys.confirmGroupChangeTitle')!
-    expect(confirmation.props('show')).toBe(true)
-    expect(updateKey).not.toHaveBeenCalled()
-    confirmation.vm.$emit('cancel')
-    await nextTick()
-    expect(confirmation.props('show')).toBe(false)
-    expect(updateKey).not.toHaveBeenCalled()
-    await wrapper.get('button[title="keys.clickToChangeGroup"]').trigger('click')
-    wrapper.findComponent({ name: 'GroupOptionItem' }).element.closest('button')!.click()
-    await nextTick()
-    confirmation.vm.$emit('confirm')
-    await flushPromises()
-    expect(updateKey).toHaveBeenCalledWith(1, { group_id: 42 })
-    wrapper.unmount()
-  })
-
   it('opens bulk editing with only selected visible keys', async () => {
-    const wrapper = await mountView({ flatTable: true })
+    const wrapper = await mountView()
     const table = wrapper.findComponent({ name: 'DataTable' })
     expect(table.props('selectable')).toBe(true)
     table.vm.$emit('update:selectedKeys', [1, 99])
@@ -525,7 +464,7 @@ describe('user KeysView redesigned workspace', () => {
   })
 
   it.each(['filter', 'page size', 'sort'])('clears selection on %s changes', async (change) => {
-    const wrapper = await mountView({ flatTable: true })
+    const wrapper = await mountView()
     const table = wrapper.findComponent({ name: 'DataTable' })
     table.vm.$emit('update:selectedKeys', [1])
     await nextTick()
@@ -547,7 +486,7 @@ describe('user KeysView redesigned workspace', () => {
       items: [createApiKey(), { ...createApiKey(), id: 2, name: 'Second' }],
       total: 2, pages: 1
     })
-    const wrapper = await mountView({ flatTable: true })
+    const wrapper = await mountView()
     const table = wrapper.findComponent({ name: 'DataTable' })
     table.vm.$emit('update:selectedKeys', [1, 2])
     await nextTick()
@@ -560,7 +499,7 @@ describe('user KeysView redesigned workspace', () => {
   })
 
   it('drops keys that are no longer visible after a refresh', async () => {
-    const wrapper = await mountView({ flatTable: true })
+    const wrapper = await mountView()
     const table = wrapper.findComponent({ name: 'DataTable' })
     table.vm.$emit('update:selectedKeys', [1])
     await nextTick()
@@ -571,22 +510,22 @@ describe('user KeysView redesigned workspace', () => {
     wrapper.unmount()
   })
 
-  it('hides a visible column when toggled and persists the preference', async () => {
-    const wrapper = await mountView({ flatTable: true })
+  it('shows a hidden column when toggled and persists the preference', async () => {
+    const wrapper = await mountView()
 
     await wrapper.get('button[title="Column Settings"]').trigger('click')
     await getButtonByText(wrapper, 'Rate Limit').trigger('click')
     await nextTick()
 
-    expect(visibleColumnKeys(wrapper)).not.toContain('rate_limit')
+    expect(visibleColumnKeys(wrapper)).toContain('rate_limit')
     expect(localStorage.getItem('api-key-hidden-columns')).toBe(
-      JSON.stringify(['id', 'key', 'last_used_ip', 'created_at', 'rate_limit'])
+      JSON.stringify(['id', 'last_used_at', 'last_used_ip'])
     )
     expect(localStorage.getItem('api-key-column-settings-version')).toBe('3')
   })
 
   it('shows the API key ID column when toggled', async () => {
-    const wrapper = await mountView({ flatTable: true })
+    const wrapper = await mountView()
 
     await wrapper.get('button[title="Column Settings"]').trigger('click')
     await getButtonByText(wrapper, 'ID').trigger('click')
@@ -605,7 +544,7 @@ describe('user KeysView redesigned workspace', () => {
       page_size: 20,
       pages: 1,
     })
-    const wrapper = await mountView({ flatTable: true })
+    const wrapper = await mountView()
 
     await wrapper.get('button[title="Column Settings"]').trigger('click')
     await getButtonByText(wrapper, 'Last Used IP').trigger('click')
@@ -619,7 +558,7 @@ describe('user KeysView redesigned workspace', () => {
     localStorage.setItem('api-key-hidden-columns', JSON.stringify(['group', 'created_at']))
     localStorage.setItem('api-key-column-settings-version', '1')
 
-    const wrapper = await mountView({ flatTable: true })
+    const wrapper = await mountView()
 
     expect(visibleColumnKeys(wrapper)).toEqual([
       'name',
@@ -638,8 +577,22 @@ describe('user KeysView redesigned workspace', () => {
     expect(localStorage.getItem('api-key-column-settings-version')).toBe('3')
   })
 
+  it('resets retired grouped-workspace hidden key column back to upstream defaults once', async () => {
+    localStorage.setItem('api-key-view-mode', 'list')
+    localStorage.setItem('api-key-group-by', '1')
+    localStorage.setItem('api-key-hidden-columns', JSON.stringify(['id', 'key', 'last_used_ip', 'created_at']))
+    localStorage.setItem('api-key-column-settings-version', '3')
+
+    const wrapper = await mountView()
+
+    expect(visibleColumnKeys(wrapper)).toContain('key')
+    expect(localStorage.getItem('api-key-view-mode')).toBeNull()
+    expect(localStorage.getItem('api-key-group-by')).toBeNull()
+    expect(JSON.parse(localStorage.getItem('api-key-hidden-columns') || '[]')).not.toContain('key')
+  })
+
   it('does not include always-visible columns in the toggleable menu', async () => {
-    const wrapper = await mountView({ flatTable: true })
+    const wrapper = await mountView()
 
     await wrapper.get('button[title="Column Settings"]').trigger('click')
     await nextTick()
@@ -654,28 +607,14 @@ describe('user KeysView redesigned workspace', () => {
     expect(columnMenuText).not.toContain('Actions')
   })
 
-  it('limits grouped list column settings to columns supported by grouped bands and shows page scope when multi-page', async () => {
-    listKeys.mockResolvedValueOnce({ items: [createApiKey()], total: 45, page: 1, page_size: 20, pages: 3 })
-    const wrapper = await mountView()
-
-    expect(wrapper.find('[data-test="page-scope-badge"]').exists()).toBe(true)
-
-    await wrapper.get('button[title="Column Settings"]').trigger('click')
-    await nextTick()
-
-    const menuButtons = wrapper.findAll('[data-test="column-settings-menu"] button').map((b) => b.text().trim())
-    expect(menuButtons).toEqual(['ID', 'Last Used IP', 'Created'])
-    wrapper.unmount()
-  })
-
   it('renders the current concurrency value', async () => {
     const wrapper = await mountView()
 
     expect(wrapper.get('[data-test="current-concurrency"]').text()).toBe('3')
   })
 
-  it('marks current concurrency as sortable in flat table mode', async () => {
-    const wrapper = await mountView({ flatTable: true })
+  it('marks current concurrency as sortable', async () => {
+    const wrapper = await mountView()
 
     const currentConcurrencyColumn = visibleColumnMeta(wrapper).find(
       (column) => column.key === 'current_concurrency'
@@ -689,7 +628,7 @@ describe('user KeysView redesigned workspace', () => {
     { key: 'group', order: 'desc' },
   ] as const)('keeps filters and resets pagination and selection when sorting $key $order', async ({ key, order }) => {
     getAvailableGroups.mockResolvedValue([{ id: 42, name: 'OpenAI' }])
-    const wrapper = await mountView({ flatTable: true })
+    const wrapper = await mountView()
 
     await wrapper.get('[data-test="page-size-50"]').trigger('click')
     await flushPromises()
@@ -701,9 +640,7 @@ describe('user KeysView redesigned workspace', () => {
     const selects = wrapper.findAllComponents({ name: 'Select' })
     await selects[0].vm.$emit('update:modelValue', 42)
     await flushPromises()
-
-    const activeTab = wrapper.findAll('[role="tab"]').find((tab) => tab.text().includes('Active'))!
-    await activeTab.trigger('click')
+    await selects[1].vm.$emit('update:modelValue', 'active')
     await flushPromises()
 
     await wrapper.get('[data-test="page-2"]').trigger('click')
@@ -737,6 +674,7 @@ describe('user KeysView redesigned workspace', () => {
     const platforms = ['anthropic', 'openai', 'kimi', 'zhipu', 'deepseek', 'minimax', 'gemini', 'grok', 'antigravity', 'composite', 'opencode_go', 'typesafe']
     const availableGroups = platforms.map((platform, index) => ({
       id: index + 1,
+      // Deliberately ambiguous names: classification must follow the platform.
       name: `Shared group ${index + 1}`,
       platform,
       rate_multiplier: 1,
@@ -833,7 +771,9 @@ describe('user KeysView redesigned workspace', () => {
       getDashboardApiKeysUsage.mockReturnValue(new Promise((resolve) => { resolveUsage = resolve }))
       const wrapper = await mountView()
 
-      expect(wrapper.findAll('[data-test="key-band-row"]')).toHaveLength(1)
+      const table = wrapper.findComponent({ name: 'DataTable' })
+      expect(table.props('loading')).toBe(false)
+      expect(table.props('data')).toHaveLength(1)
       expect(wrapper.find('[data-test="usage-pending"]').exists()).toBe(true)
 
       resolveUsage({

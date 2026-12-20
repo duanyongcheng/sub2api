@@ -1,9 +1,9 @@
 {
   "upstream_repository": "Wei-Shaw/sub2api",
-  "upstream_tag": "v0.2.29",
-  "upstream_commit": "b0d97176144fddc6e860a011bb43e10397650165",
+  "upstream_tag": "v0.2.30",
+  "upstream_commit": "bbdd6de93857a7c3c1a678488f9a963ba4406896",
   "fork_repository": "duanyongcheng/sub2api",
-  "fork_version": "1.6.0",
+  "fork_version": "1.8.0",
   "integrated_into": "main",
-  "integrated_commit": "ce91c89dccf00efc6f9eebd3fb86c42831bf477b"
+  "integrated_commit": "d24810e0ce97f3efb751210d27b4caa7bea662d7"
 }
