@@ -265,7 +265,7 @@ describe('GroupsView complete workspace catalogue', () => {
       peak_end: '23:00',
       peak_rate_multiplier: 1.2,
       model_allowlist: { enabled: true, models: ['gpt-workspace'] },
-      codex_models_manifest_config: { enabled: true, account_ids: [9], fallback_to_scheduler: true },
+      codex_models_manifest_config: { enabled: true, account_ids: [9], fallback_to_scheduler: true, keep_hidden_auto_modes: false },
       account_count: 17,
       active_account_count: 11,
       rate_limited_account_count: 4,
