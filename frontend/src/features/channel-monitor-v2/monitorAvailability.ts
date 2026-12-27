@@ -27,9 +27,11 @@ export const availabilityTone: Record<HealthState, { dot: string; bar: string; v
     pill: 'bg-rose-50 text-rose-700 dark:bg-rose-500/10 dark:text-rose-300', ring: 'ring-1 ring-rose-200 dark:ring-rose-500/30',
   },
   unknown: {
-    dot: 'bg-gray-300 dark:bg-dark-500', bar: 'bg-gray-200 dark:bg-dark-600',
-    value: 'text-gray-400 dark:text-dark-400',
-    pill: 'bg-gray-100 text-gray-500 dark:bg-dark-700 dark:text-dark-300', ring: '',
+    dot: 'bg-ink-3',
+    bar: 'bg-surface-3 ring-1 ring-inset ring-edge',
+    value: 'text-ink-3',
+    pill: 'bg-surface-3 text-ink-2',
+    ring: '',
   },
 }
 

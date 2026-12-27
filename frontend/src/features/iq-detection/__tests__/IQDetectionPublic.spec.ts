@@ -584,6 +584,26 @@ describe('public view helpers', () => {
       })
     ).toEqual(['candy_logic', 'pelican_svg'])
   })
+
+  it('supports fingerprint-only presentation for an embedded public monitor card', () => {
+    const group = sampleOverview().groups[0]
+    const wrapper = mount(GroupVerificationLayers, {
+      props: {
+        fingerprintOnly: true,
+        embeddedCard: true,
+        verification: {
+          group,
+          benchmarks: ['dubias_fingerprint', 'candy_logic'],
+          runs: [candyRun({ benchmark_type: 'dubias_fingerprint', fingerprint_matched: true })],
+        },
+      },
+    })
+    expect(wrapper.find('[data-testid="verification-fingerprint"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="verification-iq"]').exists()).toBe(false)
+    expect(wrapper.findAll('[data-testid="fingerprint-slot"]')).toHaveLength(18)
+    expect(wrapper.get('[data-testid="verification-fingerprint"]').classes()).toContain('px-0')
+    expect(wrapper.get('[data-testid="verification-fingerprint"]').classes()).toContain('mt-3.5')
+  })
 })
 
 describe('Admin "visible to users" switch', () => {

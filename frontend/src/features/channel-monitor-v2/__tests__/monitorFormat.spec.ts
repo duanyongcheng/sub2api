@@ -6,6 +6,8 @@ import {
   formatMonitorNumber,
   formatMonitorPercent,
   formatMonitorRate,
+  formatMonitorSeconds,
+  formatMonitorStreamingTps,
   formatMonitorSuccessRate,
   formatMonitorSuccessRateFromError,
   formatMonitorThroughput,
@@ -19,6 +21,25 @@ import {
 import type { MonitorHealth } from '@/api/channelMonitorV2'
 
 describe('monitorFormat accuracy', () => {
+  it('formats card TTFT as seconds with a safe empty value', () => {
+    expect(formatMonitorSeconds(3720)).toBe('3.72s')
+    expect(formatMonitorSeconds(1640)).toBe('1.64s')
+    expect(formatMonitorSeconds(null)).toBe('—')
+    expect(formatMonitorSeconds(Number.NaN)).toBe('—')
+    expect(formatMonitorSeconds(-1)).toBe('—')
+  })
+
+  it('formats only positive finite output TPS and never falls back to fleet TPM', () => {
+    const missingOutputWithTpm = { output_tps: null, tpm: 6000 }
+    const undefinedOutputWithTpm = { tpm: 6000 }
+    expect(formatMonitorStreamingTps({ output_tps: 32.9 })).toBe('32.9 tok/s')
+    expect(formatMonitorStreamingTps(missingOutputWithTpm)).toBe('—')
+    expect(formatMonitorStreamingTps(undefinedOutputWithTpm)).toBe('—')
+    expect(formatMonitorStreamingTps({ output_tps: 0 })).toBe('—')
+    expect(formatMonitorStreamingTps({ output_tps: -2.5 })).toBe('—')
+    expect(formatMonitorStreamingTps({ output_tps: Number.NaN })).toBe('—')
+  })
+
   it('converts backend TPM (per minute) to tokens/sec for display', () => {
     expect(tokensPerSecondFromTpm(60)).toBe(1)
     expect(tokensPerSecondFromTpm(6000)).toBe(100)

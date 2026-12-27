@@ -1355,6 +1355,23 @@ func (a *metricAccumulator) metric(minutes float64, admin bool) service.ChannelM
 		minutes = 1
 	}
 	m := service.ChannelMonitorV2Metric{SuccessRequests: a.success, ErrorRequests: a.errors, RequestCount: requests, InputTokens: a.input, OutputTokens: a.output, CacheCreationTokens: a.cacheCreation, CacheReadTokens: a.cacheRead, TokenCount: tokens, RPM: float64(requests) / minutes, TPM: float64(tokens) / minutes, CacheRateNumerator: a.cacheRead, CacheRateDenominator: denom, TTFT: latencyMetric(a.ttftSum, a.ttftCount, a.hist["ttft"]), Duration: latencyMetric(a.durationSum, a.durationCount, a.hist["duration"])}
+	if a.success > 0 && a.output > 0 && a.durationCount > 0 && a.durationSum > 0 {
+		effectiveTTFTSum := float64(a.ttftSum)
+		if a.ttftCount > a.durationCount && a.ttftCount > 0 {
+			effectiveTTFTSum = (float64(a.ttftSum) / float64(a.ttftCount)) * float64(a.durationCount)
+		}
+		genMs := float64(a.durationSum)
+		if a.ttftCount > 0 && a.ttftSum >= 0 && float64(a.durationSum) > effectiveTTFTSum {
+			postFirstTokenMs := float64(a.durationSum) - effectiveTTFTSum
+			if postFirstTokenMs >= float64(a.durationCount)*10 {
+				genMs = postFirstTokenMs
+			}
+		}
+		if genMs > 0 {
+			tps := float64(a.output) / (genMs / 1000.0)
+			m.OutputTPS = &tps
+		}
+	}
 	if requests > 0 {
 		m.ErrorRate = float64(a.errors) / float64(requests)
 		m.SuccessRate = float64(a.success) / float64(requests)

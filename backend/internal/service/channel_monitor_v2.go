@@ -99,6 +99,7 @@ type ChannelMonitorV2Metric struct {
 	TokenCount               int64                   `json:"token_count"`
 	RPM                      float64                 `json:"rpm"`
 	TPM                      float64                 `json:"tpm"`
+	OutputTPS                *float64                `json:"output_tps,omitempty"`
 	ErrorRate                float64                 `json:"error_rate"`
 	SuccessRate              float64                 `json:"success_rate"`
 	CacheRate                float64                 `json:"cache_rate"`
@@ -555,7 +556,7 @@ func (s *ChannelMonitorV2Service) Models(ctx context.Context, filter ChannelMoni
 	if !admin && list != nil {
 		hideTP := s.hideThroughputForViewer(ctx, admin)
 		for i := range list.Items {
-			redactChannelMonitorV2Metric(&list.Items[i].Metrics, hideTP)
+			redactChannelMonitorV2ScopedMetric(&list.Items[i].Metrics, list.Items[i].Health, hideTP)
 		}
 	}
 	return list, nil
@@ -576,9 +577,9 @@ func (s *ChannelMonitorV2Service) Matrix(ctx context.Context, filter ChannelMoni
 	if !admin && matrix != nil {
 		hideTP := s.hideThroughputForViewer(ctx, admin)
 		for i := range matrix.Items {
-			redactChannelMonitorV2Metric(&matrix.Items[i].Metrics, hideTP)
+			redactChannelMonitorV2ScopedMetric(&matrix.Items[i].Metrics, matrix.Items[i].Health, hideTP)
 			for j := range matrix.Items[i].Buckets {
-				redactChannelMonitorV2Metric(&matrix.Items[i].Buckets[j].Metrics, hideTP)
+				redactChannelMonitorV2ScopedMetric(&matrix.Items[i].Buckets[j].Metrics, matrix.Items[i].Buckets[j].Health, hideTP)
 			}
 		}
 	}
@@ -651,13 +652,23 @@ func redactChannelMonitorV2Snapshot(snap *ChannelMonitorV2Snapshot, hideThroughp
 	if snap == nil {
 		return
 	}
-	redactChannelMonitorV2Metric(&snap.Metrics, hideThroughput)
+	redactChannelMonitorV2ScopedMetric(&snap.Metrics, snap.Health, hideThroughput)
 	for i := range snap.Trend {
-		redactChannelMonitorV2Metric(&snap.Trend[i].Metrics, hideThroughput)
+		redactChannelMonitorV2ScopedMetric(&snap.Trend[i].Metrics, snap.Trend[i].Health, hideThroughput)
 	}
 	// Public snapshot only needs display thresholds + refresh cadence, not
 	// operational allow-lists (group_ids, model inventories, ignored categories).
 	redactChannelMonitorV2PublicConfig(&snap.Config)
+}
+
+func redactChannelMonitorV2ScopedMetric(m *ChannelMonitorV2Metric, health ChannelMonitorV2Health, hideThroughput bool) {
+	if m == nil {
+		return
+	}
+	redactChannelMonitorV2Metric(m, hideThroughput)
+	if health.ErrorRate == "unknown" {
+		m.OutputTPS = nil
+	}
 }
 
 // redactChannelMonitorV2PublicConfig strips operator-policy fields from config

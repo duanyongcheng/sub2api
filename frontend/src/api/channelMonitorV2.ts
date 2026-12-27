@@ -43,6 +43,7 @@ export interface MonitorMetric {
   token_count: number
   rpm: number
   tpm: number
+  output_tps?: number | null
   error_rate: number
   cache_rate: number
   cache_rate_numerator: number

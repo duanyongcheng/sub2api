@@ -1,11 +1,12 @@
 <template>
   <button v-if="hasFingerprint" type="button" data-testid="verification-fingerprint"
-    class="relative block w-full border-t border-edge px-4 py-3 text-left text-xs hover:bg-surface-2 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-500"
+    class="relative block w-full border-t border-edge text-left text-xs focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-500"
+    :class="embeddedCard ? 'mt-3.5 px-0 pb-0 pt-3 hover:opacity-95' : 'px-4 py-3 hover:bg-surface-2'"
     @click.stop="open" @keydown.enter.prevent.stop="open" @keydown.space.prevent.stop="open" @mouseleave="hovered = null">
     <span class="flex items-center justify-between gap-2">
       <strong class="text-[13px] text-ink">{{ t('iqDetection.benchmark.dubias_fingerprint') }}</strong>
-      <span class="inline-flex items-center gap-1.5 font-semibold" :class="!latest ? 'text-ink-3' : passed ? 'text-emerald-600' : 'text-amber-600'">
-        <span class="h-1.5 w-1.5 rounded-full bg-current" />{{ status }}
+      <span class="inline-flex items-center gap-1.5 font-semibold" :class="statusTextClass">
+        <span class="h-1.5 w-1.5 rounded-full" :class="statusDotClass" />{{ status }}
       </span>
     </span>
     <span class="mt-1 block break-words text-[11px] text-ink-2">{{ subtitle }}</span>
@@ -22,7 +23,7 @@
       <span v-if="latest">{{ t('iqDetection.fingerprint.latest', { time: timestamp(latest) }) }}</span>
     </span>
   </button>
-  <button v-if="iq.length" type="button" data-testid="verification-iq"
+  <button v-if="iq.length && !fingerprintOnly" type="button" data-testid="verification-iq"
     class="flex min-h-9 w-full flex-wrap items-center gap-x-2 gap-y-1 border-t border-edge px-4 py-2 text-left text-xs hover:bg-surface-2 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-500"
     @click.stop="open" @keydown.enter.prevent.stop="open" @keydown.space.prevent.stop="open">
     <span class="h-1.5 w-1.5 rounded-full" :class="iqTone" />
@@ -39,7 +40,14 @@ import { formatProbability } from '../verdictMeta'
 import { fingerprintPassed, resolvePublicRunScore, runTimestamp } from './publicMeta'
 import type { IQDetectionPublicRun, PublicGroupVerificationData } from './publicTypes'
 
-const props = defineProps<{ verification: PublicGroupVerificationData }>()
+const props = withDefaults(defineProps<{
+  verification: PublicGroupVerificationData
+  fingerprintOnly?: boolean
+  embeddedCard?: boolean
+}>(), {
+  fingerprintOnly: false,
+  embeddedCard: false,
+})
 const emit = defineEmits<{ 'verify-details': [id: number] }>()
 const { t } = useI18n()
 const hovered = ref<IQDetectionPublicRun | null>(null)
@@ -52,6 +60,8 @@ const status = computed(() => {
   if (passed.value) return t('iqDetection.fingerprint.matched')
   return t(latest.value.verdict === 'warning' ? 'iqDetection.fingerprint.warning' : 'iqDetection.fingerprint.failed')
 })
+const statusTextClass = computed(() => !latest.value ? 'text-ink-3' : passed.value ? 'text-ink-2' : 'text-amber-600')
+const statusDotClass = computed(() => !latest.value ? 'bg-ink-3' : passed.value ? 'bg-emerald-500' : 'bg-amber-400')
 const subtitle = computed(() => {
   const model = latest.value?.requested_model || group.value.configured_model
   const mode = t(group.value.fingerprint_mode === 'group_sample' ? 'iqDetection.fingerprint.fromSample' : 'iqDetection.fingerprint.fromPatrol')

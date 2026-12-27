@@ -1,100 +1,243 @@
 <template>
   <component :is="embedded ? 'div' : AppLayout">
     <div class="min-w-0 space-y-4 pb-8">
-      <section class="card !rounded-2xl !border-0 ring-1 ring-edge" :aria-label="t('channelMonitorV2.service.bannerOverview')" data-testid="service-banner">
-        <div class="page-header mb-0 flex items-start justify-between gap-3 px-4 py-4 sm:px-5">
-          <div class="min-w-0 flex-1">
-            <h1 class="page-title flex flex-wrap items-center gap-2">
-              <span class="inline-flex h-8 w-8 items-center justify-center rounded-xl" :class="bannerTone.box"><Icon name="chart" size="sm" /></span>
-              {{ t('channelMonitorV2.service.title') }}
-              <span class="inline-flex rounded-full bg-primary-50 px-2 py-0.5 text-[10px] font-semibold text-primary-700 dark:bg-primary-500/10 dark:text-primary-300" data-evidence="traffic">{{ t('channelMonitorV2.service.evidenceTraffic') }}</span>
-              <span class="text-[10px] font-medium text-ink-3" data-testid="service-scope">{{ t(isAdmin ? 'channelMonitorV2.dashboard.scopeAdmin' : 'channelMonitorV2.dashboard.scopeUser') }}</span>
-            </h1>
-            <div class="page-description mt-1.5 flex items-start gap-2 text-xs">
-              <span class="mt-1 h-2 w-2 shrink-0 rounded-full" :class="updating ? 'bg-gray-400' : bannerTone.dot" aria-hidden="true" />
-              <span v-if="updating" class="inline-flex min-w-0 items-center gap-1 text-primary-600 dark:text-primary-300" data-testid="service-refreshing"><LoadingSpinner size="sm" />{{ lastSuccessAt ? t('channelMonitorV2.refreshingSince', { time: lastSuccessAt }) : t('channelMonitorV2.updating') }}</span>
-              <span v-else class="min-w-0">{{ subtitle }}</span>
-            </div>
-            <div class="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-              <p class="font-semibold" :class="bannerTone.text" data-testid="service-verdict">{{ verdictTitle }}</p>
-              <p class="text-ink-3">{{ verdictDescription }}</p>
+      <section
+        class="rounded-2xl border border-edge bg-surface px-4 py-4 shadow-sm sm:px-5"
+        data-testid="service-banner"
+      >
+        <div class="flex flex-wrap items-start gap-3">
+          <div class="flex min-w-0 flex-1 items-start gap-3">
+            <span
+              class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary-50 text-primary-600 dark:bg-primary-500/10 dark:text-primary-300"
+            >
+              <Icon name="chart" size="sm" />
+            </span>
+            <div class="min-w-0">
+              <h1 class="text-xl font-bold tracking-tight text-ink">{{ t('nav.channelStatus') }}</h1>
+              <div class="mt-1 flex items-center gap-2 text-xs text-ink-3">
+                <span
+                  class="h-2 w-2 shrink-0 rounded-full"
+                  :class="updating ? 'bg-gray-400' : bannerTone.dot"
+                />
+                <span
+                  v-if="updating"
+                  class="inline-flex items-center gap-1 text-primary-600"
+                  data-testid="service-refreshing"
+                >
+                  <LoadingSpinner size="sm" />{{ t('channelMonitorV2.updating') }}
+                </span>
+                <span v-else>{{ subtitle }}</span>
+              </div>
             </div>
           </div>
-          <button type="button" class="btn btn-secondary btn-sm h-8 w-8 shrink-0 !px-0 sm:w-auto sm:!px-3" :title="t('common.refresh')" :aria-label="t('common.refresh')" :disabled="updating" data-testid="service-refresh" @click="reload(true, true)">
-            <Icon name="refresh" size="sm" :class="updating ? 'animate-spin' : ''" /><span class="hidden sm:inline">{{ t('common.refresh') }}</span>
-          </button>
+
+          <div class="flex items-center gap-5 sm:gap-7">
+            <div>
+              <p class="text-[11px] font-semibold text-ink-3">
+                {{ t('channelMonitorV2.service.overallAvailability') }}
+              </p>
+              <p
+                class="mt-0.5 text-xl font-bold tabular-nums"
+                :class="bannerTone.text"
+                data-testid="service-availability"
+              >
+                {{ overallAvailability }}
+              </p>
+            </div>
+            <div>
+              <p class="text-[11px] font-semibold text-ink-3">
+                {{ t('channelMonitorV2.service.overallCacheRate') }}
+              </p>
+              <p
+                class="mt-0.5 text-xl font-bold tabular-nums text-ink"
+                data-testid="service-cache-rate"
+              >
+                {{ overallCacheRate }}
+              </p>
+            </div>
+            <button
+              type="button"
+              class="btn btn-secondary btn-sm h-8 shrink-0 !px-2.5"
+              :disabled="updating"
+              :aria-label="t('common.refresh')"
+              data-testid="service-refresh"
+              @click="reload(true, true)"
+            >
+              <Icon name="refresh" size="sm" :class="updating ? 'animate-spin' : ''" />
+              <span class="hidden sm:inline">{{ t('common.refresh') }}</span>
+            </button>
+          </div>
         </div>
 
-        <div class="service-dashboard-toolbar flex flex-wrap items-center gap-2 border-t border-edge px-4 py-3 sm:px-5" data-testid="service-toolbar">
+        <div
+          class="mt-3.5 flex flex-wrap items-center gap-2 border-t border-dashed border-edge pt-3"
+          data-testid="service-toolbar"
+        >
           <div class="tabs inline-flex max-w-full" role="group" :aria-label="t('channelMonitorV2.timeRange')">
-            <button v-for="option in ranges" :key="option.value" type="button" class="tab !px-2 !py-1 text-xs sm:!px-2.5" :class="filter.range === option.value ? 'tab-active' : ''" :aria-pressed="filter.range === option.value" :data-service-range="option.value" @click="filter.range = option.value">{{ option.label }}</button>
+            <button
+              v-for="option in ranges"
+              :key="option.value"
+              type="button"
+              class="tab !px-2 !py-1 text-xs sm:!px-2.5"
+              :class="filter.range === option.value ? 'tab-active' : ''"
+              :aria-pressed="filter.range === option.value"
+              :data-service-range="option.value"
+              @click="setRange(option.value)"
+            >
+              {{ option.label }}
+            </button>
           </div>
-          <Select v-model="groupBy" :options="dimensionOptions" :aria-label="t('channelMonitorV2.groupBy.label')" class="service-dashboard-select w-40 max-w-full" data-testid="service-group-by" />
-          <button type="button" class="btn btn-ghost btn-sm !px-2 !py-1 text-xs" :disabled="!hasFilters" data-testid="service-reset" @click="resetFilters">{{ t('channelMonitorV2.clearFilters') }}</button>
-          <div class="tabs inline-flex max-w-full xl:ml-auto" role="group" :aria-label="t('channelMonitorV2.dashboard.viewLabel')">
-            <button v-for="option in layouts" :key="option" type="button" class="tab !px-2 !py-1 text-xs" :class="layout === option ? 'tab-active' : ''" :aria-pressed="layout === option" :data-service-layout="option" @click="layout = option">{{ t(`channelMonitorV2.dashboard.views.${option}`) }}</button>
+
+          <span class="hidden h-5 w-px bg-edge sm:block" />
+
+          <div class="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              class="chip-button"
+              :class="!filter.platforms.length ? 'chip-button-active' : ''"
+              :aria-pressed="!filter.platforms.length"
+              data-testid="service-platform-filter"
+              data-service-platform="all"
+              @click="clearPlatforms"
+            >
+              {{ t('channelMonitorV2.filters.allPlatforms') }}
+              <span class="opacity-70">{{ entries.length }}</span>
+            </button>
+            <button
+              v-for="option in platformOptions"
+              :key="option.value"
+              type="button"
+              class="chip-button"
+              :class="filter.platforms.includes(option.value) ? 'chip-button-active' : ''"
+              :aria-pressed="filter.platforms.includes(option.value)"
+              :data-service-platform="option.value"
+              @click="togglePlatform(option.value)"
+            >
+              <span
+                class="h-1.5 w-1.5 rounded-full"
+                :style="{ backgroundColor: platformAccentColor(option.value) }"
+              />
+              {{ option.label }}
+              <span class="opacity-70">{{ option.count }}</span>
+            </button>
           </div>
-        </div>
-        <div class="flex flex-wrap items-center gap-1.5 border-t border-edge px-4 py-2 sm:px-5" role="group" :aria-label="t('channelMonitorV2.filters.platform')" data-testid="service-platform-filter">
-          <button type="button" class="btn btn-sm !px-2.5 !py-1 text-xs" :class="filter.platforms.length ? 'btn-ghost' : 'btn-primary'" :aria-pressed="!filter.platforms.length" data-service-platform="all" @click="filter.platforms = []">{{ t('channelMonitorV2.filters.allPlatforms') }}</button>
-          <button v-for="option in platformOptions" :key="option.value" type="button" class="btn btn-sm !px-2.5 !py-1 text-xs" :class="filter.platforms.includes(option.value) ? 'btn-secondary ring-1 ring-primary-500/40' : 'btn-ghost'" :aria-pressed="filter.platforms.includes(option.value)" :data-service-platform="option.value" @click="togglePlatform(option.value)"><span class="h-1.5 w-1.5 shrink-0 rounded-full" :style="{ backgroundColor: platformAccentColor(option.value) }" aria-hidden="true" />{{ option.label }}</button>
-        </div>
-        <div v-if="filter.models.length || catalogLoading || catalogError" class="flex flex-wrap items-center gap-2 border-t border-edge px-4 py-2 text-xs sm:px-5">
-          <span v-for="model in filter.models" :key="model" class="inline-flex max-w-full items-center gap-1 rounded-full bg-primary-50 py-1 pl-2.5 pr-1 text-primary-700 dark:bg-primary-500/10 dark:text-primary-300" data-testid="service-selected-model">
-            <span class="min-w-0 truncate" :title="model">{{ t('channelMonitorV2.dashboard.selectedModel', { model }) }}</span>
-            <button type="button" class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full hover:bg-primary-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary-500 dark:hover:bg-primary-500/20" :aria-label="`${t('channelMonitorV2.clearFilters')}: ${model}`" data-testid="service-remove-model" @click="removeModel(model)"><Icon name="x" size="xs" /></button>
-          </span>
-          <span v-if="catalogLoading" class="inline-flex items-center gap-1 text-ink-3" role="status"><LoadingSpinner size="sm" />{{ t('channelMonitorV2.filters.platform') }} · {{ t('common.loading') }}</span>
-          <span v-if="catalogError" class="flex flex-wrap items-center gap-2 text-red-600 dark:text-red-400" role="alert" data-testid="service-catalog-error">{{ t('channelMonitorV2.filters.platform') }}: {{ catalogError }}<button type="button" class="btn btn-secondary btn-sm !py-0.5 text-xs" :disabled="catalogLoading" @click="loadCatalog">{{ t('common.tryAgain') }}</button></span>
+
+          <button
+            type="button"
+            class="ml-auto inline-flex items-center gap-2 text-xs font-semibold text-ink-2"
+            :aria-pressed="issuesOnly"
+            data-testid="service-issues-only"
+            @click="setIssuesOnly(!issuesOnly)"
+          >
+            <span
+              class="relative h-[18px] w-[30px] rounded-full"
+              :class="issuesOnly ? 'bg-primary-500' : 'bg-edge-strong'"
+            >
+              <span
+                class="absolute top-0.5 h-3.5 w-3.5 rounded-full bg-white shadow-sm"
+                :class="issuesOnly ? 'left-3.5' : 'left-0.5'"
+              />
+            </span>
+            {{ t('channelMonitorV2.availability.issuesOnly') }}
+          </button>
         </div>
       </section>
 
-      <div v-if="bootstrapActive" class="strip strip-info flex-wrap" role="status" aria-live="polite">
-        <span class="font-semibold">{{ t('channelMonitorV2.bootstrap.title') }}</span><span>{{ t('channelMonitorV2.bootstrap.progress', { percent: bootstrapPercent }) }}</span>
-        <p class="w-full text-xs">{{ t('channelMonitorV2.bootstrap.description') }}</p>
-        <progress class="h-1.5 w-full accent-primary-500" :value="bootstrapPercent" max="100" :aria-label="t('channelMonitorV2.bootstrap.working')" />
+      <div v-if="bootstrapActive" class="strip strip-info flex-wrap" role="status">
+        <span class="font-semibold">{{ t('channelMonitorV2.bootstrap.title') }}</span>
+        <span>{{ t('channelMonitorV2.bootstrap.progress', { percent: bootstrapPercent }) }}</span>
+        <progress class="h-1.5 w-full accent-primary-500" :value="bootstrapPercent" max="100" />
       </div>
-      <div v-if="error" class="strip strip-bad" role="alert" data-testid="service-primary-error">{{ error }}<button type="button" class="btn btn-secondary btn-sm ml-auto" :disabled="refreshing" @click="reload(false, true)">{{ t('common.tryAgain') }}</button></div>
-      <p v-if="snapshot && appliedKey !== dataKey" class="text-xs text-ink-3" role="status" data-testid="service-stale-scope">{{ t(updating ? 'channelMonitorV2.refreshingFilters' : 'channelMonitorV2.dashboard.loadFailed') }}</p>
 
-      <div :class="updating ? 'opacity-70 transition-opacity' : ''" :aria-busy="updating" class="min-w-0 space-y-4" data-testid="service-dashboard-data">
-        <ServiceMetricCards :snapshot="snapshot" :show-throughput="showThroughput" :loading="loading && !snapshot" />
-        <div class="grid min-w-0 items-start gap-4 xl:grid-cols-[minmax(0,1fr)_17.5rem]">
-          <div class="min-w-0 space-y-3" data-testid="service-visualization">
-            <div v-if="childrenError" class="strip strip-bad text-xs" role="alert" data-testid="service-children-error">{{ childrenError }}<button type="button" class="btn btn-secondary btn-sm ml-auto" :disabled="refreshing" @click="reload(false)">{{ t('common.tryAgain') }}</button></div>
-            <MonitorTrendChart v-if="layout === 'trend'" :trend="snapshot?.trend || []" :coverage="snapshot?.coverage || null" :loading="loading && !snapshot" operations data-testid="service-main-trend" />
-            <div v-else-if="loading && !matrix" class="grid gap-2" aria-hidden="true" data-testid="service-skeleton"><div v-for="i in 4" :key="i" class="h-10 animate-pulse rounded-lg bg-surface-3" /></div>
-            <div v-else-if="!entries.length && !error" class="card flex flex-col items-center gap-2 !rounded-xl px-4 py-12 text-center" data-testid="service-empty">
-              <Icon name="chart" size="lg" class="text-ink-3" /><p class="text-sm font-semibold text-ink">{{ t('channelMonitorV2.empty.title') }}</p><p class="text-xs text-ink-3">{{ t('channelMonitorV2.empty.description') }}</p>
-            </div>
-            <ServiceStatusMatrix v-else-if="layout === 'matrix' && matrix" :entries="entries" :coverage="matrix.coverage" :range-label="displayRangeLabel" />
-            <AvailabilityBoard
-              v-else-if="matrix && (layout === 'cards' || layout === 'list')"
-              :key="layout" v-model:search="search" v-model:sort="sort" v-model:issues-only="issuesOnly"
-              :rows="matrixRows" :children="children?.items || []" :coverage="matrix.coverage"
-              :layout="layout" :range-label="displayRangeLabel" :loading="false" :verifications="verifications"
+      <div v-if="error" class="strip strip-bad flex-wrap" role="alert" data-testid="service-primary-error">
+        <span>{{ error }}</span>
+        <button
+          type="button"
+          class="btn btn-secondary btn-sm ml-auto"
+          :disabled="updating"
+          @click="reload(false, true)"
+        >
+          {{ t('common.tryAgain') }}
+        </button>
+      </div>
+
+      <div v-if="loading && !entries.length" class="grid gap-4 md:grid-cols-2 xl:grid-cols-3" aria-busy="true">
+        <div v-for="index in 6" :key="index" class="h-64 animate-pulse rounded-2xl bg-surface-3" />
+      </div>
+
+      <div
+        v-else-if="!visibleEntries.length && !error"
+        class="rounded-2xl border border-dashed border-edge-strong px-6 py-14 text-center"
+        data-testid="service-empty"
+      >
+        <Icon name="chart" size="lg" class="text-ink-3" />
+        <p class="mt-3 text-sm font-semibold text-ink">
+          {{ entries.length ? t('channelMonitorV2.availability.noMatch') : t('channelMonitorV2.empty.title') }}
+        </p>
+        <p class="mt-1 text-xs text-ink-3">
+          {{ entries.length ? t('channelMonitorV2.service.filteredEmpty') : t('channelMonitorV2.empty.description') }}
+        </p>
+      </div>
+
+      <div
+        v-else
+        class="space-y-6"
+        :class="updating ? 'opacity-70 transition-opacity' : ''"
+        :aria-busy="updating"
+      >
+        <section
+          v-for="section in providerSections"
+          :key="section.platform"
+          class="space-y-2.5"
+          data-testid="provider-section"
+          :data-provider="section.platform"
+        >
+          <header class="flex items-center gap-2.5 px-1">
+            <span
+              class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-edge bg-surface-2"
+              :style="{ color: platformAccentColor(section.platform) }"
+            >
+              <ProviderIcon :provider="section.platform" :size="20" />
+            </span>
+            <h2 class="text-base font-semibold text-ink">{{ platformLabel(section.platform) }}</h2>
+            <span
+              class="inline-flex min-w-6 items-center justify-center rounded-full bg-surface-3 px-2 py-1 text-xs font-semibold tabular-nums text-ink-2"
+            >
+              {{ section.entries.length }}
+            </span>
+            <span v-if="section.criticalCount" class="text-xs font-semibold text-rose-600">
+              {{ t('channelMonitorV2.service.failedCount', { count: section.criticalCount }) }}
+            </span>
+          </header>
+
+          <div class="grid grid-cols-1 items-start gap-3.5 md:grid-cols-2 xl:grid-cols-3">
+            <ServiceChannelCard
+              v-for="entry in section.entries"
+              :key="entry.key"
+              :entry="entry"
+              :coverage="matrix!.coverage"
+              :range-label="displayRangeLabel"
+              :rate-multiplier="entry.row.group_id ? rateMap[entry.row.group_id] : undefined"
+              :verification="entry.row.group_id ? verifications?.[entry.row.group_id] : undefined"
+              @details="selectedKey = entry.key"
               @verify-details="emit('verify-details', $event)"
             />
-            <p v-if="matrix" class="px-1 text-[11px] text-ink-3"><span v-if="!modelsLoading && !modelsError">{{ t('channelMonitorV2.dashboard.modelCount', { count: modelRows.length }) }} · </span>{{ t('channelMonitorV2.service.affectedScopes') }} {{ issueCount }}</p>
           </div>
-          <div class="min-w-0 space-y-2">
-            <p v-if="modelsLoading && modelRows.length" class="inline-flex items-center gap-1 text-xs text-ink-3" role="status" data-testid="service-models-updating"><LoadingSpinner size="sm" />{{ t('channelMonitorV2.switchingData') }}</p>
-            <ServiceModelRanking :rows="modelRows" :admin="isAdmin" :loading="modelsLoading" :error="modelsError" data-testid="service-model-ranking" @select="selectModel" @retry="loadModels()" />
-          </div>
-        </div>
-        <div class="grid min-w-0 items-start gap-4" :class="layout === 'trend' ? '' : 'xl:grid-cols-2'">
-          <div class="min-w-0 space-y-2">
-            <p v-if="errorsLoading && errorRows.length" class="inline-flex items-center gap-1 text-xs text-ink-3" role="status" data-testid="service-errors-updating"><LoadingSpinner size="sm" />{{ t('channelMonitorV2.switchingData') }}</p>
-            <ServiceErrorDistribution :rows="errorRows" :admin="isAdmin" :loading="errorsLoading" :error="errorsError" :range-label="errorRangeLabel" data-testid="service-error-distribution" @retry="loadErrors()" />
-          </div>
-          <MonitorTrendChart v-if="layout !== 'trend'" :trend="snapshot?.trend || []" :coverage="snapshot?.coverage || null" :loading="loading && !snapshot" operations compact data-testid="service-compact-trend" />
-        </div>
+        </section>
       </div>
 
-      <details class="px-1 text-[11px] leading-relaxed text-ink-3">
-        <summary class="w-fit cursor-pointer rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-500">{{ t('channelMonitorV2.service.howToReadTitle') }}</summary>
-        <p class="mt-2 max-w-4xl">{{ t(isAdmin ? 'channelMonitorV2.availability.legend' : 'channelMonitorV2.service.howToRead') }} {{ t('channelMonitorV2.service.healthScoreHint') }}</p>
-      </details>
+      <ServiceChannelDetailDrawer
+        :show="selectedEntry != null"
+        :entry="selectedEntry"
+        :coverage="matrix?.coverage || emptyCoverage"
+        :range-label="displayRangeLabel"
+        :applied-range="appliedRange"
+        :is-admin="isAdmin"
+        :rate-multiplier="selectedEntry?.row.group_id ? rateMap[selectedEntry.row.group_id] : undefined"
+        :verification="selectedEntry?.row.group_id ? verifications?.[selectedEntry.row.group_id] : undefined"
+        @close="selectedKey = null"
+        @verify-details="emit('verify-details', $event)"
+      />
     </div>
   </component>
 </template>
@@ -103,259 +246,378 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import type { HealthState, MonitorDimensions, MonitorErrorRow, MonitorFilter, MonitorMatrixGroupBy, MonitorMatrixResponse, MonitorModelRow, MonitorRange, MonitorSnapshot } from '@/api/channelMonitorV2'
+import type {
+  MonitorCoverage,
+  MonitorDimensions,
+  MonitorFilter,
+  MonitorMatrixBucket,
+  MonitorMatrixResponse,
+  MonitorMatrixRow,
+  MonitorRange,
+  MonitorSnapshot,
+} from '@/api/channelMonitorV2'
 import * as api from '@/api/channelMonitorV2'
+import { userGroupsAPI } from '@/api/groups'
 import type { VerificationMap } from '@/features/iq-detection/user/publicTypes'
 import AppLayout from '@/components/layout/AppLayout.vue'
-import Select from '@/components/common/Select.vue'
 import Icon from '@/components/icons/Icon.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
-import AvailabilityBoard from '@/features/channel-monitor-v2/AvailabilityBoard.vue'
-import MonitorTrendChart from '@/features/channel-monitor-v2/MonitorTrendChart.vue'
-import ServiceStatusMatrix from '@/features/channel-monitor-v2/ServiceStatusMatrix.vue'
-import ServiceMetricCards from '@/features/channel-monitor-v2/ServiceMetricCards.vue'
-import ServiceModelRanking from '@/features/channel-monitor-v2/ServiceModelRanking.vue'
-import ServiceErrorDistribution from '@/features/channel-monitor-v2/ServiceErrorDistribution.vue'
-import { type AvailabilityEntry, availabilitySeverity, availabilityState, monitorBucketStarts, monitorChildren, monitorRowKey, monitorRowLabel } from '@/features/channel-monitor-v2/monitorAvailability'
+import ProviderIcon from '@/components/user/monitor/ProviderIcon.vue'
+import ServiceChannelCard from '@/features/channel-monitor-v2/ServiceChannelCard.vue'
+import ServiceChannelDetailDrawer from '@/features/channel-monitor-v2/ServiceChannelDetailDrawer.vue'
+import {
+  availabilitySeverity,
+  availabilityState,
+  formatAvailability,
+  isAvailabilityIssue,
+  monitorBucketStarts,
+  monitorChildren,
+  monitorRowKey,
+  monitorRowLabel,
+  type AvailabilityEntry,
+} from '@/features/channel-monitor-v2/monitorAvailability'
+import { formatMonitorPercent } from '@/features/channel-monitor-v2/monitorFormat'
 import { useAuthStore } from '@/stores/auth'
-import { isChannelMonitorThroughputHidden } from '@/utils/featureFlags'
 import { platformAccentColor, platformLabel } from '@/utils/platformColors'
 import { extractApiErrorMessage } from '@/utils/apiError'
 
-type Layout = 'cards' | 'matrix' | 'trend' | 'list'
-const props = withDefaults(defineProps<{ embedded?: boolean; verifications?: VerificationMap }>(), { embedded: false })
-const emit = defineEmits<{ 'verify-details': [id: number]; refresh: [] }>()
+withDefaults(
+  defineProps<{
+    embedded?: boolean
+    verifications?: VerificationMap
+  }>(),
+  { embedded: false },
+)
+const emit = defineEmits<{
+  'verify-details': [id: number]
+  refresh: []
+}>()
+
 const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
 const { t, locale } = useI18n()
+
 const isAdmin = computed(() => authStore.isAdmin)
-const showThroughput = computed(() => isAdmin.value || !isChannelMonitorThroughputHidden())
-const layouts: Layout[] = ['cards', 'matrix', 'trend', 'list']
-const groups: MonitorMatrixGroupBy[] = ['platform', 'platform_group', 'platform_model', 'platform_group_model']
-const ranges = computed(() => (['90m', '24h', '7d', '30d'] as MonitorRange[]).map(value => ({ value, label: t(`channelMonitorV2.ranges.${value}`) })))
-const dimensionOptions = computed(() => groups.map((value, index) => ({ value, label: t(`channelMonitorV2.groupBy.${['platform', 'platformGroup', 'platformModel', 'platformGroupModel'][index]}`) })))
+const ranges = computed(() =>
+  (['90m', '24h', '7d', '30d'] as MonitorRange[]).map(value => ({
+    value,
+    label: t(`channelMonitorV2.service.range${value}`),
+  })),
+)
+
 function parseRange(value: unknown): MonitorRange {
-  return typeof value === 'string' && ['90m', '24h', '7d', '30d'].includes(value) ? value as MonitorRange : '24h'
+  return typeof value === 'string' && ['90m', '24h', '7d', '30d'].includes(value)
+    ? (value as MonitorRange)
+    : '90m'
 }
+
 function csv(value: unknown): string[] {
-  const values = Array.isArray(value) ? value : [value]
-  return [...new Set(values.flatMap(item => typeof item === 'string' ? item.split(',').map(part => part.trim()).filter(Boolean) : []))]
+  return [
+    ...new Set(
+      (Array.isArray(value) ? value : [value]).flatMap(item =>
+        typeof item === 'string'
+          ? item
+              .split(',')
+              .map(part => part.trim())
+              .filter(Boolean)
+          : [],
+      ),
+    ),
+  ]
 }
-function parseGroupBy(value: unknown, legacy: unknown): MonitorMatrixGroupBy {
-  return groups.includes(value as MonitorMatrixGroupBy) ? value as MonitorMatrixGroupBy : legacy === 'platform' ? 'platform' : 'platform_group'
-}
-const defaultLayout = computed<Layout>(() => Object.keys(props.verifications ?? {}).length ? 'cards' : 'matrix')
-function parseLayout(value: unknown): Layout {
-  return layouts.includes(value as Layout) ? value as Layout : defaultLayout.value
-}
+
 function routeFilter(): MonitorFilter {
-  return { range: parseRange(route.query.range), platforms: csv(route.query.platform), groupIds: [], models: csv(route.query.model) }
+  return {
+    range: parseRange(route.query.range),
+    platforms: csv(route.query.platform),
+    groupIds: [],
+    models: [],
+  }
 }
+
 const filter = ref<MonitorFilter>(routeFilter())
-const groupBy = ref<MonitorMatrixGroupBy>(parseGroupBy(route.query.group_by, route.query.dimension))
-const layout = ref<Layout>(parseLayout(route.query.layout))
 const snapshot = ref<MonitorSnapshot | null>(null)
 const matrix = ref<MonitorMatrixResponse | null>(null)
 const children = ref<MonitorMatrixResponse | null>(null)
-const modelRows = ref<MonitorModelRow[]>([])
-const errorRows = ref<MonitorErrorRow[]>([])
-const dimensions = ref<MonitorDimensions>({ platforms: [], groups: [], models: [] })
-const search = ref('')
-const sort = ref('severity')
-const issuesOnly = ref(false)
+const dimensions = ref<MonitorDimensions>({
+  platforms: [],
+  groups: [],
+  models: [],
+})
+const customRates = ref<Record<number, number>>({})
+const groups = ref<Array<{ id: number; rate_multiplier: number }>>([])
+const selectedKey = ref<string | null>(null)
+const issuesOnly = ref(route.query.issues === 'true' || route.query.issues === '1')
 const loading = ref(false)
 const refreshing = ref(false)
-const modelsLoading = ref(false)
-const errorsLoading = ref(false)
-const catalogLoading = ref(false)
 const error = ref('')
-const childrenError = ref('')
-const modelsError = ref('')
-const errorsError = ref('')
-const catalogError = ref('')
-const appliedKey = ref('')
 const appliedRange = ref<MonitorRange>(filter.value.range)
-const errorsRange = ref<MonitorRange>(filter.value.range)
-const lastSuccessAt = ref('')
-const dataKey = computed(() => JSON.stringify([filter.value, groupBy.value, isAdmin.value]))
-const catalogKey = computed(() => JSON.stringify([filter.value.range, isAdmin.value]))
-const updating = computed(() => refreshing.value || modelsLoading.value || errorsLoading.value || catalogLoading.value)
-const displayRangeLabel = computed(() => t(`channelMonitorV2.ranges.${appliedRange.value}`))
-const errorRangeLabel = computed(() => t(`channelMonitorV2.ranges.${errorsRange.value}`))
-const hasFilters = computed(() => Boolean(filter.value.platforms.length || filter.value.models.length || groupBy.value !== 'platform_group'))
-const platformOptions = computed(() => {
-  const values = new Set(dimensions.value.platforms.map(item => item.value))
-  filter.value.platforms.forEach(value => values.add(value))
-  return [...values].map(value => ({ value, label: platformLabel(value) }))
-})
-const matrixRows = computed(() => {
-  const rows = matrix.value?.items || []
-  return matrix.value?.group_by.includes('group') ? rows.filter(row => row.group_id != null && Number(row.group_id) > 0) : rows
-})
-const bucketTimes = computed(() => new Set(matrix.value ? monitorBucketStarts(matrix.value.coverage).map(Date.parse) : []))
-const entries = computed<AvailabilityEntry[]>(() => matrixRows.value.map(row => ({
-  row, key: monitorRowKey(row), children: monitorChildren(row, children.value?.items || []),
-  dataBuckets: new Set(row.buckets.filter(bucket => availabilityState(bucket.health) !== 'unknown' && bucketTimes.value.has(Date.parse(bucket.bucket_start))).map(bucket => Date.parse(bucket.bucket_start))).size,
-})).sort((a, b) => availabilitySeverity[availabilityState(a.row.health)] - availabilitySeverity[availabilityState(b.row.health)] || monitorRowLabel(a.row, t('channelMonitorV2.otherModels')).localeCompare(monitorRowLabel(b.row, t('channelMonitorV2.otherModels')), locale.value)))
-const judged = computed(() => entries.value.filter(entry => availabilityState(entry.row.health) !== 'unknown'))
-const issueCount = computed(() => judged.value.filter(entry => ['warning', 'critical'].includes(availabilityState(entry.row.health))).length)
-const verdictLevel = computed<HealthState>(() => !judged.value.length ? 'unknown' : judged.value.every(entry => availabilityState(entry.row.health) === 'critical') ? 'critical' : issueCount.value ? 'warning' : 'healthy')
-const bannerTone = computed(() => ({
-  healthy: { box: 'bg-emerald-50 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400', text: 'text-emerald-600 dark:text-emerald-400', dot: 'bg-emerald-500' },
-  warning: { box: 'bg-amber-50 text-amber-600 dark:bg-amber-500/10 dark:text-amber-400', text: 'text-amber-600 dark:text-amber-400', dot: 'bg-amber-500' },
-  critical: { box: 'bg-rose-50 text-rose-600 dark:bg-rose-500/10 dark:text-rose-400', text: 'text-rose-600 dark:text-rose-400', dot: 'bg-rose-500' },
-  unknown: { box: 'bg-surface-3 text-ink-3', text: 'text-ink-3', dot: 'bg-gray-400' },
-}[verdictLevel.value]))
-const verdictTitle = computed(() => t(`channelMonitorV2.service.${({ healthy: 'bannerOk', warning: 'bannerWarn', critical: 'bannerBad', unknown: 'bannerUnknown' } as const)[verdictLevel.value]}`))
-const verdictDescription = computed(() => t(verdictLevel.value === 'unknown' ? 'channelMonitorV2.service.bannerUnknownDesc' : verdictLevel.value === 'healthy' ? 'channelMonitorV2.service.bannerOkDesc' : 'channelMonitorV2.service.bannerWarnDesc', { range: displayRangeLabel.value, count: verdictLevel.value === 'healthy' ? judged.value.length : issueCount.value, total: judged.value.length }))
-function formatTime(value?: string, short = false) {
-  const date = new Date(value || '')
-  return Number.isFinite(date.getTime()) ? new Intl.DateTimeFormat(locale.value || undefined, short ? { hour: '2-digit', minute: '2-digit' } : { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).format(date) : '—'
-}
-const subtitle = computed(() => t('channelMonitorV2.service.subtitle', { minutes: Math.max(1, Math.round((snapshot.value?.config?.refresh_interval_seconds || 300) / 60)), time: formatTime(snapshot.value?.coverage.data_through) }))
-const bootstrapActive = computed(() => Boolean(snapshot.value?.coverage.bootstrap?.active))
-const bootstrapPercent = computed(() => {
-  const raw = snapshot.value?.coverage.bootstrap?.progress_percent
-  return typeof raw === 'number' && Number.isFinite(raw) ? Math.min(100, Math.max(0, Math.round(raw))) : 0
-})
 
 let controller: AbortController | null = null
-let modelsController: AbortController | null = null
-let errorsController: AbortController | null = null
 let catalogController: AbortController | null = null
-let sequence = 0
-let modelsSequence = 0
-let errorsSequence = 0
-let catalogSequence = 0
 let timer: number | null = null
+let sequence = 0
 let disposed = false
+
+const emptyCoverage: MonitorCoverage = {
+  requested_start: '',
+  requested_end: '',
+  coverage_start: '',
+  data_through: '',
+  computed_at: '',
+  aggregation_lag_seconds: 0,
+  coverage_complete: false,
+  bucket_seconds: 300,
+}
+
+const entries = computed<AvailabilityEntry[]>(() => {
+  if (!matrix.value) return []
+  const bucketTimes = new Set(monitorBucketStarts(matrix.value.coverage).map(Date.parse))
+  const childItems = children.value?.items || []
+  const otherLabel = t('channelMonitorV2.otherModels')
+
+  return (matrix.value.items || [])
+    .filter((row: MonitorMatrixRow) => row.group_id != null && Number(row.group_id) > 0)
+    .map((row: MonitorMatrixRow) => ({
+      row,
+      key: monitorRowKey(row),
+      children: monitorChildren(row, childItems),
+      dataBuckets: new Set(
+        (row.buckets || [])
+          .filter(
+            (bucket: MonitorMatrixBucket) =>
+              availabilityState(bucket.health) !== 'unknown' &&
+              bucketTimes.has(Date.parse(bucket.bucket_start)),
+          )
+          .map((bucket: MonitorMatrixBucket) => Date.parse(bucket.bucket_start)),
+      ).size,
+    }))
+    .sort(
+      (a: AvailabilityEntry, b: AvailabilityEntry) =>
+        availabilitySeverity[availabilityState(a.row.health)] -
+          availabilitySeverity[availabilityState(b.row.health)] ||
+        monitorRowLabel(a.row, otherLabel).localeCompare(
+          monitorRowLabel(b.row, otherLabel),
+          locale.value,
+        ),
+    )
+})
+
+const selectedEntry = computed<AvailabilityEntry | null>(() =>
+  selectedKey.value
+    ? entries.value.find(entry => entry.key === selectedKey.value) ?? null
+    : null,
+)
+
+watch(entries, list => {
+  if (selectedKey.value && !list.some(entry => entry.key === selectedKey.value)) {
+    selectedKey.value = null
+  }
+})
+
+const visibleEntries = computed(() =>
+  entries.value.filter(
+    entry =>
+      (!filter.value.platforms.length || filter.value.platforms.includes(entry.row.platform)) &&
+      (!issuesOnly.value || isAvailabilityIssue(entry.row.health)),
+  ),
+)
+
+const providerValues = computed(() => {
+  const values = new Set<string>(dimensions.value.platforms.map(item => item.value))
+  entries.value.forEach(entry => values.add(entry.row.platform))
+  filter.value.platforms.forEach(value => values.add(value))
+  return [...values]
+})
+
+const platformOptions = computed(() =>
+  providerValues.value.map(value => ({
+    value,
+    label: platformLabel(value),
+    count: entries.value.filter(entry => entry.row.platform === value).length,
+  })),
+)
+
+const providerSections = computed(() =>
+  providerValues.value
+    .map(platform => ({
+      platform,
+      entries: visibleEntries.value.filter(entry => entry.row.platform === platform),
+      criticalCount: visibleEntries.value.filter(
+        entry =>
+          entry.row.platform === platform &&
+          availabilityState(entry.row.health) === 'critical',
+      ).length,
+    }))
+    .filter(section => section.entries.length),
+)
+
+const rateMap = computed<Record<number, number>>(() => {
+  const result: Record<number, number> = {}
+  for (const group of groups.value) {
+    result[group.id] =
+      typeof customRates.value[group.id] === 'number'
+        ? customRates.value[group.id]
+        : group.rate_multiplier
+  }
+  return result
+})
+
+const updating = computed(() => refreshing.value)
+const displayRangeLabel = computed(
+  () => ranges.value.find(item => item.value === appliedRange.value)?.label || appliedRange.value,
+)
+const bootstrapActive = computed(() => Boolean(snapshot.value?.coverage.bootstrap?.active))
+const bootstrapPercent = computed(() => snapshot.value?.coverage.bootstrap?.progress_percent || 0)
+const bannerState = computed(() => availabilityState(snapshot.value?.health))
+const bannerTone = computed(
+  () =>
+    ({
+      healthy: { text: 'text-emerald-600 dark:text-emerald-400', dot: 'bg-emerald-500' },
+      warning: { text: 'text-amber-600 dark:text-amber-400', dot: 'bg-amber-400' },
+      critical: { text: 'text-rose-600 dark:text-rose-400', dot: 'bg-rose-500' },
+      unknown: { text: 'text-ink-3', dot: 'bg-ink-3' },
+    })[bannerState.value],
+)
+const overallAvailability = computed(() =>
+  snapshot.value ? formatAvailability(snapshot.value.metrics, snapshot.value.health) : '—',
+)
+const overallCacheRate = computed(() =>
+  snapshot.value && bannerState.value !== 'unknown'
+    ? formatMonitorPercent(snapshot.value.metrics.cache_rate)
+    : '—',
+)
+const subtitle = computed(() =>
+  snapshot.value?.coverage.data_through
+    ? t('channelMonitorV2.service.updatedSummary', {
+        time: formatTime(snapshot.value.coverage.data_through),
+        minutes: Math.max(
+          1,
+          Math.round((snapshot.value.config.refresh_interval_seconds || 300) / 60),
+        ),
+      })
+    : t('channelMonitorV2.service.noCoverage'),
+)
+
 function copyFilter(): MonitorFilter {
-  return { ...filter.value, platforms: [...filter.value.platforms], groupIds: [...filter.value.groupIds], models: [...filter.value.models] }
+  return {
+    ...filter.value,
+    platforms: [...filter.value.platforms],
+    groupIds: [],
+    models: [],
+  }
 }
-function canceled(caught: unknown) {
-  const value = caught as { name?: string; code?: string }
-  return value?.name === 'AbortError' || value?.name === 'CanceledError' || value?.code === 'ERR_CANCELED'
-}
-function failure(caught: unknown) {
-  return extractApiErrorMessage(caught, t('channelMonitorV2.dashboard.loadFailed'))
-}
+
 function syncQuery() {
-  if (JSON.stringify(routeFilter()) === JSON.stringify(filter.value) && parseGroupBy(route.query.group_by, route.query.dimension) === groupBy.value && parseLayout(route.query.layout) === layout.value) return
-  void router.replace({ query: { ...route.query, range: filter.value.range, platform: filter.value.platforms.join(',') || undefined, model: filter.value.models.join(',') || undefined, group_by: groupBy.value === 'platform_group' ? undefined : groupBy.value, dimension: undefined, layout: layout.value === defaultLayout.value ? undefined : layout.value } })
+  void router.replace({
+    query: {
+      ...route.query,
+      range: filter.value.range,
+      platform: filter.value.platforms.join(',') || undefined,
+      issues: issuesOnly.value ? 'true' : undefined,
+    },
+  })
 }
-function resetFilters() {
-  filter.value = { ...filter.value, platforms: [], models: [] }
-  groupBy.value = 'platform_group'
-  search.value = ''
-  issuesOnly.value = false
+
+function setRange(range: MonitorRange) {
+  if (filter.value.range !== range) {
+    filter.value = { ...filter.value, range }
+    syncQuery()
+  }
 }
+
+function clearPlatforms() {
+  if (filter.value.platforms.length) {
+    filter.value = { ...filter.value, platforms: [] }
+    syncQuery()
+  }
+}
+
 function togglePlatform(platform: string) {
-  filter.value = { ...filter.value, platforms: filter.value.platforms.includes(platform) ? filter.value.platforms.filter(value => value !== platform) : [...filter.value.platforms, platform] }
+  filter.value = {
+    ...filter.value,
+    platforms: filter.value.platforms.includes(platform)
+      ? filter.value.platforms.filter(value => value !== platform)
+      : [...filter.value.platforms, platform],
+  }
+  syncQuery()
 }
-function selectModel(row: MonitorModelRow) {
-  filter.value = { ...filter.value, platforms: [row.platform], models: [row.model] }
+
+function setIssuesOnly(value: boolean) {
+  issuesOnly.value = value
+  syncQuery()
 }
-function removeModel(model: string) {
-  filter.value = { ...filter.value, models: filter.value.models.filter(value => value !== model) }
+
+function canceled(cause: unknown) {
+  const value = cause as { name?: string; code?: string }
+  return value?.name === 'AbortError' || value?.name === 'CanceledError' || value?.code === 'ERR_CANCELED'
 }
 
 async function loadCatalog() {
   catalogController?.abort()
   const request = new AbortController()
   catalogController = request
-  const id = ++catalogSequence
-  const range = filter.value.range
-  const admin = isAdmin.value
-  catalogLoading.value = true
-  catalogError.value = ''
   try {
-    const next = await api.getDimensions({ range, platforms: [], groupIds: [], models: [] }, admin, request.signal)
-    if (!disposed && id === catalogSequence && !request.signal.aborted) dimensions.value = next
-  } catch (caught) {
-    if (!disposed && id === catalogSequence && !request.signal.aborted && !canceled(caught)) catalogError.value = failure(caught)
-  } finally {
-    if (!disposed && id === catalogSequence) catalogLoading.value = false
-  }
-}
-async function loadModels(id = sequence) {
-  modelsController?.abort()
-  const request = new AbortController()
-  modelsController = request
-  const part = ++modelsSequence
-  const currentFilter = copyFilter()
-  const admin = isAdmin.value
-  const current = () => !disposed && id === sequence && part === modelsSequence && !request.signal.aborted
-  modelsLoading.value = true
-  modelsError.value = ''
-  try {
-    const next = await api.getModels(currentFilter, admin, request.signal)
-    if (current()) modelRows.value = next.items || []
-  } catch (caught) {
-    if (current() && !canceled(caught)) modelsError.value = failure(caught)
-  } finally {
-    if (!disposed && part === modelsSequence) modelsLoading.value = false
-  }
-}
-async function loadErrors(id = sequence) {
-  errorsController?.abort()
-  const request = new AbortController()
-  errorsController = request
-  const part = ++errorsSequence
-  const currentFilter = copyFilter()
-  const admin = isAdmin.value
-  const current = () => !disposed && id === sequence && part === errorsSequence && !request.signal.aborted
-  errorsLoading.value = true
-  errorsError.value = ''
-  try {
-    const next = await api.getErrors(currentFilter, admin, request.signal)
-    if (current()) {
-      errorRows.value = next.items || []
-      errorsRange.value = currentFilter.range
+    const nextDimensions = await api.getDimensions(
+      { range: filter.value.range, platforms: [], groupIds: [], models: [] },
+      isAdmin.value,
+      request.signal,
+    )
+    if (!disposed && catalogController === request && !request.signal.aborted) {
+      dimensions.value = nextDimensions
     }
-  } catch (caught) {
-    if (current() && !canceled(caught)) errorsError.value = failure(caught)
-  } finally {
-    if (!disposed && part === errorsSequence) errorsLoading.value = false
+  } catch (cause) {
+    if (!canceled(cause) && !request.signal.aborted) {
+      /* Matrix provider rows remain available. */
+    }
   }
 }
-async function reload(silent = false, includeCatalog = false) {
-  if (includeCatalog) emit('refresh')
+
+async function loadRates() {
+  const [available, rates] = await Promise.all([
+    userGroupsAPI.getAvailable().catch(() => []),
+    userGroupsAPI.getUserGroupRates().catch(() => ({})),
+  ])
+  if (!disposed) {
+    groups.value = available
+    customRates.value = rates
+  }
+}
+
+async function reload(silent = false, notifyShell = false) {
+  if (notifyShell) emit('refresh')
   controller?.abort()
   const request = new AbortController()
   controller = request
   const id = ++sequence
   const currentFilter = copyFilter()
-  const admin = isAdmin.value
-  const selectedGroupBy = groupBy.value
-  const key = dataKey.value
-  const childBy = selectedGroupBy === 'platform' ? 'platform_model' : 'platform_group_model'
+  const matrixFilter: MonitorFilter = {
+    range: currentFilter.range,
+    platforms: [],
+    groupIds: [],
+    models: [],
+  }
   loading.value = !silent && !snapshot.value
   refreshing.value = true
   error.value = ''
-  childrenError.value = ''
-  void loadModels(id)
-  void loadErrors(id)
-  if (includeCatalog) void loadCatalog()
+
   try {
     const [nextSnapshot, nextMatrix, nextChildren] = await Promise.all([
-      api.getSnapshot(currentFilter, admin, request.signal),
-      api.getMatrix(currentFilter, selectedGroupBy, admin, request.signal),
-      selectedGroupBy === 'platform_group_model' ? Promise.resolve(null) : api.getMatrix(currentFilter, childBy, admin, request.signal).catch(caught => ({ failure: caught })),
+      api.getSnapshot(matrixFilter, isAdmin.value, request.signal),
+      api.getMatrix(matrixFilter, 'platform_group', isAdmin.value, request.signal),
+      api.getMatrix(matrixFilter, 'platform_group_model', isAdmin.value, request.signal).catch(() => null),
     ])
     if (disposed || id !== sequence || request.signal.aborted) return
     snapshot.value = nextSnapshot
     matrix.value = nextMatrix
-    appliedKey.value = key
+    children.value = nextChildren
     appliedRange.value = currentFilter.range
-    lastSuccessAt.value = formatTime(nextSnapshot.coverage.data_through, true)
-    if (nextChildren && 'failure' in nextChildren) {
-      children.value = null
-      if (!canceled(nextChildren.failure)) childrenError.value = failure(nextChildren.failure)
-    } else children.value = nextChildren
     schedule()
-  } catch (caught) {
-    if (!disposed && id === sequence && !request.signal.aborted && !canceled(caught)) error.value = failure(caught)
+  } catch (cause) {
+    if (!disposed && id === sequence && !request.signal.aborted && !canceled(cause)) {
+      error.value = extractApiErrorMessage(cause, t('channelMonitorV2.loadFailed'))
+    }
   } finally {
     if (!disposed && id === sequence) {
       loading.value = false
@@ -363,52 +625,77 @@ async function reload(silent = false, includeCatalog = false) {
     }
   }
 }
+
 function schedule() {
   if (timer !== null) window.clearInterval(timer)
   timer = null
-  if (document.hidden || disposed) return
-  const minimum = bootstrapActive.value ? 10 : 60
-  const seconds = bootstrapActive.value ? 10 : snapshot.value?.config.refresh_interval_seconds || 300
-  timer = window.setInterval(() => { if (!document.hidden && !updating.value) void reload(true, true) }, Math.max(minimum, seconds) * 1000)
+  if (disposed || document.hidden) return
+  const seconds = Math.max(10, snapshot.value?.config.refresh_interval_seconds || 300)
+  timer = window.setInterval(() => {
+    if (!document.hidden && !updating.value) void reload(true, true)
+  }, seconds * 1000)
 }
+
 function visibilityChanged() {
   schedule()
   if (!document.hidden && !updating.value) void reload(true, true)
 }
-watch(dataKey, (_value, previous) => {
-  if (JSON.parse(previous)[2] !== isAdmin.value) {
-    snapshot.value = null
-    matrix.value = null
-    children.value = null
-    modelRows.value = []
-    errorRows.value = []
-    dimensions.value = { platforms: [], groups: [], models: [] }
-  }
-  syncQuery()
-  void reload(false)
-})
-watch(catalogKey, () => void loadCatalog())
-watch(defaultLayout, value => {
-  if (!route.query.layout) layout.value = value
-})
-watch(layout, syncQuery)
-watch(() => JSON.stringify([route.query.range, route.query.platform, route.query.model, route.query.group_by, route.query.dimension, route.query.layout]), () => {
-  const next = routeFilter()
-  if (JSON.stringify(next) !== JSON.stringify(filter.value)) filter.value = next
-  groupBy.value = parseGroupBy(route.query.group_by, route.query.dimension)
-  layout.value = parseLayout(route.query.layout)
-})
+
+function formatTime(value: string) {
+  const date = new Date(value)
+  return Number.isNaN(date.getTime())
+    ? '—'
+    : date.toLocaleString(locale.value, {
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+}
+
+watch(
+  () => JSON.stringify([route.query.range, route.query.platform, route.query.issues]),
+  () => {
+    const next = routeFilter()
+    if (JSON.stringify(next) !== JSON.stringify(filter.value)) filter.value = next
+    const nextIssues = route.query.issues === 'true' || route.query.issues === '1'
+    if (nextIssues !== issuesOnly.value) issuesOnly.value = nextIssues
+  },
+)
+
+watch(
+  () => JSON.stringify([filter.value.platforms, issuesOnly.value]),
+  () => {
+    syncQuery()
+  },
+)
+
+watch(
+  () => JSON.stringify([filter.value.range, isAdmin.value]),
+  () => {
+    syncQuery()
+    void reload(false)
+  },
+)
+
+watch(
+  () => JSON.stringify([filter.value.range, isAdmin.value]),
+  () => {
+    void loadCatalog()
+  },
+)
+
 onMounted(() => {
   document.addEventListener('visibilitychange', visibilityChanged)
-  schedule()
+  void loadCatalog()
+  void loadRates()
   void reload(false, true)
 })
+
 onBeforeUnmount(() => {
   disposed = true
   sequence++
   controller?.abort()
-  modelsController?.abort()
-  errorsController?.abort()
   catalogController?.abort()
   if (timer !== null) window.clearInterval(timer)
   document.removeEventListener('visibilitychange', visibilityChanged)
@@ -416,10 +703,10 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.service-dashboard-select :deep(.select-trigger) {
-  min-height: 2rem;
-  padding: 0.25rem 0.5rem;
-  border-radius: 0.5rem;
-  font-size: 0.75rem;
+.chip-button {
+  @apply inline-flex h-7 items-center gap-1.5 rounded-full bg-surface-3 px-2.5 text-xs font-semibold text-ink-2 transition hover:text-ink;
+}
+.chip-button-active {
+  @apply bg-primary-600 text-white hover:text-white;
 }
 </style>
