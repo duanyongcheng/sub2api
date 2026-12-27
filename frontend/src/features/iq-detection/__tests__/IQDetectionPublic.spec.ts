@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { reactive } from 'vue'
@@ -21,7 +21,8 @@ import {
   useIQDetectionVisibility
 } from '../user/useIQDetectionVisibility'
 import { isIQDetectionNotPublicError } from '../user/publicApi'
-import { resolvePublicBenchmarks, resolvePublicRunScore } from '../user/publicMeta'
+import GroupVerificationLayers from '../user/GroupVerificationLayers.vue'
+import { describePublicRunResult, resolvePublicBenchmarks, resolvePublicRunScore } from '../user/publicMeta'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const read = (path: string) => readFileSync(resolve(here, path), 'utf8')
@@ -195,6 +196,7 @@ describe('User IQ detection route & navigation boundary', () => {
     const matched = routes.find((r) => r.path === '/iq-detection')
     expect(matched).toBeDefined()
     expect(matched?.name).toBe('UserIQDetection')
+    expect(matched?.redirect).toBe('/monitor')
     expect(matched?.meta).toMatchObject({
       requiresAuth: true,
       requiresAdmin: false,
@@ -202,14 +204,16 @@ describe('User IQ detection route & navigation boundary', () => {
     })
   })
 
-  it('adds the sidebar entry to the self (user) groups, gated strictly by the visibility switch', () => {
+  it('offers one monitor entry when either monitoring or verification is enabled', () => {
     const sidebar = read('../../../components/layout/AppSidebar.vue')
     const selfStart = sidebar.indexOf('function buildSelfGroups')
     const selfEnd = sidebar.indexOf('function finalizeGroups')
     const adminStart = sidebar.indexOf('const adminNavGroups = computed')
     const selfSection = sidebar.slice(selfStart, selfEnd)
 
-    expect(selfSection).toMatch(/path: '\/iq-detection',[\s\S]{0,200}?featureFlag: flagIQDetectionPublic/)
+    expect(selfSection).not.toContain("path: '/iq-detection'")
+    expect(selfSection.match(/path: '\/monitor'/g)).toHaveLength(1)
+    expect(selfSection).toContain('featureFlag: () => flagChannelMonitor() || flagIQDetectionPublic()')
     expect(sidebar.slice(adminStart)).not.toContain("path: '/iq-detection'")
     // Unknown must not count as visible (featureFlag treats undefined as shown).
     expect(sidebar).toContain('const flagIQDetectionPublic = () => iqDetectionPublic.value === true')
@@ -217,14 +221,8 @@ describe('User IQ detection route & navigation boundary', () => {
   })
 
   it('keeps the user page free of admin-only data and controls in source', () => {
-    const files = [
-      '../user/IQDetectionPublicView.vue',
-      '../user/IQDetectionPublicGroupSheet.vue',
-      '../user/IQDetectionPublicTrend.vue',
-      '../user/IQDetectionPublicGallery.vue',
-      '../user/publicApi.ts',
-      '../user/publicTypes.ts'
-    ].map(read)
+    const files = readdirSync(resolve(here, '../user')).filter(name => /\.(vue|ts)$/.test(name))
+      .map(name => read('../user/' + name))
     for (const src of files) {
       expect(src).not.toMatch(/runIQDetectionNow|updateIQDetectionConfig|\/admin\/iq-detection/)
       expect(src).not.toMatch(/quarantine|recovery_group_id|trigger_reason|reason_detail|restored_group_ids/i)
@@ -547,6 +545,34 @@ describe('IQ detection visibility cache', () => {
 })
 
 describe('public view helpers', () => {
+  it('renders only public fingerprint evidence, with older runs left and the latest on the right', async () => {
+    const run = candyRun({
+      benchmark_type: 'dubias_fingerprint', fingerprint_prediction: '<img src=x>', fingerprint_family: 'openai',
+      fingerprint_probability: 0.925, fingerprint_matched: true, fingerprint_decision: 'scored', verdict: 'normal'
+    })
+    const group = { ...sampleOverview().groups[0], interval_minutes: 5, fingerprint_mode: 'account_patrol' as const,
+      benchmark_types: ['dubias_fingerprint'], latest_runs_by_benchmark: { dubias_fingerprint: run } }
+    const benchmarks = resolvePublicBenchmarks({ groups: [group], benchmark_types: [] })
+    expect(benchmarks).toEqual(['dubias_fingerprint'])
+    expect(resolvePublicRunScore(run)).toBe(92.5)
+    expect(describePublicRunResult(run).key).toBe('matched')
+    const failed = { ...run, id: 500, fingerprint_matched: false, verdict: 'degraded' as const }
+    expect(describePublicRunResult(failed).key).toBe('unmatched')
+    const wrapper = mount(GroupVerificationLayers, { props: { verification: { group, benchmarks, runs: [run, failed] } } })
+    const slots = wrapper.findAll('[data-testid="fingerprint-slot"]')
+    expect(slots).toHaveLength(18)
+    expect(slots.slice(0, 16).every(slot => slot.classes().includes('bg-surface-3'))).toBe(true)
+    expect(slots[16].classes()).toContain('bg-amber-400')
+    expect(slots[17].classes()).toContain('bg-emerald-500')
+    expect(wrapper.text()).toContain('每格 5 分钟')
+    expect(wrapper.find('[data-testid="verification-iq"]').exists()).toBe(false)
+    await slots[17].trigger('mouseenter')
+    expect(wrapper.get('[role="tooltip"]').text()).toContain('92.5%')
+    expect(wrapper.find('img').exists()).toBe(false)
+    await wrapper.setProps({ verification: { group: { ...group, interval_minutes: undefined }, benchmarks, runs: [] } })
+    expect(wrapper.text()).toContain('手动抽检')
+  })
+
   it('derives scores per benchmark and orders benchmarks canonically', () => {
     expect(resolvePublicRunScore(candyRun({ graded_count: 4, correct_count: 3 }))).toBe(75)
     expect(resolvePublicRunScore(candyRun({ graded_count: 0 }))).toBeNull()
@@ -590,7 +616,7 @@ describe('Admin "visible to users" switch', () => {
     builtin_prompt: 'prompt'
   })
 
-  it('defaults off when the field is missing and shows the /iq-detection link only after saving user_visible=true', async () => {
+  it('defaults off when the field is missing and shows the /monitor link only after saving user_visible=true', async () => {
     const wrapper = mount(IQDetectionSettingsPanel, {
       props: { initialConfig: baseConfig() },
       global: { stubs: { RouterLink: RouterLinkStub } }
@@ -614,9 +640,9 @@ describe('Admin "visible to users" switch', () => {
     expect((adminApiMocks.updateIQDetectionConfig.mock.calls[0][0] as IQDetectionConfig).user_visible).toBe(true)
 
     const link = wrapper.get('[data-testid="iq-user-visible-link"]')
-    expect(wrapper.findComponent(RouterLinkStub).props('to')).toBe('/iq-detection')
+    expect(wrapper.findComponent(RouterLinkStub).props('to')).toBe('/monitor')
     expect(link.text()).toContain('打开用户页面')
-    expect(wrapper.get('[data-testid="iq-user-visible-section"]').text()).toContain('/iq-detection')
+    expect(wrapper.get('[data-testid="iq-user-visible-section"]').text()).toContain('/monitor')
   })
 
   it('reflects a saved user_visible=true from the server with the user-page link and hides it after saving off', async () => {
@@ -627,7 +653,7 @@ describe('Admin "visible to users" switch', () => {
     await flushPromises()
     expect(wrapper.get('[data-testid="iq-user-visible-toggle"]').attributes('aria-checked')).toBe('true')
     expect(wrapper.find('[data-testid="iq-user-visible-link"]').exists()).toBe(true)
-    expect(wrapper.findComponent(RouterLinkStub).props('to')).toBe('/iq-detection')
+    expect(wrapper.findComponent(RouterLinkStub).props('to')).toBe('/monitor')
 
     await wrapper.get('[data-testid="iq-user-visible-toggle"]').trigger('click')
     await wrapper.get('[data-testid="iq-save-config-btn"]').trigger('click')

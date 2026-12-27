@@ -1,6 +1,12 @@
 <template>
   <section class="min-w-0 overflow-hidden rounded-card border border-edge bg-surface shadow-xs">
     <template v-if="active">
+      <ol class="grid gap-2 border-b border-edge px-4 py-3 text-xs font-medium text-ink-2 sm:grid-cols-2 lg:grid-cols-4">
+        <li v-for="step in 4" :key="step" class="flex items-center justify-between gap-1">
+          {{ t(`iqDetection.fingerprint.step${step}`) }}
+          <Icon v-if="step < 4" name="arrowRight" size="xs" class="text-primary-600" />
+        </li>
+      </ol>
       <div class="flex flex-wrap items-center justify-between gap-3 border-b border-edge bg-surface-2 px-4 py-3 sm:px-5">
         <div class="grid w-full gap-2 sm:flex sm:w-auto sm:flex-wrap sm:items-center">
           <Select
@@ -74,6 +80,10 @@
                 {{ t(`iqDetection.quarantine.statuses.${log.status}`) }}
               </span>
             </div>
+            <p v-if="log.status === 'quarantined'" class="mt-2">
+              <span class="rounded-full bg-surface-3 px-2 py-1 font-medium">{{ t(log.keep_schedulable ? 'iqDetection.fingerprint.active' : 'iqDetection.fingerprint.paused') }}</span>
+            </p>
+            <p v-if="log.requested_model" class="mt-1.5 font-mono text-ink-2">{{ log.requested_model }}</p>
           </div>
           <div class="min-w-0">
             <div class="font-semibold">{{ t(`iqDetection.quarantine.reasons.${log.trigger_reason}`) }}</div>
@@ -105,16 +115,33 @@
             <template v-else>
               <dt class="text-ink-2">{{ t('iqDetection.quarantine.startedAt') }}</dt>
               <dd class="tabular-nums">{{ formatDateTime(log.quarantined_at) }}</dd>
-              <dt class="text-ink-2">
-                {{ t(log.status === 'cancelled' ? 'iqDetection.quarantine.plannedAt' : 'iqDetection.quarantine.expectedAt') }}
-              </dt>
-              <dd class="tabular-nums">{{ formatDateTime(log.recover_after) }}</dd>
+              <template v-if="log.recheck_required_passes">
+                <dd class="col-span-full font-semibold tabular-nums">{{ t('iqDetection.fingerprint.progress', { count: log.recheck_pass_count ?? 0, total: log.recheck_required_passes }) }}</dd>
+              </template>
+              <template v-else>
+                <dt class="text-ink-2">
+                  {{ t(log.status === 'cancelled' ? 'iqDetection.quarantine.plannedAt' : 'iqDetection.quarantine.expectedAt') }}
+                </dt>
+                <dd class="tabular-nums">{{ formatDateTime(log.recover_after) }}</dd>
+              </template>
+              <template v-if="log.last_rechecked_at || log.recheck_required_passes">
+                <dt class="text-ink-2">{{ t('iqDetection.fingerprint.last') }}</dt>
+                <dd class="tabular-nums">{{ formatDateTime(log.last_rechecked_at) }}</dd>
+              </template>
               <template v-if="log.status === 'recovered'">
                 <dt class="text-ink-2">{{ t('iqDetection.quarantine.recoveredAt') }}</dt>
                 <dd class="tabular-nums">{{ formatDateTime(log.recovered_at) }}</dd>
               </template>
             </template>
           </dl>
+          <div v-if="log.status === 'quarantined'" class="col-span-full flex flex-wrap justify-end gap-2">
+            <button v-for="action in actions" :key="action" class="btn btn-secondary btn-sm"
+              :data-testid="'iq-' + action + '-' + log.id" :disabled="!!busy[log.id]" :aria-busy="busy[log.id] === action"
+              @click="perform(log.id, action)">
+              <Icon v-if="busy[log.id] === action" name="refresh" size="xs" class="animate-spin" />
+              {{ t('iqDetection.fingerprint.' + action) }}
+            </button>
+          </div>
         </li>
       </ul>
       <div v-if="total > 0" class="iq-pagination">
@@ -138,7 +165,9 @@ import Select from '@/components/common/Select.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { platformBadgeClass, platformLabel } from '@/utils/platformColors'
-import { listIQDetectionQuarantineLogs } from './api'
+import { useAppStore } from '@/stores/app'
+import { extractApiErrorMessage } from '@/utils/apiError'
+import { listIQDetectionQuarantineLogs, recheckIQDetectionQuarantineLog, recoverIQDetectionQuarantineLog } from './api'
 import type {
   IQDetectionQuarantineLog,
   IQDetectionQuarantineReason,
@@ -155,7 +184,7 @@ const statusClasses: Record<IQDetectionQuarantineStatus, string> = {
   skipped_low_capacity: 'bg-primary-50 text-primary-700 dark:bg-primary-950/40 dark:text-primary-300',
   cancelled: 'bg-surface-3 text-ink-2'
 }
-const reasons: IQDetectionQuarantineReason[] = ['candy_failed', 'overload_503', 'manual_quarantine']
+const reasons: IQDetectionQuarantineReason[] = ['candy_failed', 'overload_503', 'manual_quarantine', 'fingerprint_mismatch']
 const statusOptions = computed(() => [
   { value: '', label: t('iqDetection.quarantine.allStatuses') },
   ...Object.keys(statusClasses).map((value) => ({
@@ -186,6 +215,27 @@ const total = ref(0)
 const loading = ref(false)
 const failed = ref(false)
 let request: AbortController | null = null
+
+const app = useAppStore()
+const actions = ['recheck', 'recover'] as const
+const busy = ref<Record<number, string>>({})
+async function perform(id: number, action: typeof actions[number]) {
+  if (busy.value[id]) return
+  busy.value[id] = action
+  try {
+    const result = action === 'recheck' ? await recheckIQDetectionQuarantineLog(id) : await recoverIQDetectionQuarantineLog(id)
+    logs.value = logs.value.map(log => log.id === id ? result.log : log)
+    if (result.recovered) app.showSuccess(t('iqDetection.fingerprint.restored'))
+    else if (action === 'recheck' && result.log.status === 'quarantined') app.showSuccess(t('iqDetection.fingerprint.checked'))
+    else app.showWarning(t('iqDetection.fingerprint.cancelled'))
+    emit('refresh')
+    if (props.active) await loadLogs()
+  } catch (err) {
+    app.showError(extractApiErrorMessage(err))
+  } finally {
+    delete busy.value[id]
+  }
+}
 
 function groupNames(ids: number[], names: string[]): string {
   const labels = ids?.length ? ids.map((id, i) => names?.[i] || `#${id}`) : names

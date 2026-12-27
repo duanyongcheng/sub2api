@@ -12,8 +12,9 @@ import (
 )
 
 const (
-	IQBenchmarkCandyLogic = "candy_logic"
-	IQBenchmarkPelicanSVG = "pelican_svg"
+	IQBenchmarkCandyLogic        = "candy_logic"
+	IQBenchmarkPelicanSVG        = "pelican_svg"
+	IQBenchmarkDubiasFingerprint = "dubias_fingerprint"
 
 	IQDetectionPelicanTestsPerGroup = 1
 	IQPelicanPassScore              = 70
@@ -140,7 +141,7 @@ type pelicanCircle struct {
 // IsValidIQBenchmarkType 判断评测题型是否受支持。
 func IsValidIQBenchmarkType(benchmarkType string) bool {
 	switch benchmarkType {
-	case IQBenchmarkCandyLogic, IQBenchmarkPelicanSVG:
+	case IQBenchmarkCandyLogic, IQBenchmarkPelicanSVG, IQBenchmarkDubiasFingerprint:
 		return true
 	default:
 		return false
@@ -156,7 +157,7 @@ func NormalizeIQBenchmarkType(raw string) string {
 	return trimmed
 }
 
-// NormalizeAndValidateIQBenchmarkTypes 归一化并校验启用的题型列表（支持单选或双题型同时开启，按固定规范顺序去重）。
+// NormalizeAndValidateIQBenchmarkTypes 归一化并校验启用的题型列表（按固定规范顺序去重）。
 func NormalizeAndValidateIQBenchmarkTypes(rawTypes []string, legacySingle string) ([]string, error) {
 	if len(rawTypes) > 0 {
 		selected := make(map[string]struct{}, len(rawTypes))
@@ -173,8 +174,8 @@ func NormalizeAndValidateIQBenchmarkTypes(rawTypes []string, legacySingle string
 		if len(selected) == 0 {
 			return nil, fmt.Errorf("%w: at least one benchmark must be enabled", ErrIQDetectionInvalidConfig)
 		}
-		ordered := make([]string, 0, 2)
-		for _, canonical := range []string{IQBenchmarkCandyLogic, IQBenchmarkPelicanSVG} {
+		ordered := make([]string, 0, 3)
+		for _, canonical := range []string{IQBenchmarkCandyLogic, IQBenchmarkPelicanSVG, IQBenchmarkDubiasFingerprint} {
 			if _, ok := selected[canonical]; ok {
 				ordered = append(ordered, canonical)
 			}
@@ -184,7 +185,7 @@ func NormalizeAndValidateIQBenchmarkTypes(rawTypes []string, legacySingle string
 
 	single := NormalizeIQBenchmarkType(legacySingle)
 	if !IsValidIQBenchmarkType(single) {
-		return nil, fmt.Errorf("%w: benchmark_type must be one of candy_logic, pelican_svg", ErrIQDetectionInvalidConfig)
+		return nil, fmt.Errorf("%w: benchmark_type must be one of candy_logic, pelican_svg, dubias_fingerprint", ErrIQDetectionInvalidConfig)
 	}
 	return []string{single}, nil
 }
@@ -245,8 +246,8 @@ func UnionIQGroupBenchmarks(cfg *IQDetectionConfig) []string {
 			selected[bt] = struct{}{}
 		}
 	}
-	ordered := make([]string, 0, 2)
-	for _, canonical := range []string{IQBenchmarkCandyLogic, IQBenchmarkPelicanSVG} {
+	ordered := make([]string, 0, 3)
+	for _, canonical := range []string{IQBenchmarkCandyLogic, IQBenchmarkPelicanSVG, IQBenchmarkDubiasFingerprint} {
 		if _, ok := selected[canonical]; ok {
 			ordered = append(ordered, canonical)
 		}
@@ -267,7 +268,10 @@ func cloneIQGroupBenchmarks(src map[int64][]string) map[int64][]string {
 
 // EffectiveTestsPerGroupForBenchmark 计算指定题型的实际抽检轮数：鹈鹕 SVG 动画恒定固定为 1 轮/组，抽检轮数仅对黑袋摸糖题生效。
 func EffectiveTestsPerGroupForBenchmark(benchmarkType string, configured int) int {
-	if NormalizeIQBenchmarkType(benchmarkType) == IQBenchmarkPelicanSVG {
+	switch NormalizeIQBenchmarkType(benchmarkType) {
+	case IQBenchmarkDubiasFingerprint:
+		return 1
+	case IQBenchmarkPelicanSVG:
 		return IQDetectionPelicanTestsPerGroup
 	}
 	if configured < 1 {
@@ -284,14 +288,18 @@ func IQDetectionPromptForBenchmark(benchmarkType string) string {
 	if NormalizeIQBenchmarkType(benchmarkType) == IQBenchmarkPelicanSVG {
 		return IQDetectionPelicanPrompt
 	}
+	if NormalizeIQBenchmarkType(benchmarkType) == IQBenchmarkDubiasFingerprint {
+		return "Dubias fingerprint challenge"
+	}
 	return IQDetectionCandyPrompt
 }
 
 // BuiltinIQDetectionPrompts 返回全部内置题型及其提示词映射。
 func BuiltinIQDetectionPrompts() map[string]string {
 	return map[string]string{
-		IQBenchmarkCandyLogic: IQDetectionCandyPrompt,
-		IQBenchmarkPelicanSVG: IQDetectionPelicanPrompt,
+		IQBenchmarkCandyLogic:        IQDetectionCandyPrompt,
+		IQBenchmarkPelicanSVG:        IQDetectionPelicanPrompt,
+		IQBenchmarkDubiasFingerprint: "Dubias fingerprint challenge",
 	}
 }
 

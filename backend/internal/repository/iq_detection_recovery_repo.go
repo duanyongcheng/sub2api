@@ -10,6 +10,18 @@ import (
 	"github.com/lib/pq"
 )
 
+func (r *iqDetectionRepository) ListDueQuarantineRechecks(ctx context.Context) ([]int64, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT l.id FROM iq_detection_quarantine_logs l JOIN iq_detection_config c ON c.id = 1
+		WHERE l.status = 'quarantined' AND c.quarantine_recheck_enabled
+		  AND (l.last_rechecked_at IS NULL OR l.last_rechecked_at + c.quarantine_recheck_interval_minutes * INTERVAL '1 minute' <= NOW())
+		ORDER BY l.last_rechecked_at NULLS FIRST, l.id`)
+	if err != nil {
+		return nil, err
+	}
+	return scanIQIDs(rows)
+}
+
 // 已隔离账号按记录到期，即使后来关闭自动隔离也继续恢复。人工停调同时满足
 // “仅在降智组”和“已停调”满指定时长才生效。每个候选在事务内重新核对。
 func (r *iqDetectionRepository) ListIQRecoveryCandidates(ctx context.Context) ([]int64, error) {
@@ -19,9 +31,13 @@ func (r *iqDetectionRepository) ListIQRecoveryCandidates(ctx context.Context) ([
 		LEFT JOIN accounts a ON a.id = l.account_id AND a.deleted_at IS NULL
 		LEFT JOIN account_groups ag ON ag.account_id = l.account_id AND ag.group_id = l.quarantine_group_id
 		WHERE l.status = 'quarantined' AND (
-			l.recover_after <= NOW() OR a.id IS NULL OR a.status <> 'active' OR a.schedulable
-			OR ag.group_id IS NULL OR ag.created_at > l.quarantined_at
-			OR a.schedulable_disabled_at > l.quarantined_at
+			(l.recheck_required_passes = 0 AND l.recover_after <= NOW()
+			 AND NOT (SELECT quarantine_recheck_enabled FROM iq_detection_config WHERE id = 1))
+			OR a.id IS NULL OR a.status <> 'active' OR a.platform <> l.platform OR a.schedulable <> l.keep_schedulable
+			OR (a.auto_pause_on_expired AND a.expires_at <= NOW())
+			OR ag.group_id IS NULL OR NOT EXISTS (SELECT 1 FROM groups g WHERE g.id = l.quarantine_group_id AND g.deleted_at IS NULL)
+			OR (NOT l.keep_schedulable AND (ag.created_at > l.quarantined_at
+			    OR a.schedulable_disabled_at > l.quarantined_at OR a.schedulable_disabled_at IS NULL))
 			OR EXISTS (SELECT 1 FROM account_groups other WHERE other.account_id = l.account_id AND other.group_id <> l.quarantine_group_id)
 		)
 		UNION ALL
@@ -38,11 +54,15 @@ func (r *iqDetectionRepository) ListIQRecoveryCandidates(ctx context.Context) ([
 		  AND NOT EXISTS (SELECT 1 FROM account_groups other WHERE other.account_id = a.id AND other.group_id <> ag.group_id)
 		  AND NOT EXISTS (
 			SELECT 1 FROM iq_detection_quarantine_logs l WHERE l.account_id = a.id
-			  AND (l.status = 'quarantined' OR (l.status = 'cancelled' AND l.quarantined_at >= GREATEST(a.schedulable_disabled_at, ag.created_at)))
+			  AND (l.status = 'quarantined' OR (l.status = 'cancelled' AND (l.quarantined_at >= GREATEST(a.schedulable_disabled_at, ag.created_at) OR (l.keep_schedulable AND l.quarantined_at >= ag.created_at))))
 		  )`)
 	if err != nil {
 		return nil, err
 	}
+	return scanIQIDs(rows)
+}
+
+func scanIQIDs(rows *sql.Rows) ([]int64, error) {
 	defer func() { _ = rows.Close() }()
 	var ids []int64
 	for rows.Next() {
@@ -56,13 +76,16 @@ func (r *iqDetectionRepository) ListIQRecoveryCandidates(ctx context.Context) ([
 }
 
 type iqPendingRecovery struct {
-	logID       int64
-	groupID     int64
-	platform    string
-	originalIDs []int64
-	priorities  []int64
-	since       time.Time
-	due         time.Time
+	logID                 int64
+	groupID               int64
+	platform              string
+	originalIDs           []int64
+	priorities            []int64
+	since                 time.Time
+	due                   *time.Time
+	keepSchedulable       bool
+	recheckPassCount      int
+	recheckRequiredPasses int
 }
 
 func (p *iqPendingRecovery) cancellationReason(a *iqAccountState, now time.Time) string {
@@ -73,9 +96,11 @@ func (p *iqPendingRecovery) cancellationReason(a *iqAccountState, now time.Time)
 		return "账号状态或平台已变更"
 	case a.AutoPauseOnExpired && a.ExpiresAt != nil && !a.ExpiresAt.After(now):
 		return "账号已过期"
-	case a.Schedulable || a.disabledAt == nil || a.disabledAt.After(p.since):
+	case p.keepSchedulable && !a.Schedulable:
+		return "账号已被手动停调"
+	case !p.keepSchedulable && (a.Schedulable || a.disabledAt == nil || a.disabledAt.After(p.since)):
 		return "账号调度开关已变更"
-	case len(a.groups) != 1 || a.groups[0].ID != p.groupID || a.groups[0].boundAt.After(p.since):
+	case len(a.groups) != 1 || a.groups[0].ID != p.groupID || (!p.keepSchedulable && a.groups[0].boundAt.After(p.since)):
 		return "账号分组已变更"
 	default:
 		return ""
@@ -133,6 +158,14 @@ func (p *iqPendingRecovery) cancel(ctx context.Context, tx *sql.Tx, reason strin
 }
 
 func (r *iqDetectionRepository) RecoverIQAccount(ctx context.Context, accountID int64, validate func(*service.Account) error) (bool, error) {
+	return r.recoverIQAccount(ctx, accountID, validate, nil, 0, nil)
+}
+
+func (r *iqDetectionRepository) ApplyIQQuarantineAction(ctx context.Context, log *service.IQDetectionQuarantineLog, version int64, run *service.IQDetectionRun, validate func(*service.Account) error) (bool, error) {
+	return r.recoverIQAccount(ctx, log.AccountID, validate, log, version, run)
+}
+
+func (r *iqDetectionRepository) recoverIQAccount(ctx context.Context, accountID int64, validate func(*service.Account) error, log *service.IQDetectionQuarantineLog, version int64, run *service.IQDetectionRun) (bool, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
@@ -141,9 +174,10 @@ func (r *iqDetectionRepository) RecoverIQAccount(ctx context.Context, accountID 
 	var cfg service.IQDetectionConfig
 	var now time.Time
 	err = tx.QueryRowContext(ctx, `
-		SELECT auto_quarantine_enabled, quarantine_group_id, recovery_group_id, quarantine_duration_minutes, NOW()
+		SELECT auto_quarantine_enabled, quarantine_group_id, recovery_group_id, quarantine_duration_minutes,
+		       version, quarantine_recheck_enabled, quarantine_recheck_required_passes, NOW()
 		FROM iq_detection_config WHERE id = 1 FOR SHARE`).
-		Scan(&cfg.AutoQuarantineEnabled, &cfg.QuarantineGroupID, &cfg.RecoveryGroupID, &cfg.QuarantineDurationMinutes, &now)
+		Scan(&cfg.AutoQuarantineEnabled, &cfg.QuarantineGroupID, &cfg.RecoveryGroupID, &cfg.QuarantineDurationMinutes, &cfg.Version, &cfg.QuarantineRecheckEnabled, &cfg.QuarantineRecheckRequiredPasses, &now)
 	if err != nil {
 		return false, err
 	}
@@ -153,9 +187,17 @@ func (r *iqDetectionRepository) RecoverIQAccount(ctx context.Context, accountID 
 	}
 	var p iqPendingRecovery
 	err = tx.QueryRowContext(ctx, `
-		SELECT id, quarantine_group_id, platform, original_group_ids, original_group_priorities, quarantined_at, recover_after
+		SELECT id, quarantine_group_id, platform, original_group_ids, original_group_priorities, quarantined_at,
+		       recover_after, keep_schedulable, recheck_pass_count, recheck_required_passes
 		FROM iq_detection_quarantine_logs WHERE account_id = $1 AND status = 'quarantined' FOR UPDATE`, accountID).
-		Scan(&p.logID, &p.groupID, &p.platform, pq.Array(&p.originalIDs), pq.Array(&p.priorities), &p.since, &p.due)
+		Scan(&p.logID, &p.groupID, &p.platform, pq.Array(&p.originalIDs), pq.Array(&p.priorities), &p.since, &p.due,
+			&p.keepSchedulable, &p.recheckPassCount, &p.recheckRequiredPasses)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	if log != nil && (p.logID != log.ID || (run != nil && version != cfg.Version)) {
+		return false, service.ErrIQLogChanged
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		if !cfg.AutoQuarantineEnabled || cfg.QuarantineGroupID == nil || cfg.RecoveryGroupID == nil ||
 			a == nil || a.disabledAt == nil || len(a.groups) != 1 || a.groups[0].Platform != a.Platform {
@@ -170,14 +212,13 @@ func (r *iqDetectionRepository) RecoverIQAccount(ctx context.Context, accountID 
 		var cancelled bool
 		err := tx.QueryRowContext(ctx, `SELECT EXISTS (
 			SELECT 1 FROM iq_detection_quarantine_logs
-			WHERE account_id = $1 AND status = 'cancelled' AND quarantined_at >= $2)`,
-			accountID, p.since).Scan(&cancelled)
+			WHERE account_id = $1 AND status = 'cancelled' AND (quarantined_at >= $2 OR (keep_schedulable AND quarantined_at >= $3)))`,
+			accountID, p.since, a.groups[0].boundAt).Scan(&cancelled)
 		if err != nil || cancelled {
 			return false, err
 		}
-		p.due = p.since.Add(time.Duration(cfg.QuarantineDurationMinutes) * time.Minute)
-	} else if err != nil {
-		return false, err
+		due := p.since.Add(time.Duration(cfg.QuarantineDurationMinutes) * time.Minute)
+		p.due = &due
 	}
 	if reason := p.cancellationReason(a, now); reason != "" {
 		if p.logID == 0 {
@@ -185,8 +226,42 @@ func (r *iqDetectionRepository) RecoverIQAccount(ctx context.Context, accountID 
 		}
 		return false, p.cancel(ctx, tx, reason)
 	}
-	if p.due.After(now) {
-		return false, nil
+	switch {
+	case run != nil:
+		// A concurrent check of the same snapshot may commit only once, even across instances.
+		if run.Verdict == service.IQVerdictNormal {
+			p.recheckPassCount++
+		} else if run.GradedCount > 0 {
+			p.recheckPassCount = 0
+		}
+		required := max(1, cfg.QuarantineRecheckRequiredPasses)
+		if cfg.QuarantineRecheckEnabled || p.recheckRequiredPasses > 0 {
+			p.recheckRequiredPasses = required
+		}
+		result, err := tx.ExecContext(ctx, `
+			UPDATE iq_detection_quarantine_logs
+			SET last_rechecked_at = clock_timestamp(), recheck_pass_count = $2, recheck_required_passes = $3
+			WHERE id = $1 AND last_rechecked_at IS NOT DISTINCT FROM $4::timestamptz`, p.logID, p.recheckPassCount, p.recheckRequiredPasses, log.LastRecheckedAt)
+		if err != nil {
+			return false, err
+		}
+		changed, err := result.RowsAffected()
+		if err != nil {
+			return false, err
+		}
+		if changed != 1 {
+			return false, service.ErrIQLogChanged
+		}
+		if err = createIQRun(ctx, tx, run); err != nil {
+			return false, err
+		}
+		if run.Verdict != service.IQVerdictNormal || p.recheckPassCount < required {
+			return false, tx.Commit()
+		}
+	case log == nil:
+		if p.recheckRequiredPasses > 0 || (p.logID != 0 && cfg.QuarantineRecheckEnabled) || p.due == nil || p.due.After(now) {
+			return false, nil
+		}
 	}
 
 	targets, err := p.targets(ctx, tx, cfg.RecoveryGroupID)

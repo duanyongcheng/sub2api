@@ -58,6 +58,7 @@ func (r *IQDetectionRunner) Start() {
 			})
 		}
 		startWorker(r.recover)
+		startWorker(r.recheck)
 		startWorker(r.patrol)
 		go func() {
 			workers.Wait()
@@ -94,6 +95,7 @@ func (r *IQDetectionRunner) Tick(parentCtx context.Context) {
 		return
 	}
 	r.recover(parentCtx)
+	r.recheck(parentCtx)
 	r.patrol(parentCtx)
 }
 
@@ -101,6 +103,12 @@ func (r *IQDetectionRunner) recover(parentCtx context.Context) {
 	ctx, cancel := context.WithTimeout(parentCtx, iqDetectionRunnerTickInterval)
 	defer cancel()
 	r.svc.recoverIQAccounts(ctx)
+}
+
+func (r *IQDetectionRunner) recheck(parentCtx context.Context) {
+	ctx, cancel := context.WithTimeout(parentCtx, iqDetectionRunnerPatrolTimeout)
+	defer cancel()
+	r.svc.recheckQuarantinedAccounts(ctx)
 }
 
 func (r *IQDetectionRunner) patrol(parentCtx context.Context) {

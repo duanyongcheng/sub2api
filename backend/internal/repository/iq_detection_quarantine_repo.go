@@ -27,10 +27,7 @@ func (r *iqDetectionRepository) ListQuarantineLogs(ctx context.Context, filter s
 	if err != nil {
 		return nil, 0, err
 	}
-	rows, err := r.db.QueryContext(ctx, `SELECT id, account_id, account_name, platform, run_id, benchmark_type,
-		trigger_reason, reason_detail, original_group_ids, original_group_names, quarantine_group_id,
-		quarantine_group_name, restored_group_ids, restored_group_names, status,
-		quarantined_at, recover_after, recovered_at, created_at`+from+`
+	rows, err := r.db.QueryContext(ctx, `SELECT `+iqLogColumns+from+`
 		ORDER BY created_at DESC, id DESC LIMIT $3 OFFSET $4`,
 		filter.Status, filter.TriggerReason, filter.PageSize, (filter.Page-1)*filter.PageSize)
 	if err != nil {
@@ -41,15 +38,38 @@ func (r *iqDetectionRepository) ListQuarantineLogs(ctx context.Context, filter s
 	items := make([]service.IQDetectionQuarantineLog, 0, filter.PageSize)
 	for rows.Next() {
 		var item service.IQDetectionQuarantineLog
-		if err := rows.Scan(&item.ID, &item.AccountID, &item.AccountName, &item.Platform, &item.RunID, &item.BenchmarkType,
-			&item.TriggerReason, &item.ReasonDetail, pq.Array(&item.OriginalGroupIDs), pq.Array(&item.OriginalGroupNames),
-			&item.QuarantineGroupID, &item.QuarantineGroupName, pq.Array(&item.RestoredGroupIDs), pq.Array(&item.RestoredGroupNames),
-			&item.Status, &item.QuarantinedAt, &item.RecoverAfter, &item.RecoveredAt, &item.CreatedAt); err != nil {
+		if err := scanIQLog(rows, &item); err != nil {
 			return nil, 0, err
 		}
 		items = append(items, item)
 	}
 	return items, total, rows.Err()
+}
+
+const iqLogColumns = `id, account_id, account_name, platform, run_id, benchmark_type,
+		trigger_reason, reason_detail, original_group_ids, original_group_names, quarantine_group_id,
+		quarantine_group_name, restored_group_ids, restored_group_names, status,
+		quarantined_at, recover_after, recovered_at, created_at, keep_schedulable, requested_model,
+		recheck_pass_count, recheck_required_passes, last_rechecked_at`
+
+func scanIQLog(row interface{ Scan(...any) error }, item *service.IQDetectionQuarantineLog) error {
+	return row.Scan(&item.ID, &item.AccountID, &item.AccountName, &item.Platform, &item.RunID, &item.BenchmarkType,
+		&item.TriggerReason, &item.ReasonDetail, pq.Array(&item.OriginalGroupIDs), pq.Array(&item.OriginalGroupNames),
+		&item.QuarantineGroupID, &item.QuarantineGroupName, pq.Array(&item.RestoredGroupIDs), pq.Array(&item.RestoredGroupNames),
+		&item.Status, &item.QuarantinedAt, &item.RecoverAfter, &item.RecoveredAt, &item.CreatedAt, &item.KeepSchedulable, &item.RequestedModel,
+		&item.RecheckPassCount, &item.RecheckRequiredPasses, &item.LastRecheckedAt)
+}
+
+func (r *iqDetectionRepository) GetQuarantineLog(ctx context.Context, id int64) (*service.IQDetectionQuarantineLog, error) {
+	var item service.IQDetectionQuarantineLog
+	err := scanIQLog(r.db.QueryRowContext(ctx, `SELECT `+iqLogColumns+` FROM iq_detection_quarantine_logs WHERE id=$1`, id), &item)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, service.ErrIQLogNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &item, nil
 }
 
 type iqAccountState struct {
@@ -198,14 +218,18 @@ func (r *iqDetectionRepository) QuarantineIQAccount(ctx context.Context, input s
 	}
 	defer func() { _ = tx.Rollback() }()
 	var quarantine iqGroupBinding
-	var floor, minutes int
+	var floor, minutes, recheckPasses int
+	var keepSchedulable bool
 	err = tx.QueryRowContext(ctx, `
-		SELECT g.id, g.name, g.require_oauth_only, c.quarantine_min_available, c.quarantine_duration_minutes
-		FROM iq_detection_config c JOIN groups g ON g.id = c.quarantine_group_id
+		SELECT g.id, g.name, g.require_oauth_only, c.quarantine_min_available, c.quarantine_duration_minutes,
+		       c.quarantine_keep_schedulable,
+		       CASE WHEN c.quarantine_recheck_enabled THEN c.quarantine_recheck_required_passes ELSE 0 END
+		FROM iq_detection_config c JOIN groups g ON g.id = COALESCE(
+		    NULLIF((c.group_quarantine_groups ->> ($3::bigint)::text)::bigint, 0), c.quarantine_group_id)
 		WHERE c.id = 1 AND c.version = $1 AND c.auto_quarantine_enabled
 		  AND g.platform = $2 AND g.deleted_at IS NULL AND g.id <> $3
 		FOR UPDATE OF c FOR SHARE OF g`, input.ConfigVersion, input.Platform, input.GroupID).
-		Scan(&quarantine.ID, &quarantine.Name, &quarantine.RequireOAuthOnly, &floor, &minutes)
+		Scan(&quarantine.ID, &quarantine.Name, &quarantine.RequireOAuthOnly, &floor, &minutes, &keepSchedulable, &recheckPasses)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, false, nil
 	}
@@ -246,19 +270,18 @@ func (r *iqDetectionRepository) QuarantineIQAccount(ctx context.Context, input s
 		INSERT INTO iq_detection_quarantine_logs
 			(account_id, account_name, platform, benchmark_type, trigger_reason, reason_detail,
 			 original_group_ids, original_group_names, original_group_priorities, quarantine_group_id,
-			 quarantine_group_name, status, recover_after)
+			 quarantine_group_name, status, recover_after, keep_schedulable, requested_model, recheck_required_passes)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,
-			CASE WHEN $12::varchar = 'quarantined' THEN NOW() + $13::int * INTERVAL '1 minute' END)
+			CASE WHEN $12::varchar = 'quarantined' AND $16::int = 0 THEN NOW() + $13::int * INTERVAL '1 minute' END, $14, $15, $16)
 		RETURNING id`, account.ID, account.Name, account.Platform, input.BenchmarkType, input.TriggerReason,
-		detail, pq.Array(ids), pq.Array(names), pq.Array(priorities), quarantine.ID, quarantine.Name, status, minutes).
-		Scan(&logID)
+		detail, pq.Array(ids), pq.Array(names), pq.Array(priorities), quarantine.ID, quarantine.Name, status, minutes, keepSchedulable, input.RequestedModel, recheckPasses).Scan(&logID)
 	if err != nil {
 		return 0, false, err
 	}
 	moved := status == service.IQQuarantined
 	if moved {
 		quarantine.priority = 1
-		if err := moveIQAccount(ctx, tx, account, []iqGroupBinding{quarantine}, false); err != nil {
+		if err := moveIQAccount(ctx, tx, account, []iqGroupBinding{quarantine}, keepSchedulable); err != nil {
 			return 0, false, err
 		}
 	}

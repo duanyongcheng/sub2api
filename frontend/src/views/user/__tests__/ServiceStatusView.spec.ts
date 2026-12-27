@@ -111,6 +111,19 @@ describe('Service status dashboard', () => {
     expect(wrapper.find('[data-testid="service-error-distribution"]').exists()).toBe(true)
   })
 
+  it('opens cards when verification arrives and preserves explicit matrix selection', async () => {
+    await view(true)
+    const verifications = { 7: { group: { group_id: 7, group_name: 'DS', platform: 'deepseek', health: null,
+      latest_runs_by_benchmark: {} }, benchmarks: ['dubias_fingerprint'], runs: [] } }
+    await wrapper.setProps({ verifications })
+    expect(wrapper.get('[data-service-layout="cards"]').attributes('aria-pressed')).toBe('true')
+    await wrapper.get('[data-service-layout="matrix"]').trigger('click')
+    await flushPromises()
+    expect(mocks.query.layout).toBe('matrix')
+    await wrapper.setProps({ verifications: { ...verifications } })
+    expect(wrapper.get('[data-service-layout="matrix"]').attributes('aria-pressed')).toBe('true')
+  })
+
   it('uses admin APIs consistently and exposes throughput to administrators', async () => {
     mocks.auth.isAdmin = true
     await view(true)

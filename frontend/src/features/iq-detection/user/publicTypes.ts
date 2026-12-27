@@ -21,6 +21,11 @@ export interface IQDetectionPublicRun {
   group_id: number
   group_name: string
   benchmark_type: IQDetectionBenchmarkType | string
+  fingerprint_decision?: string
+  fingerprint_matched?: boolean
+  fingerprint_prediction?: string
+  fingerprint_family?: string
+  fingerprint_probability?: number
   requested_model: string
   reasoning_effort: string
   tests_count: number
@@ -40,6 +45,8 @@ export interface IQDetectionPublicGroup {
   group_id: number
   group_name: string
   platform: string
+  interval_minutes?: number
+  fingerprint_mode?: 'group_sample' | 'account_patrol'
   /** Public probe model configured for this group. */
   configured_model?: string
   /** Benchmarks enabled for this group. */
@@ -48,6 +55,15 @@ export interface IQDetectionPublicGroup {
   health: IQDetectionVerdict | null
   latest_runs_by_benchmark: Partial<Record<string, IQDetectionPublicRun>>
 }
+
+export interface PublicGroupVerificationData {
+  group: IQDetectionPublicGroup
+  benchmarks: IQDetectionBenchmarkType[]
+  runs: IQDetectionPublicRun[]
+  historyFailed?: boolean
+}
+
+export type VerificationMap = Record<number, PublicGroupVerificationData>
 
 export interface IQDetectionPublicOverview {
   benchmark_types: string[]

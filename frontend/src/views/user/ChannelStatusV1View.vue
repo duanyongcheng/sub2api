@@ -7,16 +7,23 @@
       :loading="loading"
       :auto-refresh="autoRefresh"
       @update:window="handleWindowChange"
-      @refresh="refresh()"
+      @refresh="refreshManually"
     />
 
     <MonitorCardGrid
+      :verifications="verifications"
+      @verify-details="emit('verify-details', $event)"
       :items="items"
       :window="currentWindow"
       :countdown-seconds="countdown"
       :loading="loading"
       :detail-cache="detailCache"
       @card-click="openDetail"
+    />
+
+    <IQDetectionPublicView
+      v-if="unlinkedGroups" embedded class="mt-5" :verifications="unlinkedGroups"
+      @refresh="emit('refresh')" @verify-details="emit('verify-details', $event)"
     />
 
     <MonitorDetailDialog
@@ -39,6 +46,8 @@ import {
   type UserMonitorView,
   type UserMonitorDetail,
 } from '@/api/channelMonitor'
+import IQDetectionPublicView from '@/features/iq-detection/user/IQDetectionPublicView.vue'
+import type { VerificationMap } from '@/features/iq-detection/user/publicTypes'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import MonitorHero, {
   type MonitorWindow,
@@ -53,8 +62,8 @@ const { t } = useI18n()
 const appStore = useAppStore()
 
 /** Embedded mode renders inside the status page shell (no second AppLayout). */
-withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false })
-const emit = defineEmits<{ loaded: [count: number] }>()
+const props = withDefaults(defineProps<{ embedded?: boolean; verifications?: VerificationMap }>(), { embedded: false })
+const emit = defineEmits<{ 'verify-details': [id: number]; loaded: [count: number]; refresh: [] }>()
 
 // ── State ──
 const items = ref<UserMonitorView[]>([])
@@ -77,6 +86,14 @@ const autoRefresh = useAutoRefresh({
 const countdown = autoRefresh.countdown
 
 // ── Computed ──
+// Older probe lists identify monitors by ID but provide only a display name for the group.
+const unlinkedGroups = computed(() => {
+  if (!props.verifications || !items.value.length) return null
+  const linked = new Set(items.value.map(item => item.group_id))
+  const remaining = Object.entries(props.verifications).filter(([id]) => !linked.has(Number(id)))
+  return remaining.length ? Object.fromEntries(remaining) : null
+})
+
 const overallStatus = computed<OverallStatus>(() => {
   if (items.value.length === 0) return 'operational'
   for (const it of items.value) {
@@ -112,6 +129,11 @@ async function reload(silent = false) {
       abortController = null
     }
   }
+}
+
+function refreshManually() {
+  emit('refresh')
+  void refresh()
 }
 
 async function refresh(silent = false) {

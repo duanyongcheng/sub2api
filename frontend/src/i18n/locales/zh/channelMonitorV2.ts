@@ -71,6 +71,7 @@ export default {
       trendTitle: '首 Token 与错误率趋势',
     },
     availability: {
+      healthScore: '健康分',
       title: '可用率监控', overview: '总体状态', cards: '卡片', list: '列表',
       avgTtft: '平均首字延迟', windowRate: '{range} 平均可用率',
       search: '搜索供应商、分组或模型', sort: '排序', issuesOnly: '只看异常',

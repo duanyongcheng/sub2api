@@ -3,6 +3,7 @@ import { adminAPI } from '@/api/admin'
 import type { AdminGroup, PaginatedResponse } from '@/types'
 import { isIQDetectionSupportedPlatform } from './platformModels'
 import type {
+  IQDetectionGroupAccount,
   IQDetectionConfig,
   IQDetectionConfigUpdate,
   IQDetectionOverview,
@@ -81,6 +82,27 @@ export async function listIQDetectionQuarantineLogs(
       signal
     }
   )
+  return data
+}
+
+export async function listIQDetectionGroupAccounts(groupId: number, signal?: AbortSignal) {
+  const { data } = await apiClient.get<IQDetectionGroupAccount[]>(
+    `/admin/iq-detection/groups/${groupId}/accounts`, { signal }
+  )
+  return data
+}
+
+type LogActionResult = { log: IQDetectionQuarantineLog; recovered: boolean }
+
+export async function recheckIQDetectionQuarantineLog(id: number) {
+  const { data } = await apiClient.post<LogActionResult>(
+    `/admin/iq-detection/quarantine-logs/${id}/recheck`, undefined, { timeout: RUN_NOW_TIMEOUT_MS }
+  )
+  return data
+}
+
+export async function recoverIQDetectionQuarantineLog(id: number) {
+  const { data } = await apiClient.post<LogActionResult>(`/admin/iq-detection/quarantine-logs/${id}/recover`)
   return data
 }
 

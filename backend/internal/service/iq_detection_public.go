@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -39,22 +40,27 @@ type IQDetectionPublicArtifact struct {
 
 // IQDetectionPublicRun 用户侧只读检测记录（显式白名单字段）。
 type IQDetectionPublicRun struct {
-	ID              int64                       `json:"id"`
-	GroupID         int64                       `json:"group_id"`
-	GroupName       string                      `json:"group_name"`
-	BenchmarkType   string                      `json:"benchmark_type"`
-	RequestedModel  string                      `json:"requested_model"`
-	ReasoningEffort string                      `json:"reasoning_effort"`
-	TestsCount      int                         `json:"tests_count"`
-	GradedCount     int                         `json:"graded_count"`
-	CorrectCount    int                         `json:"correct_count"`
-	AvgScore        float64                     `json:"avg_score"`
-	Verdict         string                      `json:"verdict"`
-	AvgLatencyMs    int                         `json:"avg_latency_ms"`
-	AvgTPS          float64                     `json:"avg_tps"`
-	StartedAt       time.Time                   `json:"started_at"`
-	CompletedAt     time.Time                   `json:"completed_at"`
-	Artifacts       []IQDetectionPublicArtifact `json:"artifacts"`
+	ID                     int64                       `json:"id"`
+	GroupID                int64                       `json:"group_id"`
+	GroupName              string                      `json:"group_name"`
+	BenchmarkType          string                      `json:"benchmark_type"`
+	RequestedModel         string                      `json:"requested_model"`
+	ReasoningEffort        string                      `json:"reasoning_effort"`
+	TestsCount             int                         `json:"tests_count"`
+	GradedCount            int                         `json:"graded_count"`
+	CorrectCount           int                         `json:"correct_count"`
+	AvgScore               float64                     `json:"avg_score"`
+	Verdict                string                      `json:"verdict"`
+	AvgLatencyMs           int                         `json:"avg_latency_ms"`
+	AvgTPS                 float64                     `json:"avg_tps"`
+	StartedAt              time.Time                   `json:"started_at"`
+	CompletedAt            time.Time                   `json:"completed_at"`
+	Artifacts              []IQDetectionPublicArtifact `json:"artifacts"`
+	FingerprintDecision    string                      `json:"fingerprint_decision,omitempty"`
+	FingerprintMatched     *bool                       `json:"fingerprint_matched,omitempty"`
+	FingerprintPrediction  string                      `json:"fingerprint_prediction,omitempty"`
+	FingerprintFamily      string                      `json:"fingerprint_family,omitempty"`
+	FingerprintProbability *float64                    `json:"fingerprint_probability,omitempty"`
 }
 
 // IQDetectionPublicGroup 用户侧概览中的单个分组。
@@ -64,6 +70,8 @@ type IQDetectionPublicGroup struct {
 	Platform        string   `json:"platform"`
 	ConfiguredModel string   `json:"configured_model,omitempty"`
 	BenchmarkTypes  []string `json:"benchmark_types,omitempty"`
+	IntervalMinutes int      `json:"interval_minutes,omitempty"`
+	FingerprintMode string   `json:"fingerprint_mode,omitempty"`
 	Health          *string  `json:"health"`
 	// LatestRunsByBenchmark 每个有记录的题型对应的最新一条记录（恒为非 nil 对象）。
 	LatestRunsByBenchmark map[string]*IQDetectionPublicRun `json:"latest_runs_by_benchmark"`
@@ -120,6 +128,39 @@ func ToIQDetectionPublicRun(run *IQDetectionRun) *IQDetectionPublicRun {
 			out.Artifacts = append(out.Artifacts, artifact)
 		}
 	}
+	if benchmarkType == IQBenchmarkDubiasFingerprint {
+		// Only expose a consensus prediction. The probability is the weakest reported confidence.
+		var matched bool
+		for _, sample := range run.Samples {
+			e := sample.FingerprintEval
+			if e == nil {
+				continue
+			}
+			if out.FingerprintMatched == nil {
+				out.FingerprintDecision = e.Decision
+				matched = e.Matched
+				out.FingerprintMatched = &matched
+				out.FingerprintPrediction = e.Prediction
+				out.FingerprintFamily = e.FamilyPrediction
+				out.FingerprintProbability = e.Probability
+				continue
+			}
+			matched = matched && e.Matched
+			if out.FingerprintDecision != e.Decision {
+				out.FingerprintDecision = "partial"
+			}
+			if out.FingerprintPrediction != e.Prediction {
+				out.FingerprintPrediction = ""
+				out.FingerprintProbability = nil
+			}
+			if out.FingerprintFamily != e.FamilyPrediction {
+				out.FingerprintFamily = ""
+			}
+			if e.Probability == nil || (out.FingerprintProbability != nil && *e.Probability < *out.FingerprintProbability) {
+				out.FingerprintProbability = e.Probability
+			}
+		}
+	}
 	return out
 }
 
@@ -158,6 +199,9 @@ func visiblePublicGroups(cfg *IQDetectionConfig, allowedGroups []Group) ([]int64
 	for _, gid := range cfg.GroupIDs {
 		g, ok := allowed[gid]
 		if !ok {
+			continue
+		}
+		if val, exists := cfg.GroupUserVisible[gid]; exists && !val {
 			continue
 		}
 		if _, dup := visible[gid]; dup {
@@ -210,6 +254,14 @@ func (s *IQDetectionService) GetPublicOverview(ctx context.Context, allowedGroup
 			BenchmarkTypes:        append([]string(nil), groupBenchmarks...),
 			LatestRunsByBenchmark: map[string]*IQDetectionPublicRun{},
 		}
+		if interval, exists := cfg.GroupIntervals[gid]; exists {
+			item.IntervalMinutes = interval
+		} else {
+			item.IntervalMinutes = cfg.IntervalMinutes
+		}
+		if slices.Contains(groupBenchmarks, IQBenchmarkDubiasFingerprint) {
+			item.FingerprintMode = fingerprintRunMode(cfg, gid, "")
+		}
 		if item.GroupName == "" {
 			item.GroupName = fmt.Sprintf("#%d", gid)
 		}
@@ -217,7 +269,7 @@ func (s *IQDetectionService) GetPublicOverview(ctx context.Context, allowedGroup
 		benchMap := latestByBench[gid]
 		var primaryRun *IQDetectionRun
 		for _, r := range benchMap {
-			if r == nil || r.GroupID != gid {
+			if r == nil || r.GroupID != gid || r.TriggerType == IQDetectionTriggerQuarantineRecheck {
 				continue
 			}
 			bt := NormalizeIQBenchmarkType(r.BenchmarkType)
@@ -248,7 +300,7 @@ func (s *IQDetectionService) GetPublicOverview(ctx context.Context, allowedGroup
 	}
 	if len(visibleBenchmarkSet) > 0 {
 		visibleOrdered := make([]string, 0, 2)
-		for _, canonical := range []string{IQBenchmarkCandyLogic, IQBenchmarkPelicanSVG} {
+		for _, canonical := range []string{IQBenchmarkCandyLogic, IQBenchmarkPelicanSVG, IQBenchmarkDubiasFingerprint} {
 			if _, ok := visibleBenchmarkSet[canonical]; ok {
 				visibleOrdered = append(visibleOrdered, canonical)
 			}
@@ -313,7 +365,7 @@ func (s *IQDetectionService) ListPublicRuns(ctx context.Context, allowedGroups [
 	out := make([]IQDetectionPublicRun, 0, len(items))
 	for i := range items {
 		// 纵深防御：即使仓储层未正确过滤，也绝不返回可见范围外的分组数据。
-		if _, ok := visible[items[i].GroupID]; !ok {
+		if _, ok := visible[items[i].GroupID]; !ok || items[i].TriggerType == IQDetectionTriggerQuarantineRecheck {
 			continue
 		}
 		if filter.GroupID > 0 && items[i].GroupID != filter.GroupID {

@@ -5,6 +5,9 @@ import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 
 const mocks = vi.hoisted(() => ({
   flags: { v2Mode: true, probesEnabled: false },
+  publicEnabled: false,
+  overview: vi.fn(),
+  runs: vi.fn(),
   probeItems: [] as unknown[],
   probeListFails: false,
   list: vi.fn(),
@@ -12,10 +15,20 @@ const mocks = vi.hoisted(() => ({
   v1Unmounted: vi.fn(),
 }))
 
+vi.mock('@/features/iq-detection/user/useIQDetectionVisibility', async () => {
+  const { computed } = await import('vue')
+  return { useIQDetectionVisibility: () => ({ iqDetectionPublic: computed(() => mocks.publicEnabled), setIQDetectionVisibility: vi.fn() }) }
+})
+vi.mock('@/features/iq-detection/user/publicApi', () => ({
+  getIQDetectionPublicOverview: mocks.overview,
+  listIQDetectionPublicRuns: mocks.runs,
+  isIQDetectionNotPublicError: () => false
+}))
 vi.mock('@/utils/featureFlags', () => ({
   isChannelMonitorV2Mode: () => mocks.flags.v2Mode,
   isChannelMonitorProbesEnabled: () => mocks.flags.probesEnabled,
 }))
+vi.mock('@/utils/format', () => ({ formatRelativeTime: () => 'now' }))
 vi.mock('@/api/channelMonitor', () => ({
   list: mocks.list,
 }))
@@ -72,6 +85,7 @@ const tabValues = () =>
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.flags = reactive({ v2Mode: true, probesEnabled: false })
+  mocks.publicEnabled = false
   mocks.probeItems = []
   mocks.probeListFails = false
   mocks.list.mockReset().mockImplementation(() => {
@@ -82,8 +96,42 @@ beforeEach(() => {
 afterEach(() => wrapper?.unmount())
 
 describe('ChannelStatusView status tabs', () => {
+  it('loads 18 fingerprint checks only for opted-in groups and adds the gallery for actual artwork', async () => {
+    mocks.publicEnabled = true
+    mocks.overview.mockResolvedValue({ groups: [
+      { group_id: 1, benchmark_types: ['dubias_fingerprint'], latest_runs_by_benchmark: {} },
+      { group_id: 2, benchmark_types: ['pelican_svg'], latest_runs_by_benchmark: {
+        pelican_svg: { id: 2, group_name: 'Pool', benchmark_type: 'pelican_svg', artifacts: [{ html: '<svg/>', score: 90 }] }
+      } }
+    ] })
+    mocks.runs.mockResolvedValue({ items: [] })
+    await view()
+    expect(mocks.runs).toHaveBeenCalledOnce()
+    expect(mocks.runs).toHaveBeenCalledWith({ group_id: 1, benchmark_type: 'dubias_fingerprint', page_size: 18 }, expect.any(AbortSignal))
+    expect(tabValues()).toEqual(['traffic', 'gallery'])
+    await wrapper.get('[data-status-tab="gallery"]').trigger('click')
+    expect(wrapper.find('[data-testid="iq-public-gallery"]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-testid="layout"]')).toHaveLength(1)
+  })
+
+  it('embeds verification alone and hides gallery without artwork', async () => {
+    mocks.publicEnabled = true
+    mocks.flags.v2Mode = false
+    mocks.overview.mockResolvedValue({ groups: [{ group_id: 7, group_name: 'Pool', benchmark_types: ['pelican_svg'],
+      latest_runs_by_benchmark: { pelican_svg: { benchmark_type: 'pelican_svg', artifacts: [] } } }] })
+    await view()
+    expect(mocks.overview).toHaveBeenCalledOnce()
+    expect(tabValues()).toEqual([])
+    expect(wrapper.get('[data-testid="iq-public-view"]').text()).toContain('Pool')
+    expect(wrapper.findAll('[data-testid="layout"]')).toHaveLength(1)
+    await wrapper.get('[data-testid="verification-iq"]').trigger('click')
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Pool')
+  })
+
   it('shows only real traffic when probes are off, with no tab bar', async () => {
     await view()
+    expect(mocks.overview).not.toHaveBeenCalled()
+    expect(mocks.runs).not.toHaveBeenCalled()
     expect(wrapper.find('[data-testid="traffic"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="probes"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="status-tabs"]').exists()).toBe(false)

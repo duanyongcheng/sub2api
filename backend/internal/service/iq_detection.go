@@ -30,9 +30,11 @@ const (
 	IQDetectionSingleProbeTimeout        = 3 * time.Minute
 	IQDetectionPelicanSingleProbeTimeout = 8 * time.Minute
 	IQDetectionBatchExecutionTimeout     = 30 * time.Minute
+	IQDetectionDubiasProbeTimeout        = 5 * time.Minute
 
-	IQDetectionTriggerManual    = "manual"
-	IQDetectionTriggerScheduled = "scheduled"
+	IQDetectionTriggerManual            = "manual"
+	IQDetectionTriggerScheduled         = "scheduled"
+	IQDetectionTriggerQuarantineRecheck = "quarantine_recheck"
 
 	IQVerdictNormal   = "normal"
 	IQVerdictWarning  = "warning"
@@ -78,33 +80,47 @@ type IQDetectionConfig struct {
 	BuiltinPrompt   string             `json:"builtin_prompt"`
 	BuiltinPrompts  map[string]string  `json:"builtin_prompts,omitempty"`
 
-	AutoQuarantineEnabled     bool   `json:"auto_quarantine_enabled"`
-	QuarantineGroupID         *int64 `json:"quarantine_group_id"`
-	RecoveryGroupID           *int64 `json:"recovery_group_id"`
-	QuarantineDurationMinutes int    `json:"quarantine_duration_minutes"`
-	QuarantineMinAvailable    int    `json:"quarantine_min_available"`
+	AutoQuarantineEnabled            bool                `json:"auto_quarantine_enabled"`
+	QuarantineGroupID                *int64              `json:"quarantine_group_id"`
+	RecoveryGroupID                  *int64              `json:"recovery_group_id"`
+	QuarantineDurationMinutes        int                 `json:"quarantine_duration_minutes"`
+	QuarantineMinAvailable           int                 `json:"quarantine_min_available"`
+	GroupIntervals                   map[int64]int       `json:"group_intervals"`
+	GroupLastScheduledAt             map[int64]time.Time `json:"group_last_scheduled_at"`
+	GroupFingerprintModes            map[int64]string    `json:"group_fingerprint_modes"`
+	GroupUserVisible                 map[int64]bool      `json:"group_user_visible"`
+	GroupQuarantineGroups            map[int64]int64     `json:"group_quarantine_groups"`
+	FingerprintMatchMode             string              `json:"fingerprint_match_mode"`
+	FingerprintConfidenceThreshold   int                 `json:"fingerprint_confidence_threshold"`
+	FingerprintFailStreak            int                 `json:"fingerprint_fail_streak"`
+	QuarantineKeepSchedulable        bool                `json:"quarantine_keep_schedulable"`
+	QuarantineRecheckEnabled         bool                `json:"quarantine_recheck_enabled"`
+	QuarantineRecheckIntervalMinutes int                 `json:"quarantine_recheck_interval_minutes"`
+	QuarantineRecheckRequiredPasses  int                 `json:"quarantine_recheck_required_passes"`
 }
 
 // IQDetectionSample 单次抽检请求样本明细。
 type IQDetectionSample struct {
-	RunIndex        int                     `json:"run_index"`
-	AccountID       int64                   `json:"account_id,omitempty"`
-	AccountName     string                  `json:"account_name,omitempty"`
-	AccountType     string                  `json:"account_type,omitempty"`
-	Protocol        string                  `json:"protocol,omitempty"`
-	OK              bool                    `json:"ok"`
-	Graded          bool                    `json:"graded"`
-	Score           int                     `json:"score,omitempty"`
-	InputTokens     int                     `json:"input_tokens"`
-	OutputTokens    int                     `json:"output_tokens"`
-	ReasoningTokens int                     `json:"reasoning_tokens"`
-	LatencyMs       int                     `json:"latency_ms"`
-	TPS             float64                 `json:"tps"`
-	ResponseModel   string                  `json:"response_model"`
-	AnswerText      string                  `json:"answer_text"`
-	ArtifactHTML    string                  `json:"artifact_html,omitempty"`
-	PelicanEval     *IQDetectionPelicanEval `json:"pelican_eval,omitempty"`
-	ErrorMessage    string                  `json:"error_message,omitempty"`
+	RunIndex        int                         `json:"run_index"`
+	AccountID       int64                       `json:"account_id,omitempty"`
+	AccountName     string                      `json:"account_name,omitempty"`
+	AccountType     string                      `json:"account_type,omitempty"`
+	Protocol        string                      `json:"protocol,omitempty"`
+	OK              bool                        `json:"ok"`
+	Graded          bool                        `json:"graded"`
+	Score           int                         `json:"score,omitempty"`
+	InputTokens     int                         `json:"input_tokens"`
+	OutputTokens    int                         `json:"output_tokens"`
+	ReasoningTokens int                         `json:"reasoning_tokens"`
+	LatencyMs       int                         `json:"latency_ms"`
+	TPS             float64                     `json:"tps"`
+	ResponseModel   string                      `json:"response_model"`
+	AnswerText      string                      `json:"answer_text"`
+	ArtifactHTML    string                      `json:"artifact_html,omitempty"`
+	PelicanEval     *IQDetectionPelicanEval     `json:"pelican_eval,omitempty"`
+	Verdict         string                      `json:"verdict,omitempty"`
+	FingerprintEval *IQDetectionFingerprintEval `json:"fingerprint_eval,omitempty"`
+	ErrorMessage    string                      `json:"error_message,omitempty"`
 }
 
 // IQDetectionRun 单个分组一次抽检批次的聚合记录。
@@ -114,6 +130,7 @@ type IQDetectionRun struct {
 	GroupName          string              `json:"group_name"`
 	Platform           string              `json:"platform"`
 	TriggerType        string              `json:"trigger_type"`
+	RunMode            string              `json:"run_mode,omitempty"`
 	BenchmarkType      string              `json:"benchmark_type"`
 	RequestedModel     string              `json:"requested_model"`
 	ReasoningEffort    string              `json:"reasoning_effort"`
@@ -190,6 +207,8 @@ type IQDetectionRunNowInput struct {
 	Model           string   `json:"model"`
 	ReasoningEffort string   `json:"reasoning_effort"`
 	TestsPerGroup   int      `json:"tests_per_group"`
+	RunMode         string   `json:"run_mode,omitempty"`
+	AccountIDs      []int64  `json:"account_ids,omitempty"`
 }
 
 // IQDetectionRunBatchResult 触发分组抽检后的批量结果。
@@ -246,8 +265,18 @@ func DefaultIQDetectionConfig() IQDetectionConfig {
 		BuiltinPrompt:   IQDetectionCandyPrompt,
 		BuiltinPrompts:  BuiltinIQDetectionPrompts(),
 
-		QuarantineDurationMinutes: IQDetectionDefaultQuarantineDurationMinutes,
-		QuarantineMinAvailable:    IQDetectionDefaultQuarantineMinAvailable,
+		QuarantineDurationMinutes:        IQDetectionDefaultQuarantineDurationMinutes,
+		QuarantineMinAvailable:           IQDetectionDefaultQuarantineMinAvailable,
+		GroupIntervals:                   map[int64]int{},
+		GroupLastScheduledAt:             map[int64]time.Time{},
+		GroupFingerprintModes:            map[int64]string{},
+		GroupUserVisible:                 map[int64]bool{},
+		GroupQuarantineGroups:            map[int64]int64{},
+		FingerprintMatchMode:             "family",
+		FingerprintConfidenceThreshold:   75,
+		FingerprintFailStreak:            1,
+		QuarantineRecheckIntervalMinutes: 15,
+		QuarantineRecheckRequiredPasses:  2,
 	}
 }
 
@@ -258,10 +287,8 @@ func NormalizeAndValidateIQDetectionConfig(input IQDetectionConfig) (IQDetection
 	if cfg.IntervalMinutes == 0 {
 		cfg.IntervalMinutes = IQDetectionDefaultIntervalMinutes
 	}
-	switch cfg.IntervalMinutes {
-	case 30, 60, 360, 720, 1440:
-	default:
-		return cfg, fmt.Errorf("%w: interval_minutes must be one of 30, 60, 360, 720, 1440", ErrIQDetectionInvalidConfig)
+	if !validIQInterval(cfg.IntervalMinutes) {
+		return cfg, fmt.Errorf("%w: interval_minutes must be one of 5, 15, 30, 60, 360, 720, 1440", ErrIQDetectionInvalidConfig)
 	}
 
 	benchTypes, err := NormalizeAndValidateIQBenchmarkTypes(cfg.BenchmarkTypes, cfg.BenchmarkType)
@@ -295,6 +322,7 @@ func NormalizeAndValidateIQDetectionConfig(input IQDetectionConfig) (IQDetection
 	}
 
 	cfg.GroupIDs = deduplicatePositiveInt64s(cfg.GroupIDs)
+	cfg.GroupQuarantineGroups = selectedIQSettings(cfg.GroupIDs, cfg.GroupQuarantineGroups)
 	if err := normalizeIQQuarantineConfig(&cfg); err != nil {
 		return cfg, err
 	}
@@ -308,9 +336,82 @@ func NormalizeAndValidateIQDetectionConfig(input IQDetectionConfig) (IQDetection
 		return cfg, err
 	}
 	cfg.GroupBenchmarks = groupBenchmarks
+	cfg.GroupIntervals = selectedIQSettings(cfg.GroupIDs, cfg.GroupIntervals)
+	cfg.GroupFingerprintModes = selectedIQSettings(cfg.GroupIDs, cfg.GroupFingerprintModes)
+	cfg.GroupUserVisible = selectedIQSettings(cfg.GroupIDs, cfg.GroupUserVisible)
+	for gid, interval := range cfg.GroupIntervals {
+		if interval != 0 && !validIQInterval(interval) {
+			return cfg, fmt.Errorf("%w: invalid group_intervals[%d]", ErrIQDetectionInvalidConfig, gid)
+		}
+	}
+	if cfg.GroupLastScheduledAt == nil {
+		cfg.GroupLastScheduledAt = map[int64]time.Time{}
+	}
+
+	for gid, mode := range cfg.GroupFingerprintModes {
+		mode = strings.ToLower(strings.TrimSpace(mode))
+		if mode == "" {
+			mode = iqAccountPatrol
+		}
+		if mode != iqGroupSample && mode != iqAccountPatrol {
+			return cfg, fmt.Errorf("%w: group_fingerprint_modes[%d] must be group_sample or account_patrol", ErrIQDetectionInvalidConfig, gid)
+		}
+		cfg.GroupFingerprintModes[gid] = mode
+	}
+
+	if cfg.FingerprintMatchMode == "" && cfg.FingerprintFailStreak == 0 {
+		cfg.FingerprintFailStreak = 1
+		if cfg.FingerprintConfidenceThreshold == 0 {
+			cfg.FingerprintConfidenceThreshold = 75
+		}
+	}
+	if cfg.FingerprintMatchMode == "" {
+		cfg.FingerprintMatchMode = "family"
+	}
+	cfg.FingerprintMatchMode = strings.ToLower(strings.TrimSpace(cfg.FingerprintMatchMode))
+	if cfg.FingerprintMatchMode != "exact" && cfg.FingerprintMatchMode != "family" {
+		return cfg, fmt.Errorf("%w: fingerprint_match_mode must be exact or family", ErrIQDetectionInvalidConfig)
+	}
+
+	if cfg.FingerprintConfidenceThreshold < 0 || cfg.FingerprintConfidenceThreshold > 100 {
+		return cfg, fmt.Errorf("%w: fingerprint_confidence_threshold must be between 0 and 100", ErrIQDetectionInvalidConfig)
+	}
+
+	if cfg.FingerprintFailStreak < 1 || cfg.FingerprintFailStreak > 10 {
+		return cfg, fmt.Errorf("%w: fingerprint_fail_streak must be between 1 and 10", ErrIQDetectionInvalidConfig)
+	}
+	if cfg.QuarantineRecheckIntervalMinutes == 0 && cfg.QuarantineRecheckRequiredPasses == 0 {
+		cfg.QuarantineRecheckIntervalMinutes = 15
+		cfg.QuarantineRecheckRequiredPasses = 2
+	}
+	if cfg.QuarantineRecheckIntervalMinutes < 5 || cfg.QuarantineRecheckIntervalMinutes > 1440 {
+		return cfg, fmt.Errorf("%w: quarantine_recheck_interval_minutes must be between 5 and 1440", ErrIQDetectionInvalidConfig)
+	}
+
+	if cfg.QuarantineRecheckRequiredPasses < 1 || cfg.QuarantineRecheckRequiredPasses > 10 {
+		return cfg, fmt.Errorf("%w: quarantine_recheck_required_passes must be between 1 and 10", ErrIQDetectionInvalidConfig)
+	}
 	cfg.BuiltinPrompt = IQDetectionPromptForBenchmark(cfg.BenchmarkType)
 	cfg.BuiltinPrompts = BuiltinIQDetectionPrompts()
 	return cfg, nil
+}
+
+func validIQInterval(minutes int) bool {
+	switch minutes {
+	case 5, 15, 30, 60, 360, 720, 1440:
+		return true
+	}
+	return false
+}
+
+func selectedIQSettings[T any](ids []int64, settings map[int64]T) map[int64]T {
+	out := make(map[int64]T, len(settings))
+	for _, id := range ids {
+		if value, ok := settings[id]; ok {
+			out[id] = value
+		}
+	}
+	return out
 }
 
 func isValidIQDetectionEffort(effort string) bool {
@@ -427,6 +528,10 @@ type IQDetectionService struct {
 	settings    *SettingService
 	pricing     accountModelPricingLookup
 
+	detectorMu      sync.Mutex
+	detector        DubiasDetector
+	detectorExpires time.Time
+
 	inFlightMu sync.Mutex
 	inFlight   map[iqInFlightKey]struct{}
 
@@ -470,6 +575,21 @@ func (s *IQDetectionService) GetConfig(ctx context.Context) (*IQDetectionConfig,
 	}
 	if cfg.GroupBenchmarks == nil {
 		cfg.GroupBenchmarks = map[int64][]string{}
+	}
+	if cfg.GroupIntervals == nil {
+		cfg.GroupIntervals = map[int64]int{}
+	}
+	if cfg.GroupLastScheduledAt == nil {
+		cfg.GroupLastScheduledAt = map[int64]time.Time{}
+	}
+	if cfg.GroupFingerprintModes == nil {
+		cfg.GroupFingerprintModes = map[int64]string{}
+	}
+	if cfg.GroupUserVisible == nil {
+		cfg.GroupUserVisible = map[int64]bool{}
+	}
+	if cfg.GroupQuarantineGroups == nil {
+		cfg.GroupQuarantineGroups = map[int64]int64{}
 	}
 	cfg.BenchmarkTypes = EffectiveIQBenchmarkTypes(cfg)
 	cfg.BenchmarkType = cfg.BenchmarkTypes[0]
@@ -735,6 +855,8 @@ type preparedManualIQBatch struct {
 	overrideModel      string
 	effort             string
 	testsPerGroup      int
+	runMode            string
+	accountIDs         []int64
 }
 
 func (s *IQDetectionService) prepareManualRun(ctx context.Context, input IQDetectionRunNowInput) (*preparedManualIQBatch, error) {
@@ -767,7 +889,7 @@ func (s *IQDetectionService) prepareManualRun(ctx context.Context, input IQDetec
 	case strings.TrimSpace(input.BenchmarkType) != "":
 		single := strings.ToLower(strings.TrimSpace(input.BenchmarkType))
 		if !IsValidIQBenchmarkType(single) {
-			return nil, fmt.Errorf("%w: benchmark_type must be one of candy_logic, pelican_svg", ErrIQDetectionInvalidConfig)
+			return nil, fmt.Errorf("%w: benchmark_type must be one of candy_logic, pelican_svg, dubias_fingerprint", ErrIQDetectionInvalidConfig)
 		}
 		overrideBenchmarks = []string{single}
 	}
@@ -795,6 +917,27 @@ func (s *IQDetectionService) prepareManualRun(ctx context.Context, input IQDetec
 	if testsPerGroup < 1 || testsPerGroup > IQDetectionMaxTestsPerGroup {
 		return nil, fmt.Errorf("%w: tests_per_group must be between 1 and %d", ErrIQDetectionInvalidConfig, IQDetectionMaxTestsPerGroup)
 	}
+	runMode := strings.ToLower(strings.TrimSpace(input.RunMode))
+	if runMode != "" && runMode != iqGroupSample && runMode != iqAccountPatrol {
+		return nil, fmt.Errorf("%w: run_mode must be group_sample or account_patrol", ErrIQDetectionInvalidConfig)
+	}
+	for _, id := range input.AccountIDs {
+		if id <= 0 {
+			return nil, fmt.Errorf("%w: account_ids must be positive", ErrIQDetectionInvalidConfig)
+		}
+	}
+	if len(input.AccountIDs) > 0 {
+		for _, gid := range targetGroupIDs {
+			benchmarks := overrideBenchmarks
+			if len(benchmarks) == 0 {
+				benchmarks = ResolveIQDetectionGroupBenchmarks(cfg, gid)
+			}
+			if fingerprintRunMode(cfg, gid, runMode) != iqAccountPatrol || len(benchmarks) != 1 || benchmarks[0] != IQBenchmarkDubiasFingerprint {
+				return nil, fmt.Errorf("%w: account_ids requires a Dubias account patrol", ErrIQDetectionInvalidConfig)
+			}
+		}
+	}
+	accountIDs := deduplicatePositiveInt64s(input.AccountIDs)
 
 	return &preparedManualIQBatch{
 		cfg:                cfg,
@@ -803,6 +946,8 @@ func (s *IQDetectionService) prepareManualRun(ctx context.Context, input IQDetec
 		overrideModel:      overrideModel,
 		effort:             effort,
 		testsPerGroup:      testsPerGroup,
+		runMode:            runMode,
+		accountIDs:         accountIDs,
 	}, nil
 }
 
@@ -817,7 +962,7 @@ func (s *IQDetectionService) RunNow(ctx context.Context, input IQDetectionRunNow
 	batchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), IQDetectionBatchExecutionTimeout)
 	defer cancel()
 
-	return s.executeGroupBatch(batchCtx, prep.cfg, prep.targetGroupIDs, prep.overrideBenchmarks, prep.overrideModel, prep.effort, prep.testsPerGroup, IQDetectionTriggerManual)
+	return s.executeGroupBatch(batchCtx, prep.cfg, prep.targetGroupIDs, prep.overrideBenchmarks, prep.overrideModel, prep.effort, prep.testsPerGroup, IQDetectionTriggerManual, prep.runMode, prep.accountIDs)
 }
 
 // StartManualRun 同步完成配置校验与分组 in_flight 原子抢占后立即返回，将耗时上游探测放到后台协程执行，
@@ -851,7 +996,7 @@ func (s *IQDetectionService) StartManualRun(ctx context.Context, input IQDetecti
 		defer s.releaseBackgroundSlot()
 		batchCtx, cancel := context.WithTimeout(parentCtx, IQDetectionBatchExecutionTimeout)
 		defer cancel()
-		_ = s.runClaimedTasks(batchCtx, prep.cfg, claimedTasks, prep.overrideModel, prep.effort, prep.testsPerGroup, IQDetectionTriggerManual)
+		_ = s.runClaimedTasks(batchCtx, prep.cfg, claimedTasks, prep.overrideModel, prep.effort, prep.testsPerGroup, IQDetectionTriggerManual, prep.runMode, prep.accountIDs)
 	}()
 
 	return &IQDetectionRunBatchResult{
@@ -950,7 +1095,7 @@ func (s *IQDetectionService) RunScheduledPatrol(ctx context.Context, now time.Ti
 			Runs:                  []IQDetectionRun{},
 		}, true, nil
 	}
-	res, runErr := s.executeGroupBatch(ctx, cfg, targetGroupIDs, nil, "", cfg.ReasoningEffort, cfg.TestsPerGroup, IQDetectionTriggerScheduled)
+	res, runErr := s.executeGroupBatch(ctx, cfg, targetGroupIDs, nil, "", cfg.ReasoningEffort, cfg.TestsPerGroup, IQDetectionTriggerScheduled, "", nil)
 	return res, true, runErr
 }
 
@@ -999,6 +1144,8 @@ func (s *IQDetectionService) runClaimedTasks(
 	effort string,
 	testsPerGroup int,
 	triggerType string,
+	runMode string,
+	accountIDs []int64,
 ) []IQDetectionRun {
 	results := make([]IQDetectionRun, len(claimedTasks))
 	var eg errgroup.Group
@@ -1014,7 +1161,7 @@ func (s *IQDetectionService) runClaimedTasks(
 				}
 			}()
 			effectiveRounds := EffectiveTestsPerGroupForBenchmark(tk.benchmarkType, testsPerGroup)
-			run := s.probeSingleGroup(ctx, cfg, tk.groupID, tk.benchmarkType, overrideModel, effort, effectiveRounds, triggerType)
+			run := s.probeSingleGroup(ctx, cfg, tk.groupID, tk.benchmarkType, overrideModel, effort, effectiveRounds, triggerType, runMode, accountIDs)
 			if s.repo != nil && (!s.isShuttingDown() || len(run.QuarantineLogIDs) > 0) {
 				persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 				if createErr := s.repo.CreateRun(persistCtx, &run); createErr == nil {
@@ -1048,6 +1195,8 @@ func (s *IQDetectionService) executeGroupBatch(
 	effort string,
 	testsPerGroup int,
 	triggerType string,
+	runMode string,
+	accountIDs []int64,
 ) (*IQDetectionRunBatchResult, error) {
 	claimedTasks, executedGroups, skippedIDs := s.claimBatchTasks(cfg, groupIDs, overrideBenchmarks)
 	if len(claimedTasks) == 0 {
@@ -1059,7 +1208,7 @@ func (s *IQDetectionService) executeGroupBatch(
 		}, nil
 	}
 
-	results := s.runClaimedTasks(ctx, cfg, claimedTasks, overrideModel, effort, testsPerGroup, triggerType)
+	results := s.runClaimedTasks(ctx, cfg, claimedTasks, overrideModel, effort, testsPerGroup, triggerType, runMode, accountIDs)
 
 	return &IQDetectionRunBatchResult{
 		RequestedGroups:       len(groupIDs),
@@ -1078,6 +1227,8 @@ func (s *IQDetectionService) probeSingleGroup(
 	effort string,
 	testsPerGroup int,
 	triggerType string,
+	runMode string,
+	accountIDs []int64,
 ) IQDetectionRun {
 	benchmarkType = NormalizeIQBenchmarkType(benchmarkType)
 	testsPerGroup = EffectiveTestsPerGroupForBenchmark(benchmarkType, testsPerGroup)
@@ -1098,6 +1249,10 @@ func (s *IQDetectionService) probeSingleGroup(
 		StartedAt:       startedAt,
 	}
 
+	if benchmarkType == IQBenchmarkDubiasFingerprint {
+		run.RunMode = fingerprintRunMode(cfg, groupID, runMode)
+		run.TestsCount = 0
+	}
 	if s.groupRepo == nil {
 		run.ErrorMessage = "group repository unavailable"
 		run.CompletedAt = time.Now()
@@ -1146,11 +1301,14 @@ func (s *IQDetectionService) probeSingleGroup(
 		return run
 	}
 
-	if s.prober == nil {
+	if s.prober == nil && benchmarkType != IQBenchmarkDubiasFingerprint {
 		run.ErrorMessage = "iq detection prober unavailable"
 		run.CompletedAt = time.Now()
 		run.CreatedAt = run.CompletedAt
 		return run
+	}
+	if benchmarkType == IQBenchmarkDubiasFingerprint {
+		return s.probeDubiasGroup(ctx, cfg, group, eligible, run, accountIDs)
 	}
 
 	samples := make([]IQDetectionSample, 0, testsPerGroup)
@@ -1386,6 +1544,28 @@ func (s *IQDetectionService) listEligibleGroupAccounts(ctx context.Context, grou
 		return eligible[i].Priority < eligible[j].Priority
 	})
 	return eligible, nil
+}
+
+// ListEligibleGroupAccounts exposes the same filtered pool used by Scheme C.
+func (s *IQDetectionService) ListEligibleGroupAccounts(ctx context.Context, groupID int64) ([]Account, error) {
+	if s.groupRepo == nil {
+		return nil, ErrIQDetectionNoGroups
+	}
+	group, err := s.groupRepo.GetByIDLite(ctx, groupID)
+	if err != nil {
+		return nil, err
+	}
+	if group == nil {
+		return nil, fmt.Errorf("%w: group %d does not exist", ErrIQDetectionInvalidConfig, groupID)
+	}
+	if !group.IsActive() || !IsIQDetectionSupportedPlatform(group.Platform) {
+		return []Account{}, nil
+	}
+	cfg, err := s.GetConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return s.listEligibleGroupAccounts(ctx, group, ResolveIQDetectionGroupModel(cfg, groupID, group.Platform, ""))
 }
 
 func (s *IQDetectionService) tryAcquireInFlight(key iqInFlightKey) bool {

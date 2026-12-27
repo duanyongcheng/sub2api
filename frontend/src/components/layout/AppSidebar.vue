@@ -487,9 +487,7 @@ function buildSelfGroups(withDashboard: boolean): NavGroup[] {
       hideInSimpleMode: true,
       featureFlag: flagAvailableChannels
     },
-    { path: '/monitor', label: t('nav.channelStatus'), icon: SignalIcon, featureFlag: flagChannelMonitor },
-    // Read-only IQ detection results; hidden unless the admin made them public.
-    { path: '/iq-detection', label: t('iqDetection.public.title'), icon: BrainIcon, featureFlag: flagIQDetectionPublic },
+    { path: '/monitor', label: t('nav.channelStatus'), icon: SignalIcon, featureFlag: () => flagChannelMonitor() || flagIQDetectionPublic() },
     {
       path: '/subscriptions',
       label: t('nav.mySubscriptions'),

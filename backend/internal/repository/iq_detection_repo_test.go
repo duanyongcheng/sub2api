@@ -41,6 +41,7 @@ func TestIQDetectionRepository_ConfigAndScheduledWindowIntervalMinutes(t *testin
 			[]byte(`{"10":"gpt-5.4","20":"claude-sonnet-4-6"}`),
 			[]byte(`{"10":["candy_logic"],"20":["candy_logic","pelican_svg"]}`),
 			true, quarantineID, recoveryID, 75, 0,
+			[]byte("{}"), []byte("{}"), []byte("{}"), []byte("{}"), "family", 75, 1, false, false, 15, 2,
 		).
 		WillReturnRows(
 			sqlmock.NewRows(iqDetectionConfigRowColumns()).AddRow(
@@ -60,6 +61,7 @@ func TestIQDetectionRepository_ConfigAndScheduledWindowIntervalMinutes(t *testin
 				[]byte(`{"10":"gpt-5.4","20":"claude-sonnet-4-6"}`),
 				[]byte(`{"10":["candy_logic"],"20":["candy_logic","pelican_svg"]}`),
 				true, quarantineID, recoveryID, 75, 0,
+				[]byte("{}"), []byte("{}"), []byte("{}"), []byte("{}"), []byte("{}"), "family", 75, 1, false, false, 15, 2,
 			),
 		)
 
@@ -116,6 +118,7 @@ func TestIQDetectionRepository_ConfigAndScheduledWindowIntervalMinutes(t *testin
 				[]byte(`{"10":"gpt-5.4","20":"claude-sonnet-4-6"}`),
 				[]byte(`{"10":["candy_logic"],"20":["pelican_svg"]}`),
 				true, quarantineID, nil, 90, 6,
+				[]byte("{}"), []byte("{}"), []byte("{}"), []byte("{}"), []byte("{}"), "family", 75, 1, false, false, 15, 2,
 			),
 		)
 
@@ -143,6 +146,7 @@ func iqDetectionConfigRowColumns() []string {
 		"model", "reasoning_effort", "tests_per_group",
 		"last_scheduled_at", "updated_at", "updated_by", "user_visible", "group_models", "group_benchmarks",
 		"auto_quarantine_enabled", "quarantine_group_id", "recovery_group_id", "quarantine_duration_minutes", "quarantine_min_available",
+		"group_intervals", "group_last_scheduled_at", "group_fingerprint_modes", "group_user_visible", "group_quarantine_groups", "fingerprint_match_mode", "fingerprint_confidence_threshold", "fingerprint_fail_streak", "quarantine_keep_schedulable", "quarantine_recheck_enabled", "quarantine_recheck_interval_minutes", "quarantine_recheck_required_passes",
 	}
 }
 
@@ -155,12 +159,13 @@ func TestIQDetectionRepository_UserVisibleRoundTrip(t *testing.T) {
 	now := time.Date(2026, time.November, 20, 9, 0, 0, 0, time.UTC)
 	quarantineID, recoveryID := int64(30), int64(40)
 
-	mock.ExpectQuery(`SELECT version, enabled, interval_minutes,[\s\S]+updated_by, user_visible,[\s\S]+group_models[\s\S]+group_benchmarks[\s\S]+` + iqQuarantineColumnsPattern + ` FROM iq_detection_config`).
+	mock.ExpectQuery(`SELECT version, enabled, interval_minutes,[\s\S]+updated_by, user_visible,[\s\S]+group_models[\s\S]+group_benchmarks[\s\S]+` + iqQuarantineColumnsPattern + `[\s\S]+ FROM iq_detection_config`).
 		WillReturnRows(sqlmock.NewRows(iqDetectionConfigRowColumns()).AddRow(
 			int64(3), false, 720, service.IQBenchmarkCandyLogic,
 			pq.Array([]string{service.IQBenchmarkCandyLogic}), pq.Array([]int64{10}),
 			"gpt-5.4", "medium", 1, nil, now, nil, true, []byte(`{"10":"gpt-5.4"}`), []byte(`{"10":["pelican_svg"]}`),
 			true, quarantineID, recoveryID, 75, 0,
+			[]byte("{}"), []byte("{}"), []byte("{}"), []byte("{}"), []byte("{}"), "family", 75, 1, false, false, 15, 2,
 		))
 	cfg, err := repo.GetConfig(context.Background())
 	require.NoError(t, err)
@@ -179,12 +184,14 @@ func TestIQDetectionRepository_UserVisibleRoundTrip(t *testing.T) {
 			pq.Array([]string{service.IQBenchmarkCandyLogic}), pq.Array([]int64{10}),
 			"gpt-5.4", "medium", 1, nil, int64(3), true, []byte(`{}`), []byte(`{}`),
 			false, nil, nil, 180, 10,
+			[]byte("{}"), []byte("{}"), []byte("{}"), []byte("{}"), "family", 75, 1, false, false, 15, 2,
 		).
 		WillReturnRows(sqlmock.NewRows(iqDetectionConfigRowColumns()).AddRow(
 			int64(4), false, 720, service.IQBenchmarkCandyLogic,
 			pq.Array([]string{service.IQBenchmarkCandyLogic}), pq.Array([]int64{10}),
 			"gpt-5.4", "medium", 1, nil, now, nil, true, []byte(`{}`), []byte(`{}`),
 			false, nil, nil, 180, 10,
+			[]byte("{}"), []byte("{}"), []byte("{}"), []byte("{}"), []byte("{}"), "family", 75, 1, false, false, 15, 2,
 		))
 	updated, err := repo.UpdateConfig(context.Background(), service.IQDetectionConfig{
 		UserVisible:     true,

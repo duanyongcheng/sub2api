@@ -178,22 +178,13 @@
               </span>
               <div class="flex flex-wrap items-center gap-1">
                 <button
-                  type="button"
-                  data-testid="iq-batch-benchmark-candy_logic"
+                  v-for="benchmark in IQ_DETECTION_BENCHMARK_OPTIONS"
+                  :key="benchmark" type="button" :data-testid="'iq-batch-benchmark-' + benchmark"
                   class="inline-flex items-center gap-1 rounded-md border border-edge bg-surface px-2 py-0.5 text-[11px] font-medium text-ink-2 transition-colors hover:border-primary-500/60 hover:text-primary-700 dark:hover:text-primary-300"
-                  @click="applyBatchBenchmarks('candy_logic')"
+                  @click="applyBatchBenchmarks(benchmark)"
                 >
-                  <Icon name="brain" size="xs" />
-                  <span>{{ t('iqDetection.benchmark.candy_logic') }}</span>
-                </button>
-                <button
-                  type="button"
-                  data-testid="iq-batch-benchmark-pelican_svg"
-                  class="inline-flex items-center gap-1 rounded-md border border-edge bg-surface px-2 py-0.5 text-[11px] font-medium text-ink-2 transition-colors hover:border-primary-500/60 hover:text-primary-700 dark:hover:text-primary-300"
-                  @click="applyBatchBenchmarks('pelican_svg')"
-                >
-                  <Icon name="sparkles" size="xs" />
-                  <span>{{ t('iqDetection.benchmark.pelican_svg') }}</span>
+                  <Icon :name="benchmark === 'pelican_svg' ? 'sparkles' : 'brain'" size="xs" />
+                  <span>{{ t('iqDetection.benchmark.' + benchmark) }}</span>
                 </button>
                 <button
                   type="button"
@@ -359,7 +350,7 @@
                       </span>
                     </div>
                     <div
-                      class="grid grid-cols-2 gap-1.5"
+                      class="grid grid-cols-[repeat(auto-fit,minmax(128px,1fr))] gap-1.5"
                       role="group"
                       :aria-label="t('iqDetection.settings.groupBenchmarksLabel')"
                     >
@@ -371,7 +362,7 @@
                         :data-testid="`iq-group-benchmark-${group.id}-${bench}`"
                         :aria-checked="isGroupBenchmarkEnabled(group.id, bench)"
                         :title="
-                          bench === 'pelican_svg'
+                          bench === 'dubias_fingerprint' ? t('iqDetection.fingerprint.round') : bench === 'pelican_svg'
                             ? t('iqDetection.benchmark.pelicanFixedBadge')
                             : t('iqDetection.benchmark.candyDesc')
                         "
@@ -409,6 +400,37 @@
                         />
                       </button>
                     </div>
+                  </div>
+                  <div class="grid grid-cols-[repeat(auto-fit,minmax(145px,1fr))] gap-2 border-t border-edge pt-2 text-xs text-ink-2">
+                    <label>{{ t('iqDetection.fingerprint.cadence') }}
+                      <select class="input mt-1 w-full !py-1 !text-xs" :data-testid="'iq-group-interval-' + group.id"
+                        :value="draft.group_intervals[group.id] ?? ''" @change="setIntervalOverride(group.id, $event)">
+                        <option value="">{{ t('iqDetection.fingerprint.inherit') }}</option>
+                        <option value="0">{{ t('iqDetection.fingerprint.manualOnly') }}</option>
+                        <option v-for="mins in IQ_DETECTION_INTERVAL_OPTIONS" :key="mins" :value="mins">{{ formatIntervalOption(mins) }}</option>
+                      </select>
+                    </label>
+                    <label v-if="isGroupBenchmarkEnabled(group.id, 'dubias_fingerprint')">{{ t('iqDetection.fingerprint.mode') }}
+                      <select class="input mt-1 w-full !py-1 !text-xs" :data-testid="'iq-group-mode-' + group.id"
+                        :value="draft.group_fingerprint_modes[group.id] || 'account_patrol'"
+                        @change="draft.group_fingerprint_modes[group.id] = ($event.target as HTMLSelectElement).value === 'group_sample' ? 'group_sample' : 'account_patrol'">
+                        <option value="account_patrol">{{ t('iqDetection.fingerprint.patrol') }}</option>
+                        <option value="group_sample">{{ t('iqDetection.fingerprint.sample') }}</option>
+                      </select>
+                    </label>
+                    <label>{{ t('iqDetection.fingerprint.target') }}
+                      <select class="input mt-1 w-full !py-1 !text-xs" :data-testid="'iq-group-target-' + group.id"
+                        :value="draft.group_quarantine_groups[group.id] ?? ''" @change="setTargetOverride(group.id, $event)">
+                        <option value="">{{ t('iqDetection.fingerprint.inherit') }}</option>
+                        <option v-for="target in targetOptions(group)" :key="target.id" :value="target.id">{{ target.name }} · #{{ target.id }}</option>
+                      </select>
+                    </label>
+                    <label class="flex items-center justify-between gap-2">
+                      {{ t('iqDetection.fingerprint.visible') }}
+                      <Toggle class="disabled:cursor-not-allowed disabled:opacity-40" :model-value="!!draft.user_visible && draft.group_user_visible[group.id] !== false" :disabled="!draft.user_visible"
+                        :aria-label="t('iqDetection.fingerprint.visible')" :data-testid="'iq-group-visible-' + group.id"
+                        @update:model-value="draft.group_user_visible[group.id] = $event" />
+                    </label>
                   </div>
                 </div>
               </div>
@@ -534,6 +556,24 @@
             </div>
           </div>
 
+          <section class="overflow-hidden rounded-card border border-edge bg-surface shadow-xs">
+            <h3 class="border-b border-edge bg-surface-2 px-4 py-3 text-[13.5px] font-semibold text-ink">{{ t('iqDetection.fingerprint.settings') }}</h3>
+            <div class="grid gap-3 p-4 text-xs font-medium text-ink-2 sm:grid-cols-3">
+              <label>{{ t('iqDetection.fingerprint.matchMode') }}
+                <select v-model="draft.fingerprint_match_mode" class="input mt-1 w-full" data-testid="iq-match-mode">
+                  <option value="family">{{ t('iqDetection.fingerprint.family') }}</option>
+                  <option value="exact">{{ t('iqDetection.fingerprint.exact') }}</option>
+                </select>
+              </label>
+              <label>{{ t('iqDetection.fingerprint.threshold') }}
+                <input v-model.number="draft.fingerprint_confidence_threshold" type="number" min="0" max="100" required class="input mt-1 w-full invalid:border-rose-500" data-testid="iq-confidence" />
+              </label>
+              <label>{{ t('iqDetection.fingerprint.streak') }}
+                <input v-model.number="draft.fingerprint_fail_streak" type="number" min="1" max="10" required class="input mt-1 w-full invalid:border-rose-500" data-testid="iq-fail-streak" />
+              </label>
+            </div>
+          </section>
+
           <section
             aria-labelledby="iq-quarantine-heading"
             class="overflow-hidden rounded-card border border-edge bg-surface shadow-xs"
@@ -563,7 +603,7 @@
               <template v-if="draft.auto_quarantine_enabled">
                 <div class="space-y-1.5">
                   <label for="iq-quarantine-group" class="text-xs font-semibold text-ink">
-                    {{ t('iqDetection.quarantine.group') }} · {{ t('common.required') }}
+                    {{ t('iqDetection.quarantine.group') }} <span v-if="!allTargetsSet">· {{ t('common.required') }}</span>
                   </label>
                   <Select
                     id="iq-quarantine-group"
@@ -594,7 +634,7 @@
                     v-model="draft.recovery_group_id"
                     data-testid="iq-recovery-group"
                     :options="recoveryOptions"
-                    :disabled="!groupsReady || !quarantineGroup"
+                    :disabled="!groupsReady || (!quarantineGroup && !allTargetsSet)"
                     :error="invalidRecoveryGroup"
                     :aria-label="groupSelectLabel(t('iqDetection.quarantine.recovery'), recoveryGroup)"
                     aria-describedby="iq-recovery-group-hint"
@@ -657,6 +697,23 @@
                   </div>
                 </div>
               </template>
+              <label class="flex items-center justify-between gap-3 border-t border-edge pt-3 text-xs font-semibold text-ink">
+                {{ t('iqDetection.fingerprint.keep') }}
+                <Toggle v-model="draft.quarantine_keep_schedulable" data-testid="iq-keep-schedulable" :aria-label="t('iqDetection.fingerprint.keep')" />
+              </label>
+              <label class="flex items-center justify-between gap-3 text-xs font-semibold text-ink">
+                {{ t('iqDetection.fingerprint.auto') }}
+                <Toggle v-model="draft.quarantine_recheck_enabled" data-testid="iq-auto-recheck" :aria-label="t('iqDetection.fingerprint.auto')" />
+              </label>
+              <div v-if="draft.quarantine_recheck_enabled" class="grid grid-cols-2 gap-3 text-xs font-medium text-ink-2">
+                <label>{{ t('iqDetection.fingerprint.recheckInterval') }}
+                  <input v-model.number="draft.quarantine_recheck_interval_minutes" type="number" min="5" max="1440" required list="iq-recheck-options" class="input mt-1 w-full invalid:border-rose-500" data-testid="iq-recheck-interval" />
+                  <datalist id="iq-recheck-options"><option v-for="minutes in IQ_DETECTION_INTERVAL_OPTIONS" :key="minutes" :value="minutes" /></datalist>
+                </label>
+                <label>{{ t('iqDetection.fingerprint.passes') }}
+                  <input v-model.number="draft.quarantine_recheck_required_passes" type="number" min="1" max="10" required class="input mt-1 w-full invalid:border-rose-500" data-testid="iq-recheck-passes" />
+                </label>
+              </div>
             </div>
           </section>
 
@@ -685,9 +742,9 @@
               v-if="savedUserVisible"
               class="flex flex-wrap items-center justify-between gap-3 border-t border-edge px-4 py-2.5 sm:px-5"
             >
-              <code class="font-mono text-xs text-ink-2">/iq-detection</code>
+              <code class="font-mono text-xs text-ink-2">/monitor</code>
               <router-link
-                to="/iq-detection"
+                to="/monitor"
                 data-testid="iq-user-visible-link"
                 class="btn btn-secondary btn-sm shrink-0"
               >
@@ -703,13 +760,13 @@
               <h3 class="flex items-center gap-2 text-[13.5px] font-semibold text-ink">
                 <Icon name="infoCircle" size="sm" class="text-primary-600 dark:text-primary-400" />
                 {{
-                  methodologyBenchmark === 'pelican_svg'
+                  methodologyBenchmark === 'dubias_fingerprint' ? t('iqDetection.fingerprint.settings') : methodologyBenchmark === 'pelican_svg'
                     ? t('iqDetection.settings.pelicanPromptPreviewTitle')
                     : t('iqDetection.settings.promptPreviewTitle')
                 }}
               </h3>
               <div class="flex flex-wrap items-center gap-2">
-                <div class="seg">
+                <div class="seg flex-wrap">
                   <button
                     v-for="bench in IQ_DETECTION_BENCHMARK_OPTIONS"
                     :key="`doc-${bench}`"
@@ -724,6 +781,7 @@
                 <button
                   type="button"
                   class="btn btn-secondary btn-sm !h-7 !px-2.5 text-xs"
+                  v-if="methodologyBenchmark !== 'dubias_fingerprint'"
                   @click="showPromptPreview = !showPromptPreview"
                 >
                   {{
@@ -736,8 +794,9 @@
             </div>
 
             <div class="px-4 py-3.5 sm:px-5">
+              <p v-if="methodologyBenchmark === 'dubias_fingerprint'" class="text-xs leading-relaxed text-ink-2">{{ t('iqDetection.fingerprint.closed') }}</p>
               <ul
-                v-if="methodologyBenchmark === 'pelican_svg'"
+                v-else-if="methodologyBenchmark === 'pelican_svg'"
                 class="list-disc space-y-1.5 pl-4 text-xs leading-relaxed text-ink-2"
               >
                 <li>{{ t('iqDetection.settings.pelicanMethodologyBullet1') }}</li>
@@ -751,7 +810,7 @@
               </ul>
 
               <pre
-                v-if="showPromptPreview && activePromptPreview"
+                v-if="methodologyBenchmark !== 'dubias_fingerprint' && showPromptPreview && activePromptPreview"
                 class="mt-3 overflow-x-auto whitespace-pre-wrap rounded-field border border-edge bg-surface-3 p-3.5 font-mono text-xs leading-relaxed text-ink"
               >{{ activePromptPreview }}</pre>
             </div>
@@ -837,7 +896,28 @@ const selectedPlatformFilter = ref('')
 
 const savedSnapshot = ref<string>('')
 const savedUserVisible = ref(false)
-const draft = ref<IQDetectionConfig | null>(null)
+function fingerprintSettings(cfg: IQDetectionConfig) {
+  const selected = new Set(cfg.group_ids)
+  function overrides<T>(values?: Record<string, T>) {
+    return Object.fromEntries(Object.entries(values ?? {}).filter(([id]) => selected.has(Number(id)))) as Record<string, T>
+  }
+  return {
+    group_intervals: overrides(cfg.group_intervals),
+    group_fingerprint_modes: overrides(cfg.group_fingerprint_modes),
+    group_user_visible: overrides(cfg.group_user_visible),
+    group_quarantine_groups: overrides(cfg.group_quarantine_groups),
+    fingerprint_match_mode: cfg.fingerprint_match_mode ?? 'family',
+    fingerprint_confidence_threshold: cfg.fingerprint_confidence_threshold ?? 75,
+    fingerprint_fail_streak: cfg.fingerprint_fail_streak ?? 1,
+    quarantine_keep_schedulable: cfg.quarantine_keep_schedulable === true,
+    quarantine_recheck_enabled: cfg.quarantine_recheck_enabled === true,
+    quarantine_recheck_interval_minutes: cfg.quarantine_recheck_interval_minutes ?? 15,
+    quarantine_recheck_required_passes: cfg.quarantine_recheck_required_passes ?? 2
+  }
+}
+
+type SettingsDraft = IQDetectionConfig & ReturnType<typeof fingerprintSettings>
+const draft = ref<SettingsDraft | null>(null)
 const catalogGroups = ref<AdminGroup[]>([])
 const previewBenchmark = ref<IQDetectionBenchmarkType>('candy_logic')
 
@@ -884,6 +964,7 @@ function serializeComparable(cfg: IQDetectionConfig): string {
     group_ids: [...cfg.group_ids].sort((a, b) => a - b),
     group_models: normalizedGroupModelsForComparable(cfg),
     group_benchmarks: normalizedGroupBenchmarksForComparable(cfg),
+    ...fingerprintSettings(cfg),
     model: cfg.model.trim(),
     reasoning_effort: cfg.reasoning_effort,
     tests_per_group: cfg.tests_per_group,
@@ -927,8 +1008,9 @@ function applyServerConfig(cfg: IQDetectionConfig) {
     benchmark_type: cfg.benchmark_type,
     group_benchmarks: clonedGroupBenchmarks
   })
-  const cloned: IQDetectionConfig = {
+  const cloned: SettingsDraft = {
     ...cfg,
+    ...fingerprintSettings(cfg),
     interval_minutes: resolveConfigIntervalMinutes(cfg),
     benchmark_types: unionBenchTypes,
     benchmark_type: unionBenchTypes[0],
@@ -984,10 +1066,12 @@ const quarantineGroup = computed(() =>
   quarantineCandidates.value.find((group) => group.id === draft.value?.quarantine_group_id)
 )
 const recoveryCandidates = computed(() => {
-  const target = quarantineGroup.value
+  const targets = draft.value?.group_ids.map(id => draft.value?.group_quarantine_groups[id]).filter(Boolean) ?? []
+  const target = quarantineGroup.value ?? catalogGroups.value.find(group => targets.includes(group.id))
   if (!target) return []
+  if (!quarantineGroup.value && targets.some(id => id && groupPlatformMap.value.get(id) !== target.platform)) return []
   return catalogGroups.value.filter((group) =>
-    group.status === 'active' && group.platform === target.platform && group.id !== target.id
+    group.status === 'active' && group.platform === target.platform && group.id !== target.id && !targets.includes(group.id)
   )
 })
 const recoveryGroup = computed(() =>
@@ -1003,15 +1087,22 @@ function groupSelectLabel(label: string, group?: AdminGroup): string {
   return `${label}, ${group ? groupOption(group).label : t('common.none')}`
 }
 
-const quarantineOptions = computed(() => quarantineCandidates.value.map(groupOption))
+const allTargetsSet = computed(() => {
+  const cfg = draft.value
+  return !!cfg?.group_ids.length && cfg.group_ids.every(id => cfg.group_quarantine_groups[id] > 0)
+})
+const quarantineOptions = computed(() => [
+  ...(allTargetsSet.value ? [{ value: null, label: t('common.none') }] : []),
+  ...quarantineCandidates.value.map(groupOption)
+])
 const recoveryOptions = computed(() => [
   { value: null, label: t('common.none') },
   ...recoveryCandidates.value.map(groupOption)
 ])
 
-const invalidQuarantineGroup = computed(() => groupsReady.value && !quarantineGroup.value)
+const invalidQuarantineGroup = computed(() => groupsReady.value && !quarantineGroup.value && !allTargetsSet.value)
 const invalidRecoveryGroup = computed(() =>
-  groupsReady.value && !!quarantineGroup.value && draft.value?.recovery_group_id != null && !recoveryGroup.value
+  groupsReady.value && (!!quarantineGroup.value || allTargetsSet.value) && draft.value?.recovery_group_id != null && !recoveryGroup.value
 )
 const validMinimum = computed(() => {
   const value = draft.value?.quarantine_min_available
@@ -1023,7 +1114,11 @@ const validDuration = computed(() => {
 })
 const saveBlocked = computed(() => {
   if (saving.value || loading.value || conflict.value || !groupsReady.value) return true
-  if (!validMinimum.value || !validDuration.value) return true
+  const cfg = draft.value
+  if (!cfg || !validMinimum.value || !validDuration.value) return true
+  const within = (value: number, min: number, max: number) => Number.isInteger(value) && value >= min && value <= max
+  if (!within(cfg.fingerprint_confidence_threshold, 0, 100) || !within(cfg.fingerprint_fail_streak, 1, 10) ||
+      !within(cfg.quarantine_recheck_interval_minutes, 5, 1440) || !within(cfg.quarantine_recheck_required_passes, 1, 10)) return true
   return draft.value?.auto_quarantine_enabled === true &&
     (invalidQuarantineGroup.value || invalidRecoveryGroup.value)
 })
@@ -1173,6 +1268,25 @@ function toggleGroupBenchmark(groupId: number, bench: IQDetectionBenchmarkType):
   syncDraftUnionBenchmarks()
 }
 
+function setIntervalOverride(id: number, event: Event) {
+  if (!draft.value) return
+  const value = (event.target as HTMLSelectElement).value
+  if (value === '') delete draft.value.group_intervals[id]
+  else draft.value.group_intervals[id] = Number(value) as IQDetectionIntervalMinutes | 0
+}
+
+function setTargetOverride(id: number, event: Event) {
+  if (!draft.value) return
+  const value = (event.target as HTMLSelectElement).value
+  if (value === '') delete draft.value.group_quarantine_groups[id]
+  else draft.value.group_quarantine_groups[id] = Number(value)
+}
+
+function targetOptions(source: AdminGroup) {
+  return catalogGroups.value.filter(group => group.platform === source.platform && group.id !== source.id &&
+    group.id !== draft.value?.recovery_group_id)
+}
+
 function applyBatchBenchmarks(target: IQDetectionBenchmarkType | 'both'): void {
   if (!draft.value || selectedVisibleGroupIds.value.length === 0) return
   const nextList: IQDetectionBenchmarkType[] =
@@ -1293,6 +1407,7 @@ async function persistDraft(): Promise<IQDetectionConfig | null> {
     })
     const payload: IQDetectionConfig = {
       ...draft.value,
+      ...fingerprintSettings(draft.value),
       // Disabled settings can still point to deleted groups or a newly selected probe target.
       quarantine_group_id: quarantineGroup.value?.id ?? null,
       recovery_group_id: recoveryGroup.value?.id ?? null,

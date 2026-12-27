@@ -355,12 +355,12 @@ func TestIQDetection_ServiceConfigValidationAndGroupSampling(t *testing.T) {
 
 	svc := NewIQDetectionService(repo, groupRepo, accountRepo, prober)
 
-	// 0. 巡检间隔周期校验：支持 30 分钟、1 小时、6 小时、12 小时、24 小时，默认 720 分钟（12h）
+	// 0. 巡检间隔周期校验：支持 5、15、30 分钟、1 小时、6 小时、12 小时、24 小时，默认 720 分钟（12h）
 	defNorm, err := NormalizeAndValidateIQDetectionConfig(IQDetectionConfig{})
 	require.NoError(t, err)
 	require.Equal(t, 720, defNorm.IntervalMinutes)
 
-	for _, allowed := range []int{30, 60, 360, 720, 1440} {
+	for _, allowed := range []int{5, 15, 30, 60, 360, 720, 1440} {
 		norm, normErr := NormalizeAndValidateIQDetectionConfig(IQDetectionConfig{
 			IntervalMinutes: allowed,
 		})
@@ -368,7 +368,7 @@ func TestIQDetection_ServiceConfigValidationAndGroupSampling(t *testing.T) {
 		require.Equal(t, allowed, norm.IntervalMinutes)
 	}
 
-	for _, invalid := range []int{-1, 15, 45, 120, 180} {
+	for _, invalid := range []int{-1, 10, 45, 120, 180} {
 		_, normErr := NormalizeAndValidateIQDetectionConfig(IQDetectionConfig{
 			IntervalMinutes: invalid,
 		})

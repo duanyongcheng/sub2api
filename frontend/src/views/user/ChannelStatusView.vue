@@ -25,8 +25,10 @@
           {{ t('common.tryAgain') }}
         </button>
       </div>
-      <!-- The tab bar only appears when both evidence sources exist. With a
-           single source the page is that source, exactly as it was before. -->
+      <div v-if="failed" class="strip strip-bad" role="alert">
+        {{ t('iqDetection.public.states.errorTitle') }}
+        <button class="btn btn-secondary btn-sm ml-auto" @click="refreshVerification">{{ t('common.tryAgain') }}</button>
+      </div>
       <div
         v-if="showTabs"
         class="tabs inline-flex max-w-full flex-wrap"
@@ -49,9 +51,16 @@
         </button>
       </div>
 
-      <ServiceStatusView v-if="activeTab === 'traffic' && trafficAvailable" embedded @refresh="refreshProbeCount" />
-      <ChannelStatusV1View v-else-if="probesEnabled" embedded @loaded="updateProbeCount" />
+      <IQDetectionPublicGallery v-if="activeTab === 'gallery' && pelicanGalleryRuns.length" :runs="pelicanGalleryRuns" />
+      <ServiceStatusView v-else-if="activeTab === 'traffic' && trafficAvailable" embedded
+        :verifications="verifications" @verify-details="selectedGroup = $event" @refresh="refreshAll" />
+      <IQDetectionPublicView v-else-if="verificationOnly" embedded
+        :verifications="overview || failed ? verifications : undefined" @verify-details="selectedGroup = $event" @refresh="refreshAll" />
+      <ChannelStatusV1View v-else-if="probesEnabled" embedded :verifications="verifications"
+        @verify-details="selectedGroup = $event" @loaded="updateProbeCount" @refresh="refreshVerification" />
       <p v-else class="text-sm text-ink-3" role="status">{{ t('channelMonitorV2.statusTabs.noSources') }}</p>
+      <GroupVerificationPublicDrawer v-if="selectedGroup && verifications[selectedGroup]"
+        :verification="verifications[selectedGroup]" @close="selectedGroup = null" @gallery="openGallery" />
     </div>
   </AppLayout>
 </template>
@@ -65,7 +74,27 @@ import * as monitorApi from '@/api/channelMonitor'
 import ChannelStatusV1View from './ChannelStatusV1View.vue'
 import ServiceStatusView from './ServiceStatusView.vue'
 
-type StatusTab = 'traffic' | 'probes'
+import { useGroupVerifications } from '@/features/iq-detection/user/useGroupVerifications'
+import IQDetectionPublicView from '@/features/iq-detection/user/IQDetectionPublicView.vue'
+import IQDetectionPublicGallery from '@/features/iq-detection/user/IQDetectionPublicGallery.vue'
+import GroupVerificationPublicDrawer from '@/features/iq-detection/user/GroupVerificationPublicDrawer.vue'
+
+type StatusTab = 'traffic' | 'probes' | 'verification' | 'gallery'
+const { iqDetectionPublic, overview, verifications, failed, pelicanGalleryRuns, refreshVerification } = useGroupVerifications()
+const selectedGroup = ref<number | null>(null)
+watch(verifications, data => {
+  if (selectedGroup.value && !data[selectedGroup.value]) selectedGroup.value = null
+})
+
+function openGallery() {
+  selectedGroup.value = null
+  activeTab.value = 'gallery'
+}
+
+function refreshAll() {
+  refreshVerification()
+  void refreshProbeCount()
+}
 
 const { t } = useI18n()
 const activeTab = ref<StatusTab>(isChannelMonitorV2Mode() ? 'traffic' : 'probes')
@@ -85,12 +114,17 @@ const probesAvailable = computed(
   () => probesEnabled.value && (probeCount.value ?? 0) > 0
 )
 
-const availableTabs = computed(() =>
-  [
-    { value: 'traffic' as const, labelKey: 'channelMonitorV2.statusTabs.traffic' },
-    { value: 'probes' as const, labelKey: 'channelMonitorV2.statusTabs.probes' },
-  ].filter((tab) => (tab.value === 'traffic' ? trafficAvailable.value : probesAvailable.value))
-)
+const verificationOnly = computed(() => iqDetectionPublic.value && !trafficAvailable.value && !probesAvailable.value)
+const availableTabs = computed(() => {
+  const tabs: { value: StatusTab; labelKey: string }[] = []
+  if (trafficAvailable.value) tabs.push({ value: 'traffic', labelKey: 'channelMonitorV2.statusTabs.traffic' })
+  if (probesAvailable.value) tabs.push({ value: 'probes', labelKey: 'channelMonitorV2.statusTabs.probes' })
+  if (verificationOnly.value) tabs.push({ value: 'verification', labelKey: 'iqDetection.fingerprint.verify' })
+  if (iqDetectionPublic.value && pelicanGalleryRuns.value.length) {
+    tabs.push({ value: 'gallery', labelKey: 'iqDetection.public.gallery.tabTitle' })
+  }
+  return tabs
+})
 const showTabs = computed(() => availableTabs.value.length > 1)
 
 // Keep the selection valid when a tab disappears (e.g. probes were removed).
@@ -98,7 +132,7 @@ watch(availableTabs, (tabs) => {
   if (tabs.length && !tabs.some((tab) => tab.value === activeTab.value)) {
     activeTab.value = tabs[0].value
   }
-})
+}, { immediate: true })
 
 function cancelProbeRequest() {
   probeController?.abort()
@@ -107,7 +141,7 @@ function cancelProbeRequest() {
 }
 
 function refreshProbeCount(): Promise<void> {
-  if (disposed || !probesEnabled.value || !trafficAvailable.value) return Promise.resolve()
+  if (disposed || !probesEnabled.value || (!trafficAvailable.value && !iqDetectionPublic.value)) return Promise.resolve()
   if (probeRequest) return probeRequest
   const controller = new AbortController()
   probeController = controller
@@ -140,11 +174,11 @@ function updateProbeCount(count: number) {
   probeListState.value = 'success'
 }
 
-watch([probesEnabled, trafficAvailable], ([enabled, traffic]) => {
+watch([probesEnabled, trafficAvailable, iqDetectionPublic], ([enabled, traffic, visible]) => {
   cancelProbeRequest()
   probeListState.value = 'idle'
   if (!enabled) probeCount.value = null
-  else if (traffic) void refreshProbeCount()
+  else if (traffic || visible) void refreshProbeCount()
 }, { immediate: true, flush: 'sync' })
 
 onBeforeUnmount(() => {

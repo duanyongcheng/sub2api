@@ -71,6 +71,7 @@ export default {
       trendTitle: 'First token and error-rate trend',
     },
     availability: {
+      healthScore: 'Health score',
       title: 'Availability monitor', overview: 'Overall status', cards: 'Cards', list: 'List',
       avgTtft: 'Average first-token latency', windowRate: '{range} availability',
       search: 'Search providers, groups or models', sort: 'Sort', issuesOnly: 'Issues only',

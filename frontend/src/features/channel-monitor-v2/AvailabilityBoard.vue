@@ -86,6 +86,8 @@
           <AvailabilityCard
             v-for="entry in section.entries"
             :key="entry.key"
+            :verification="entry.row.group_id ? verifications?.[entry.row.group_id] : undefined"
+            @verify-details="emit('verify-details', $event)"
             :entry="entry"
             :coverage="coverage"
             :total-buckets="bucketStarts.length"
@@ -154,7 +156,11 @@ import {
   availabilityValue, isAvailabilityIssue, monitorBucketStarts, monitorChildLabel, monitorChildren, monitorRowKey, monitorRowLabel,
 } from './monitorAvailability'
 
+import type { VerificationMap } from '@/features/iq-detection/user/publicTypes'
+
+const emit = defineEmits<{ 'verify-details': [id: number] }>()
 const props = defineProps<{
+  verifications?: VerificationMap
   rows: MonitorMatrixRow[]
   children: MonitorMatrixRow[]
   coverage: MonitorCoverage

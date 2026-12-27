@@ -68,7 +68,13 @@
               <Icon name="chart" size="lg" class="text-ink-3" /><p class="text-sm font-semibold text-ink">{{ t('channelMonitorV2.empty.title') }}</p><p class="text-xs text-ink-3">{{ t('channelMonitorV2.empty.description') }}</p>
             </div>
             <ServiceStatusMatrix v-else-if="layout === 'matrix' && matrix" :entries="entries" :coverage="matrix.coverage" :range-label="displayRangeLabel" />
-            <AvailabilityBoard v-else-if="matrix && (layout === 'cards' || layout === 'list')" :key="layout" v-model:search="search" v-model:sort="sort" v-model:issues-only="issuesOnly" :rows="matrixRows" :children="children?.items || []" :coverage="matrix.coverage" :layout="layout" :range-label="displayRangeLabel" :loading="false" />
+            <AvailabilityBoard
+              v-else-if="matrix && (layout === 'cards' || layout === 'list')"
+              :key="layout" v-model:search="search" v-model:sort="sort" v-model:issues-only="issuesOnly"
+              :rows="matrixRows" :children="children?.items || []" :coverage="matrix.coverage"
+              :layout="layout" :range-label="displayRangeLabel" :loading="false" :verifications="verifications"
+              @verify-details="emit('verify-details', $event)"
+            />
             <p v-if="matrix" class="px-1 text-[11px] text-ink-3"><span v-if="!modelsLoading && !modelsError">{{ t('channelMonitorV2.dashboard.modelCount', { count: modelRows.length }) }} · </span>{{ t('channelMonitorV2.service.affectedScopes') }} {{ issueCount }}</p>
           </div>
           <div class="min-w-0 space-y-2">
@@ -99,6 +105,7 @@ import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import type { HealthState, MonitorDimensions, MonitorErrorRow, MonitorFilter, MonitorMatrixGroupBy, MonitorMatrixResponse, MonitorModelRow, MonitorRange, MonitorSnapshot } from '@/api/channelMonitorV2'
 import * as api from '@/api/channelMonitorV2'
+import type { VerificationMap } from '@/features/iq-detection/user/publicTypes'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Select from '@/components/common/Select.vue'
 import Icon from '@/components/icons/Icon.vue'
@@ -116,8 +123,8 @@ import { platformAccentColor, platformLabel } from '@/utils/platformColors'
 import { extractApiErrorMessage } from '@/utils/apiError'
 
 type Layout = 'cards' | 'matrix' | 'trend' | 'list'
-withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false })
-const emit = defineEmits<{ refresh: [] }>()
+const props = withDefaults(defineProps<{ embedded?: boolean; verifications?: VerificationMap }>(), { embedded: false })
+const emit = defineEmits<{ 'verify-details': [id: number]; refresh: [] }>()
 const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
@@ -138,8 +145,9 @@ function csv(value: unknown): string[] {
 function parseGroupBy(value: unknown, legacy: unknown): MonitorMatrixGroupBy {
   return groups.includes(value as MonitorMatrixGroupBy) ? value as MonitorMatrixGroupBy : legacy === 'platform' ? 'platform' : 'platform_group'
 }
+const defaultLayout = computed<Layout>(() => Object.keys(props.verifications ?? {}).length ? 'cards' : 'matrix')
 function parseLayout(value: unknown): Layout {
-  return layouts.includes(value as Layout) ? value as Layout : 'matrix'
+  return layouts.includes(value as Layout) ? value as Layout : defaultLayout.value
 }
 function routeFilter(): MonitorFilter {
   return { range: parseRange(route.query.range), platforms: csv(route.query.platform), groupIds: [], models: csv(route.query.model) }
@@ -234,7 +242,7 @@ function failure(caught: unknown) {
 }
 function syncQuery() {
   if (JSON.stringify(routeFilter()) === JSON.stringify(filter.value) && parseGroupBy(route.query.group_by, route.query.dimension) === groupBy.value && parseLayout(route.query.layout) === layout.value) return
-  void router.replace({ query: { ...route.query, range: filter.value.range, platform: filter.value.platforms.join(',') || undefined, model: filter.value.models.join(',') || undefined, group_by: groupBy.value === 'platform_group' ? undefined : groupBy.value, dimension: undefined, layout: layout.value === 'matrix' ? undefined : layout.value } })
+  void router.replace({ query: { ...route.query, range: filter.value.range, platform: filter.value.platforms.join(',') || undefined, model: filter.value.models.join(',') || undefined, group_by: groupBy.value === 'platform_group' ? undefined : groupBy.value, dimension: undefined, layout: layout.value === defaultLayout.value ? undefined : layout.value } })
 }
 function resetFilters() {
   filter.value = { ...filter.value, platforms: [], models: [] }
@@ -380,6 +388,9 @@ watch(dataKey, (_value, previous) => {
   void reload(false)
 })
 watch(catalogKey, () => void loadCatalog())
+watch(defaultLayout, value => {
+  if (!route.query.layout) layout.value = value
+})
 watch(layout, syncQuery)
 watch(() => JSON.stringify([route.query.range, route.query.platform, route.query.model, route.query.group_by, route.query.dimension, route.query.layout]), () => {
   const next = routeFilter()

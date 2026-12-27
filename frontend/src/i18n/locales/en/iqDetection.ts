@@ -1,6 +1,78 @@
 export default {
   title: 'IQ Detection',
-  description: 'Group-level intelligence diagnostics across all generative LLM provider groups with per-group probe models, supporting both the candy-drawer logic benchmark (answer 21) and the offline Pelican Riding a Bicycle SVG 2D animation benchmark.',
+  description: 'Verify model fingerprints, reasoning and Pelican SVG results by group and track account recovery.',
+  fingerprint: {
+    action: 'Fingerprint',
+    manual: 'Run fingerprint check',
+    group_sample: 'Group sample',
+    account_patrol: 'Account patrol',
+    quick: 'Quick group sample',
+    deep: 'Inspect group accounts',
+    round: '3 parallel challenges per account',
+    sampleHint: 'Sample one eligible account by priority and send three parallel challenges.',
+    start: 'Start check',
+    empty: 'No eligible accounts in this group',
+    priority: 'Priority {n}',
+    inherit: 'Use default',
+    cadence: 'Check frequency',
+    manualOnly: 'Manual only',
+    mode: 'Fingerprint mode',
+    patrol: 'Patrol all accounts',
+    sample: 'Sample one account',
+    target: 'Override destination group',
+    visible: 'Show these results to users',
+    settings: 'Dubias model fingerprint',
+    matchMode: 'Matching rule',
+    family: 'Same family',
+    exact: 'Exact model',
+    threshold: 'Confidence threshold (%)',
+    streak: 'Consecutive mismatches',
+    keep: 'Keep accounts schedulable in the destination group',
+    auto: 'Return accounts to their original groups after successful rechecks',
+    recheckInterval: 'Recheck interval (minutes)',
+    passes: 'Consecutive passes required',
+    active: 'Schedulable',
+    paused: 'Scheduling paused',
+    progress: 'Consecutive passes {count}/{total}',
+    last: 'Last recheck',
+    recheck: 'Recheck now',
+    recover: 'Restore now',
+    checked: 'Recheck complete',
+    restored: 'Account restored to service',
+    cancelled: 'Record changed before restoration',
+    step1: 'Check failed in original group',
+    step2: 'Move to destination group',
+    step3: 'Recheck on schedule',
+    step4: 'Restore after consecutive passes',
+    summary: 'Fingerprint checks passed in {passed}/{total} groups',
+    matched: 'Match',
+    uncertain: 'Low confidence',
+    mismatch: 'Model mismatch',
+    not_model: 'Non-model sequence',
+    unscorable: 'Unscorable',
+    prediction: 'Top prediction',
+    confidence: 'Calibrated probability',
+    correlation: 'Lag-1 autocorrelation',
+    steps: 'Small-step share',
+    ranking: 'Top 4 candidates',
+    challenge: 'Challenge {n}',
+    parsed: 'Parsed {count}/{total}',
+    anomaly: 'Minimum valid number ≥ 200',
+    closed: 'Dubias compares three number sequences with a closed reference set. Probabilities apply only to those candidates. An unlisted model may resemble one of them.',
+    fromPatrol: 'Account patrol',
+    fromSample: 'Group sample',
+    manualSample: 'Manual check',
+    slot: '{n} min per block',
+    failed: 'Failed',
+    warning: 'Variable',
+    legend: 'Green passed · Yellow failed',
+    latest: 'Last check {time}',
+    logic: 'Logic {score}',
+    pelican: 'Pelican {score}/100',
+    iq: 'Reasoning',
+    verify: 'Verification details',
+    history: 'Last 18 fingerprint checks'
+  },
   tabs: {
     aria: 'IQ detection navigation tabs',
     overview: 'Overview',
@@ -8,10 +80,11 @@ export default {
     settings: 'Configuration'
   },
   benchmark: {
+    dubias_fingerprint: 'Model fingerprint',
     label: 'Benchmark',
     defaultBadge: 'Enabled: {name}',
     configuredOption: 'Per-group config',
-    bothOption: 'Both Benchmarks',
+    bothOption: 'Candy + Pelican',
     pelicanFixedBadge: 'Fixed 1x/group',
     candy_logic: 'Candy Logic',
     pelican_svg: 'Pelican SVG',
@@ -51,6 +124,7 @@ export default {
     inFlight: 'Probing'
   },
   trigger: {
+    quarantine_recheck: 'Recovery check',
     manual: 'Manual',
     scheduled: 'Scheduled'
   },
@@ -61,7 +135,7 @@ export default {
   },
   overview: {
     groupsTitle: 'Configured Group Status',
-    groupsSubtitle: 'Samples accounts in configured groups. Automatic quarantine pauses scheduling for accounts that meet the quarantine criteria.',
+    groupsSubtitle: 'Review the cadence, latest results and available accounts for each group.',
     emptyTitle: 'No groups configured for IQ detection yet',
     emptyDescription: 'Switch to the Configuration tab to select provider groups and configure per-group probe models and benchmarks, then save and run a one-click probe.',
     colGroup: 'Group',
@@ -154,7 +228,7 @@ export default {
   quarantine: {
     title: 'Automatic quarantine and recovery',
     enable: 'Move accounts to quarantine automatically',
-    hint: 'If a sampled account fails Candy Logic or encounters upstream overload (503 or 529), manual and scheduled checks can move it to a quarantine group on the same platform and pause scheduling.',
+    hint: 'Move accounts to a group on the same platform after a Candy Logic failure, upstream overload or confirmed fingerprint mismatch.',
     group: 'Quarantine group',
     groupHint: 'Inactive groups are eligible. The quarantine group must be separate from the groups being tested.',
     groupRequired: 'Select an eligible quarantine group.',
@@ -171,12 +245,13 @@ export default {
     allReasons: 'All triggers',
     reason: 'Trigger',
     statuses: {
-      quarantined: 'Quarantined',
+      quarantined: 'In quarantine',
       recovered: 'Auto-recovered',
       skipped_low_capacity: 'Skipped for capacity',
       cancelled: 'Recovery cancelled'
     },
     reasons: {
+      fingerprint_mismatch: 'Fingerprint mismatch',
       candy_failed: 'Candy Logic failed',
       overload_503: 'Upstream overload / 503',
       manual_quarantine: 'Manual quarantine'
@@ -220,7 +295,7 @@ export default {
     groupBenchmarksLabel: 'Benchmarks',
     groupBenchmarksMinHint: 'Multi-select, min 1',
     batchBenchmarkLabel: 'Set benchmarks ({count}):',
-    batchBenchmarkBoth: 'Both',
+    batchBenchmarkBoth: 'Candy + Pelican',
     perGroupModelNoteTitle: 'Models and benchmarks are configured per group',
     perGroupModelNote: 'Each selected group on the left carries its own probe model and enabled benchmarks. Newly selected groups default to their platform model and Candy Logic.',
     probeSectionTitle: 'Shared Probe Parameters',
@@ -234,7 +309,7 @@ export default {
     effortHint: 'Forwarded to platforms/models that support reasoning effort (e.g. OpenAI, Grok); safely ignored on other platforms.',
     testsPerGroupLabel: 'Candy Logic Samples Per Group (tests_per_group)',
     testsPerGroupHint: 'Applies only to Candy Logic; Pelican SVG always runs a fixed 1x / group to save tokens and time.',
-    testsPerGroupPelicanOnlyNote: 'Selected groups use Pelican SVG only — fixed at 1x / group',
+    testsPerGroupPelicanOnlyNote: 'Rounds apply to Candy Logic only',
     testsPerGroupUnit: '{n}x / group',
     scheduleSectionTitle: 'Scheduled Background Patrol',
     scheduleSectionHint: 'Automatically probes selected groups at the configured interval when enabled.',
@@ -255,7 +330,7 @@ export default {
     pelicanMethodologyBullet2: 'Isolated live gallery preview: renders each group output inside an offline sandboxed iframe without same-origin access.',
     pelicanMethodologyBullet3: 'Pelican SVG outputs typically consume 2000-6000 tokens. Use it for manual checks or low-frequency patrols.',
     userVisibleSectionTitle: 'Visible to users',
-    userVisibleSectionHint: 'When on, signed-in users get a read-only “Model IQ checks” page in their sidebar showing verdicts, trends and Pelican artwork for the groups they can use. Accounts, error details, token usage and raw answers are never shown. Off by default.',
+    userVisibleSectionHint: 'Signed-in users can view results for their available groups on /monitor. Hide individual groups in the group settings.',
     userVisibleLabel: 'Show IQ detection results to users',
     userVisibleOpenLink: 'Open user page'
   },
@@ -302,6 +377,10 @@ export default {
       legendLabel: 'What the verdicts mean'
     },
     benchmarks: {
+      dubias_fingerprint: {
+        name: 'Model fingerprint',
+        body: 'Dubias compares three number sequences with a closed reference set. Probabilities apply only to those candidates. An unlisted model may resemble one of them.'
+      },
       candy_logic: {
         name: 'Logic puzzle',
         body: 'A multi-constraint reasoning puzzle with a single correct answer. Solving it shows the model can finish multi-step reasoning; partial or wrong answers can signal weaker reasoning.'
@@ -324,6 +403,9 @@ export default {
       awaitingFirst: 'No checks for this group yet. Results appear after the next round completes.'
     },
     result: {
+      matched: 'Match',
+      unmatched: 'Failed',
+      uncertain: 'Variable',
       correct: '{correct}/{total} correct',
       score: '{score} pts'
     },
@@ -337,6 +419,7 @@ export default {
       aria: '{benchmark}, last {n} checks: {summary}'
     },
     gallery: {
+      tabTitle: 'Pelican gallery',
       title: 'Pelican artwork',
       subtitle: 'The latest artwork from each group, played in an isolated sandbox.',
       sandboxNotice: 'Isolated sandbox',

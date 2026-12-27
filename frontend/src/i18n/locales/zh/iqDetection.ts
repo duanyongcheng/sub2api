@@ -1,6 +1,78 @@
 export default {
   title: '智商检测',
-  description: '支持「黑袋摸糖推理题」与「鹈鹕骑自行车 SVG 2D 动画」双基准，覆盖全部主流 LLM 供应商分组，按分组独立模型执行智商抽检、结构评分与沙箱动画对比。',
+  description: '按分组核验 Dubias 模型指纹、逻辑推理与鹈鹕 SVG 动画，跟踪账号检测与恢复进度。',
+  fingerprint: {
+    action: '指纹检测',
+    manual: '指纹抽检 / 深度排查',
+    group_sample: '分组抽检',
+    account_patrol: '账号排查',
+    quick: '分组快速抽检',
+    deep: '组内账号深度排查',
+    round: '每个账号并发 3 道挑战',
+    sampleHint: '按分组优先级抽取 1 个可调度账号，并发 3 道挑战。',
+    start: '开始检测',
+    empty: '该分组暂无可调度账号',
+    priority: '优先级 {n}',
+    inherit: '继承默认',
+    cadence: '独立检测频率',
+    manualOnly: '仅手动',
+    mode: '指纹巡检模式',
+    patrol: '组内账号轮巡',
+    sample: '分组调度抽检',
+    target: '独立指定降智分组',
+    visible: '向用户公开此组记录',
+    settings: 'Dubias 模型指纹',
+    matchMode: '匹配方式',
+    family: '同家族匹配',
+    exact: '精确型号匹配',
+    threshold: '置信度阈值 (%)',
+    streak: '连续不匹配次数',
+    keep: '移入降智分组后保持可调度',
+    auto: '降智分组账号检测正常后自动移回原分组',
+    recheckInterval: '复检间隔（分钟）',
+    passes: '连续达标次数',
+    active: '保持可调度',
+    paused: '隔离停用',
+    progress: '连续达标 {count}/{total}',
+    last: '上次复检',
+    recheck: '立即复检',
+    recover: '立即移回原分组',
+    checked: '复检完成',
+    restored: '账号已恢复调度并移回分组',
+    cancelled: '记录状态已变更，未执行移回',
+    step1: '原分组检测不达标',
+    step2: '自动移入指定降智分组',
+    step3: '降智组定时复检',
+    step4: '连续达标自动移回原分组',
+    summary: '指纹匹配正常 {passed}/{total} 组',
+    matched: '匹配',
+    uncertain: '置信度不足',
+    mismatch: '模型不符',
+    not_model: '非语言模型序列',
+    unscorable: '无法评分',
+    prediction: 'Top-1 预测',
+    confidence: '校准概率',
+    correlation: 'lag-1 自相关',
+    steps: '近邻步幅比例',
+    ranking: '候选排名 · Top 4',
+    challenge: '挑战 {n}',
+    parsed: '解析 {count}/{total}',
+    anomaly: '最小有效数字 ≥ 200',
+    closed: 'Dubias 比较三组数字序列与参考库中的模型指纹。概率只反映库内候选的相对可能性，库外模型也可能接近某个候选。',
+    fromPatrol: '来自账号检测',
+    fromSample: '来自分组抽检',
+    manualSample: '手动抽检',
+    slot: '每格 {n} 分钟',
+    failed: '未通过',
+    warning: '波动',
+    legend: '绿色通过 · 黄色未通过',
+    latest: '上次检测 {time}',
+    logic: '逻辑 {score}',
+    pelican: '鹈鹕 {score}分',
+    iq: '推理智商',
+    verify: '核验详情',
+    history: '最近 18 次指纹检测'
+  },
   tabs: {
     aria: '智商检测导航切换',
     overview: '检测概览',
@@ -8,10 +80,11 @@ export default {
     settings: '检测配置'
   },
   benchmark: {
+    dubias_fingerprint: '模型指纹',
     label: '评测题型',
     defaultBadge: '已启用：{name}',
     configuredOption: '按分组配置',
-    bothOption: '双题型同步抽检',
+    bothOption: '摸糖 + 鹈鹕',
     pelicanFixedBadge: '固定 1 轮/组',
     candy_logic: '黑袋摸糖题',
     pelican_svg: '鹈鹕 SVG 动画',
@@ -51,6 +124,7 @@ export default {
     inFlight: '抽检进行中'
   },
   trigger: {
+    quarantine_recheck: '降智复检',
     manual: '手动抽检',
     scheduled: '定时巡检'
   },
@@ -61,7 +135,7 @@ export default {
   },
   overview: {
     groupsTitle: '目标分组实时状态',
-    groupsSubtitle: '从已配置的分组中抽样检测。开启自动隔离后，满足隔离条件的账号将暂停调度。',
+    groupsSubtitle: '查看各分组的检测频率、最近结果和可调度账号。',
     emptyTitle: '尚未配置需要检测智商的分组',
     emptyDescription: '请先切换到「检测配置」选择需要抽检的供应商分组，并按分组指定探测模型与评测题型，保存后即可一键发起智商检测。',
     colGroup: '分组',
@@ -154,7 +228,7 @@ export default {
   quarantine: {
     title: '降智自动隔离与恢复',
     enable: '自动移动到降智分组',
-    hint: '手动抽检或定时巡检时，若黑袋摸糖题答错或上游过载（503、529 等），将同平台账号移入隔离分组并暂停调度。',
+    hint: '摸糖答错、上游过载或确认指纹不匹配时，可将账号移入同平台的降智分组。',
     group: '降智隔离分组',
     groupHint: '可选择已停用的分组。检测目标分组不能用作隔离分组。',
     groupRequired: '请选择可用的降智隔离分组。',
@@ -171,12 +245,13 @@ export default {
     allReasons: '全部触发原因',
     reason: '触发原因',
     statuses: {
-      quarantined: '隔离停用中',
+      quarantined: '隔离中',
       recovered: '已自动恢复',
       skipped_low_capacity: '保底跳过',
       cancelled: '人工介入或取消'
     },
     reasons: {
+      fingerprint_mismatch: '指纹不匹配',
       candy_failed: '摸糖检测失败',
       overload_503: '上游过载 / 503',
       manual_quarantine: '人工移入降智组'
@@ -220,7 +295,7 @@ export default {
     groupBenchmarksLabel: '评测题型',
     groupBenchmarksMinHint: '可多选，至少 1 项',
     batchBenchmarkLabel: '批量设题型（{count} 组）：',
-    batchBenchmarkBoth: '双题型',
+    batchBenchmarkBoth: '摸糖 + 鹈鹕',
     perGroupModelNoteTitle: '探测模型与评测题型按分组独立配置',
     perGroupModelNote: '已在左侧分组列表中为每个已选分组独立设置探测模型与评测题型；勾选新分组时自动预填该平台默认模型，支持自由组合题型。',
     probeSectionTitle: '共享探测参数',
@@ -234,7 +309,7 @@ export default {
     effortHint: '对支持推理强度的平台/模型透传思考档位（OpenAI / Grok 等）；不支持的平台自动忽略该参数。',
     testsPerGroupLabel: '黑袋摸糖单组轮数（tests_per_group）',
     testsPerGroupHint: '仅对「黑袋摸糖题」生效；「鹈鹕 SVG 动画」恒定强制执行 1 轮 / 组以节省额度与等待时间。',
-    testsPerGroupPelicanOnlyNote: '当前已选分组仅启用鹈鹕 SVG 动画，固定执行 1 轮 / 组',
+    testsPerGroupPelicanOnlyNote: '轮数仅适用于摸糖题，鹈鹕固定执行 1 轮 / 组',
     testsPerGroupUnit: '{n} 轮 / 组',
     scheduleSectionTitle: '后台定时巡检',
     scheduleSectionHint: '开启后按设定周期在后台自动抽检已选分组；默认关闭。',
@@ -255,7 +330,7 @@ export default {
     pelicanMethodologyBullet2: '严格隔离沙箱实时画廊：无同源权限且强制断网 CSP 的 iframe 沙箱并排播放各分组画作，直观识别降智退化。',
     pelicanMethodologyBullet3: '鹈鹕题单次约输出 2000-6000 tokens，推荐用于手动深度复核或低频巡检。',
     userVisibleSectionTitle: '对用户公开',
-    userVisibleSectionHint: '开启后，用户可在侧边栏打开只读的「模型智商检测」页面，仅显示其可用分组的结论、趋势与鹈鹕画作；不包含账号、错误详情、Token 用量和原始回答。默认关闭。',
+    userVisibleSectionHint: '开启后，用户可在「服务监控」/monitor 查看可用分组的公开检测记录。可在各组单独关闭公开。',
     userVisibleLabel: '对用户公开检测结果',
     userVisibleOpenLink: '打开用户页面'
   },
@@ -302,6 +377,10 @@ export default {
       legendLabel: '结论说明'
     },
     benchmarks: {
+      dubias_fingerprint: {
+        name: '模型指纹',
+        body: 'Dubias 比较三组数字序列与参考库中的模型指纹。概率只反映库内候选的相对可能性，库外模型也可能接近某个候选。'
+      },
       candy_logic: {
         name: '逻辑推理题',
         body: '一道有唯一正确答案的多条件推理题。答对说明模型能完整完成多步推理；只答对部分或答错，可能意味着推理能力下降。'
@@ -324,6 +403,9 @@ export default {
       awaitingFirst: '该分组还没有检测记录，下一轮检测完成后会显示结果。'
     },
     result: {
+      matched: '匹配',
+      unmatched: '未通过',
+      uncertain: '波动',
       correct: '答对 {correct}/{total}',
       score: '{score} 分'
     },
@@ -337,6 +419,7 @@ export default {
       aria: '{benchmark}最近 {n} 次检测：{summary}'
     },
     gallery: {
+      tabTitle: '鹈鹕动画画廊',
       title: '鹈鹕动画作品',
       subtitle: '各分组最近一次检测生成的作品，在隔离沙箱中播放。',
       sandboxNotice: '隔离沙箱播放',

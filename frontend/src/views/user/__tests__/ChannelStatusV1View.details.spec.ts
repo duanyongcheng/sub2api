@@ -34,12 +34,27 @@ function mountView() {
         <button class="refresh" @click="$emit('refresh')">Refresh</button>
       </div>` },
       MonitorCardGrid: false,
-      MonitorCard: { props: ['availabilityValue'], template: '<output>{{ availabilityValue }}</output>' }
+      MonitorCard: { name: 'MonitorCard', props: ['availabilityValue', 'verification'], template: '<output>{{ availabilityValue }}</output>' }
     } }
   })
 }
 
 describe('channel monitor automatic detail refresh', () => {
+  it('keeps public evidence accessible on legacy probes and binds it only by group ID', async () => {
+    const wrapper = mountView()
+    const data = { group: { group_id: 1, group_name: 'Monitor', platform: 'openai', health: null,
+      latest_runs_by_benchmark: {} }, benchmarks: ['dubias_fingerprint' as const], runs: [] }
+    await wrapper.setProps({ verifications: { 1: data } })
+    await flushPromises()
+    expect(wrapper.findComponent({ name: 'MonitorCard' }).props('verification')).toBeUndefined()
+    expect(wrapper.findComponent({ name: 'IQDetectionPublicView' }).props('verifications')).toEqual({ 1: data })
+    mocks.list.mockResolvedValueOnce({ items: [{ id: 44, group_id: 1, name: 'Pool' }] })
+    await wrapper.get('.refresh').trigger('click')
+    await flushPromises()
+    expect(wrapper.findComponent({ name: 'MonitorCard' }).props('verification')).toEqual(data)
+    expect(wrapper.findComponent({ name: 'IQDetectionPublicView' }).exists()).toBe(false)
+  })
+
   it.each(['fifteen', 'thirty'])('refreshes the cached %s-day availability on timer ticks', async (tab) => {
     const wrapper = mountView()
     await flushPromises()

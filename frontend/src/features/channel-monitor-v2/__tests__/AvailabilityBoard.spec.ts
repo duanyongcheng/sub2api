@@ -35,6 +35,24 @@ describe('availability data contracts', () => {
 })
 
 describe('AvailabilityBoard', () => {
+  it('adds the two verification layers only to the matching card and isolates click and key events', async () => {
+    const wrapper = board()
+    await wrapper.setProps({ verifications: {
+      7: { group: { group_id: 7, group_name: 'DeepSeek', platform: 'deepseek', health: null, latest_runs_by_benchmark: {} },
+        benchmarks: ['candy_logic', 'dubias_fingerprint'], runs: [] }
+    } })
+    const card = wrapper.get('[data-platform="deepseek"]')
+    expect(card.text()).toContain('availability.healthScore')
+    expect(card.findAll('[data-testid="fingerprint-slot"]')).toHaveLength(18)
+    expect(wrapper.findAll('[data-testid="verification-iq"]')).toHaveLength(1)
+    await card.get('[data-testid="verification-fingerprint"]').trigger('click')
+    await card.get('[data-testid="verification-iq"]').trigger('keydown.enter')
+    await card.get('[data-testid="verification-iq"]').trigger('keydown.space')
+    expect(wrapper.emitted('verify-details')).toEqual([[7], [7], [7]])
+    expect(wrapper.findComponent(AvailabilityGroupDetailsDialog).props('show')).toBe(false)
+    wrapper.unmount()
+  })
+
   it('shows provider aggregates and opens model availability details from its group card', async () => {
     const wrapper = board()
     expect(wrapper.findAll('[data-testid="provider-section"]').map(section => section.attributes('data-provider'))).toEqual(['deepseek', 'kimi', 'future-provider'])

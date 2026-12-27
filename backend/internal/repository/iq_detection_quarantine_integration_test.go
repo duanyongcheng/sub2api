@@ -53,6 +53,12 @@ func iqQuarantineTestDB(t *testing.T) *sql.DB {
 		_, err = db.Exec(string(migration))
 		require.NoError(t, err)
 	}
+	migration, err = migrations.FS.ReadFile("259_dubias_fingerprint_detection.sql")
+	require.NoError(t, err)
+	for range 2 {
+		_, err = db.Exec(string(migration))
+		require.NoError(t, err)
+	}
 	_, err = db.Exec(`UPDATE iq_detection_config SET auto_quarantine_enabled = true,
 		quarantine_group_id = 3, recovery_group_id = 4, group_ids = '{1}'`)
 	require.NoError(t, err)
@@ -63,6 +69,145 @@ func iqQuarantineTestInput(id int64) service.IQDetectionQuarantineInput {
 	return service.IQDetectionQuarantineInput{
 		AccountID: id, GroupID: 1, Platform: "openai", ConfigVersion: 1,
 		BenchmarkType: service.IQBenchmarkCandyLogic, TriggerReason: service.IQQuarantineCandyFailed, ReasonDetail: "20",
+	}
+}
+
+func TestDubiasIndependentSchedule(t *testing.T) {
+	ctx := context.Background()
+	db := iqQuarantineTestDB(t)
+	repo := NewIQDetectionRepository(db)
+	cfg, err := repo.GetConfig(ctx)
+	require.NoError(t, err)
+	cfg.Enabled = true
+	cfg.IntervalMinutes = 15
+	cfg.GroupIDs = []int64{1, 2, 3, 4}
+	cfg.GroupIntervals = map[int64]int{1: 5, 2: 60, 3: 0}
+	cfg.GroupFingerprintModes = map[int64]string{2: "group_sample"}
+	cfg.GroupUserVisible = map[int64]bool{3: false}
+	cfg.BenchmarkTypes = []string{service.IQBenchmarkDubiasFingerprint}
+	cfg.FingerprintConfidenceThreshold = 0
+	saved, err := repo.UpdateConfig(ctx, *cfg, cfg.Version)
+	require.NoError(t, err)
+	require.Equal(t, cfg.GroupIntervals, saved.GroupIntervals)
+	require.Zero(t, saved.FingerprintConfidenceThreshold)
+	require.Equal(t, cfg.GroupFingerprintModes, saved.GroupFingerprintModes)
+	require.Equal(t, cfg.GroupUserVisible, saved.GroupUserVisible)
+	start := time.Date(2026, 12, 25, 1, 0, 0, 0, time.UTC)
+	_, err = db.Exec("UPDATE iq_detection_config SET last_scheduled_at=$1", start)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		minutes int
+		ids     []int64
+	}{{4, nil}, {5, []int64{1}}, {5, nil}, {15, []int64{1, 4}}, {60, []int64{1, 2, 4}}} {
+		window, claimed, err := repo.ClaimScheduledWindow(ctx, start.Add(time.Duration(tc.minutes)*time.Minute))
+		require.NoError(t, err)
+		require.Equal(t, len(tc.ids) > 0, claimed)
+		if claimed {
+			require.Equal(t, tc.ids, window.GroupIDs)
+			require.NotContains(t, window.GroupLastScheduledAt, int64(3))
+		}
+	}
+	saved, err = repo.UpdateConfig(ctx, *saved, saved.Version)
+	require.NoError(t, err)
+	require.Equal(t, start.Add(time.Hour), saved.GroupLastScheduledAt[2])
+	require.Equal(t, cfg.GroupIDs, saved.GroupIDs)
+}
+
+func TestDubiasQuarantineRecheckRecovery(t *testing.T) {
+	for _, keep := range []bool{false, true} {
+		t.Run(fmt.Sprintf("schedulable=%t", keep), func(t *testing.T) {
+			ctx := context.Background()
+			db := iqQuarantineTestDB(t)
+			client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+			repo := NewIQDetectionRepository(db)
+			svc := service.NewIQDetectionService(repo, NewGroupRepository(client, db), NewAccountRepository(client, db, &schedulerCacheRecorder{}), nil)
+			_, err := db.Exec(`UPDATE accounts SET extra='{"synthetic_ui_test":true}' WHERE id=1;
+				INSERT INTO account_groups(account_id, group_id, priority) VALUES (1, 2, 72)`)
+			require.NoError(t, err)
+			cfg, err := svc.GetConfig(ctx)
+			require.NoError(t, err)
+			cfg.GroupQuarantineGroups = map[int64]int64{1: 4}
+			cfg.RecoveryGroupID = nil
+			cfg.QuarantineMinAvailable = 0
+			cfg.QuarantineKeepSchedulable = keep
+			cfg.QuarantineRecheckEnabled = true
+			saved, err := svc.UpdateConfig(ctx, *cfg, cfg.Version, 1)
+			require.NoError(t, err)
+			input := iqQuarantineTestInput(1)
+			input.ConfigVersion = saved.Version
+			input.TriggerReason = service.IQQuarantineFingerprint
+			input.BenchmarkType = service.IQBenchmarkDubiasFingerprint
+			input.RequestedModel = "gpt-5.4"
+			id, moved, err := repo.QuarantineIQAccount(ctx, input)
+			require.NoError(t, err)
+			require.True(t, moved)
+			actions := repo.(service.IQDetectionQuarantineActionRepository)
+			initial, err := actions.GetQuarantineLog(ctx, id)
+			require.NoError(t, err)
+			require.EqualValues(t, 4, initial.QuarantineGroupID)
+			require.Equal(t, keep, initial.KeepSchedulable)
+			require.Nil(t, initial.RecoverAfter)
+			var schedulable bool
+			require.NoError(t, db.QueryRow("SELECT schedulable FROM accounts WHERE id=1").Scan(&schedulable))
+			require.Equal(t, keep, schedulable)
+			_, err = db.Exec("UPDATE iq_detection_quarantine_logs SET recover_after=NOW()-INTERVAL '1 hour'")
+			require.NoError(t, err)
+			moved, err = repo.RecoverIQAccount(ctx, 1, nil)
+			require.NoError(t, err)
+			require.False(t, moved)
+			runner := service.NewIQDetectionRunner(svc)
+			runner.Tick(ctx)
+			runner.Tick(ctx)
+			first, err := actions.GetQuarantineLog(ctx, id)
+			require.NoError(t, err)
+			require.Equal(t, 1, first.RecheckPassCount)
+			require.NotNil(t, first.LastRecheckedAt)
+			require.Equal(t, service.IQQuarantined, first.Status)
+			_, err = actions.ApplyIQQuarantineAction(ctx, initial, saved.Version, &service.IQDetectionRun{Verdict: service.IQVerdictNormal}, nil)
+			require.ErrorIs(t, err, service.ErrIQLogChanged)
+			// Ungraded transport errors preserve progress. A graded mismatch breaks the streak.
+			for _, tc := range []struct {
+				verdict        string
+				graded, passes int
+			}{{service.IQVerdictError, 0, 1}, {service.IQVerdictDegraded, 1, 0}} {
+				run := &service.IQDetectionRun{GroupID: 4, TriggerType: service.IQDetectionTriggerQuarantineRecheck, BenchmarkType: service.IQBenchmarkDubiasFingerprint,
+					Verdict: tc.verdict, GradedCount: tc.graded, StartedAt: time.Now(), CompletedAt: time.Now()}
+				moved, err = actions.ApplyIQQuarantineAction(ctx, first, saved.Version, run, nil)
+				require.NoError(t, err)
+				require.False(t, moved)
+				first, err = actions.GetQuarantineLog(ctx, id)
+				require.NoError(t, err)
+				require.Equal(t, tc.passes, first.RecheckPassCount)
+			}
+			_, err = db.Exec("UPDATE iq_detection_quarantine_logs SET last_rechecked_at=NOW()-INTERVAL '16 minutes'")
+			require.NoError(t, err)
+			runner.Tick(ctx)
+			final, recovered, err := svc.RecheckQuarantineLog(ctx, id)
+			require.NoError(t, err)
+			require.True(t, recovered)
+			require.Equal(t, service.IQRecovered, final.Status)
+			require.Equal(t, []int64{1, 2}, final.RestoredGroupIDs)
+			require.Equal(t, 2, final.RecheckPassCount)
+			var priorities []int64
+			require.NoError(t, db.QueryRow("SELECT array_agg(priority ORDER BY group_id) FROM account_groups WHERE account_id=1").Scan(pq.Array(&priorities)))
+			require.Equal(t, []int64{51, 72}, priorities)
+			runs, total, err := svc.ListRuns(ctx, service.IQDetectionRunFilter{GroupID: 4})
+			require.NoError(t, err)
+			require.EqualValues(t, 5, total)
+			require.Equal(t, "account_patrol", runs[0].RunMode)
+			require.Equal(t, input.RequestedModel, runs[0].RequestedModel)
+			require.Equal(t, service.IQDetectionTriggerQuarantineRecheck, runs[0].TriggerType)
+			require.Len(t, runs[0].Samples[0].FingerprintEval.Challenges, 3)
+			_, _, err = svc.ForceRecoverQuarantineLog(ctx, id)
+			require.ErrorIs(t, err, service.ErrIQLogChanged)
+			id, moved, err = repo.QuarantineIQAccount(ctx, input)
+			require.NoError(t, err)
+			require.True(t, moved)
+			final, recovered, err = svc.ForceRecoverQuarantineLog(ctx, id)
+			require.NoError(t, err)
+			require.True(t, recovered)
+			require.Equal(t, service.IQRecovered, final.Status)
+		})
 	}
 }
 

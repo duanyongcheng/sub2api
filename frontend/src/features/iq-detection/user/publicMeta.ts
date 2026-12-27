@@ -60,6 +60,13 @@ export function resolvePublicGroupBenchmarks(
 
 /** 0..100 score for a run, or null when the run produced nothing gradable. */
 export function resolvePublicRunScore(run: IQDetectionPublicRun): number | null {
+  if (run.benchmark_type === 'dubias_fingerprint') {
+    if (run.verdict === 'error') return null
+    if (run.avg_score != null) return clampScore(run.avg_score)
+    const probability = run.fingerprint_probability
+    if (probability == null) return null
+    return clampScore((run.fingerprint_matched === false ? 1 - probability : probability) * 100)
+  }
   if (run.benchmark_type === 'pelican_svg') {
     if (typeof run.avg_score === 'number' && Number.isFinite(run.avg_score)) {
       return clampScore(run.avg_score)
@@ -77,7 +84,7 @@ function clampScore(n: number): number {
   return Math.max(0, Math.min(100, n))
 }
 
-export type ResultTextKey = 'correct' | 'score' | 'none'
+export type ResultTextKey = 'correct' | 'score' | 'none' | 'matched' | 'unmatched' | 'uncertain'
 
 export interface PublicRunResult {
   key: ResultTextKey
@@ -85,6 +92,11 @@ export interface PublicRunResult {
 }
 
 export function describePublicRunResult(run: IQDetectionPublicRun): PublicRunResult {
+  if (run.benchmark_type === 'dubias_fingerprint') {
+    if (run.verdict === 'error') return { key: 'none', params: {} }
+    if (run.verdict === 'warning') return { key: 'uncertain', params: {} }
+    return { key: fingerprintPassed(run) ? 'matched' : 'unmatched', params: {} }
+  }
   if (run.benchmark_type === 'pelican_svg') {
     const score = resolvePublicRunScore(run)
     return score == null
@@ -100,6 +112,10 @@ export function pickPublicArtifactHtml(run: IQDetectionPublicRun | null | undefi
   if (!run || !Array.isArray(run.artifacts)) return ''
   const withHtml = run.artifacts.find((a) => typeof a?.html === 'string' && a.html.trim() !== '')
   return withHtml?.html.trim() ?? ''
+}
+
+export function fingerprintPassed(run: IQDetectionPublicRun): boolean {
+  return run.verdict === 'normal' && run.fingerprint_matched !== false
 }
 
 export function runTimestamp(run: IQDetectionPublicRun): string {
