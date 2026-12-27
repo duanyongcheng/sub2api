@@ -273,7 +273,7 @@ func (s *IQDetectionService) probeChallenge(ctx context.Context, account Account
 	reply.stat = IQFingerprintChallengeStat{Index: i, ChallengeID: c.ID, ExpectedCount: c.ExpectedCount}
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			reply.err = errors.New("Dubias challenge probe failed")
+			reply.err = errors.New("dubias challenge probe failed")
 		}
 		reply.stat.LatencyMs = max(1, int(time.Since(started).Milliseconds()))
 		if reply.err != nil {
