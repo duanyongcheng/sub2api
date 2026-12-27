@@ -18,6 +18,34 @@ const (
 	DefaultOllamaCloudIQDetectionModel = "gpt-oss:120b"
 )
 
+func iqDetectionCuratedModelPresets(platform string) []string {
+	switch strings.ToLower(strings.TrimSpace(platform)) {
+	case PlatformKimi:
+		return []string{"kimi-k2.5", "kimi-k2-thinking", "kimi-k2-turbo-preview"}
+	case PlatformZhipu:
+		return []string{"glm-5", "glm-4.7", "glm-4.5"}
+	case PlatformDeepseek:
+		return []string{"deepseek-v4-pro", "deepseek-flash", "deepseek-v4-flash"}
+	case PlatformMiniMax:
+		return []string{"MiniMax-M2.5", "MiniMax-M2.1"}
+	case PlatformCommandCode, PlatformCline:
+		return []string{"deepseek/deepseek-v4-flash", "anthropic/claude-sonnet-4-6", "openai/gpt-5.4"}
+	default:
+		return []string{DefaultIQDetectionModelForPlatform(platform)}
+	}
+}
+
+func iqDetectionModelCatalog(platform string) []string {
+	platform = strings.ToLower(strings.TrimSpace(platform))
+	switch platform {
+	case PlatformOpenAI, PlatformGemini, PlatformAntigravity, PlatformGrok,
+		PlatformOpenCodeGo, PlatformOllamaCloud, PlatformAnthropic:
+		return defaultModelsListCandidateIDs(platform)
+	default:
+		return iqDetectionCuratedModelPresets(platform)
+	}
+}
+
 // IsIQDetectionSupportedPlatform 报告分组平台是否支持智商检测。
 // 覆盖全部具体生成式 LLM 平台，显式排除 composite（组合分组）与 typesafe（System One 结构化评分接口）。
 func IsIQDetectionSupportedPlatform(platform string) bool {

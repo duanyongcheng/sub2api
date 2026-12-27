@@ -4,6 +4,7 @@ import type { AdminGroup, PaginatedResponse } from '@/types'
 import { isIQDetectionSupportedPlatform } from './platformModels'
 import type {
   IQDetectionGroupAccount,
+  IQDetectionGroupModelsResponse,
   IQDetectionConfig,
   IQDetectionConfigUpdate,
   IQDetectionOverview,
@@ -88,6 +89,13 @@ export async function listIQDetectionQuarantineLogs(
 export async function listIQDetectionGroupAccounts(groupId: number, signal?: AbortSignal) {
   const { data } = await apiClient.get<IQDetectionGroupAccount[]>(
     `/admin/iq-detection/groups/${groupId}/accounts`, { signal }
+  )
+  return data
+}
+
+export async function listIQDetectionGroupModels(groupId: number, signal?: AbortSignal) {
+  const { data } = await apiClient.get<IQDetectionGroupModelsResponse>(
+    `/admin/iq-detection/groups/${groupId}/models`, { signal }
   )
   return data
 }

@@ -18,6 +18,7 @@ func TestIQDetectionAdminFingerprintRoutes(t *testing.T) {
 		routes[route.Method+" "+route.Path] = true
 	}
 	require.True(t, routes["GET /api/v1/admin/iq-detection/groups/:group_id/accounts"])
+	require.True(t, routes["GET /api/v1/admin/iq-detection/groups/:group_id/models"])
 	require.True(t, routes["POST /api/v1/admin/iq-detection/quarantine-logs/:id/recheck"])
 	require.True(t, routes["POST /api/v1/admin/iq-detection/quarantine-logs/:id/recover"])
 }

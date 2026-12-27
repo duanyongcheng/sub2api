@@ -363,6 +363,27 @@ func (h *IQDetectionHandler) ListGroupAccounts(c *gin.Context) {
 	response.Success(c, items)
 }
 
+func (h *IQDetectionHandler) ListGroupModels(c *gin.Context) {
+	gid, err := strconv.ParseInt(strings.TrimSpace(c.Param("group_id")), 10, 64)
+	if err != nil || gid <= 0 {
+		response.BadRequest(c, "invalid group_id")
+		return
+	}
+	defaultModel, models, err := h.svc.ListGroupAvailableModels(c.Request.Context(), gid)
+	if err != nil {
+		if errors.Is(err, service.ErrIQDetectionInvalidConfig) || errors.Is(err, service.ErrIQDetectionNoGroups) {
+			response.BadRequest(c, err.Error())
+			return
+		}
+		response.ErrorFrom(c, err)
+		return
+	}
+	if models == nil {
+		models = []string{}
+	}
+	response.Success(c, gin.H{"default_model": defaultModel, "models": models})
+}
+
 // RunNow POST /api/v1/admin/iq-detection/run
 // 同步校验配置并原子抢占分组 in_flight 状态后立即返回，抽检任务在后台异步执行并落库，
 // 从根源避免 Cloudflare（100s Error 524）及反向代理网关长连接读超时。

@@ -932,6 +932,7 @@ func registerIQDetectionRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		iq.POST("/quarantine-logs/:id/recheck", h.Admin.IQDetection.RecheckQuarantineLog)
 		iq.POST("/quarantine-logs/:id/recover", h.Admin.IQDetection.RecoverQuarantineLog)
 		iq.GET("/groups/:group_id/accounts", h.Admin.IQDetection.ListGroupAccounts)
+		iq.GET("/groups/:group_id/models", h.Admin.IQDetection.ListGroupModels)
 		iq.POST("/run", h.Admin.IQDetection.RunNow)
 	}
 }

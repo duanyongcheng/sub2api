@@ -2158,15 +2158,16 @@ async function handleRunAll(
 const manualHistoryPolls = new Map<number, AbortController>()
 const manualLifetime = new AbortController()
 async function latestManualFingerprint(id: number, signal?: AbortSignal) {
-  const page = await listIQDetectionRuns({ group_id: id, benchmark_type: 'dubias_fingerprint', page_size: 10 }, signal)
+  const page = await listIQDetectionRuns({ group_id: id, benchmark_type: 'dubias_fingerprint', page_size: 20 }, signal)
   return page.items.find(run => run.trigger_type === 'manual')?.id ?? 0
 }
 
-function pollManualHistory(id: number, previous: number) {
+function pollManualHistory(id: number, previous: number, expectedRuns: number) {
   manualHistoryPolls.get(id)?.abort()
   const controller = new AbortController()
   manualHistoryPolls.set(id, controller)
   const deadline = Date.now() + 30 * 60_000
+  let refreshedRuns = 0
   let timer: ReturnType<typeof setTimeout>
   controller.signal.addEventListener('abort', () => {
     clearTimeout(timer)
@@ -2174,11 +2175,20 @@ function pollManualHistory(id: number, previous: number) {
   }, { once: true })
   const check = async () => {
     try {
-      const latest = await latestManualFingerprint(id, controller.signal)
+      const pageSize = expectedRuns > 1 ? Math.max(20, expectedRuns + 5) : 20
+      const page = await listIQDetectionRuns({
+        group_id: id,
+        benchmark_type: 'dubias_fingerprint',
+        page_size: pageSize
+      }, controller.signal)
       if (controller.signal.aborted) return
-      if (latest > previous) {
-        controller.abort()
+      const newCount = page.items.filter(run => run.trigger_type === 'manual' && run.id > previous).length
+      if (newCount > refreshedRuns) {
+        refreshedRuns = newCount
         await reloadAll()
+      }
+      if (newCount >= expectedRuns) {
+        controller.abort()
         appStore.showSuccess(t('iqDetection.messages.backgroundRunCompleted'))
         return
       }
@@ -2200,6 +2210,7 @@ async function submitBatch(input: IQDetectionRunNowInput): Promise<void> {
     const id = input.run_mode ? input.group_ids?.[0] : undefined
     const outsideOverview = id && !overview.value?.config.group_ids.includes(id)
     const previous = outsideOverview ? await latestManualFingerprint(id, manualLifetime.signal) : 0
+    const expectedRuns = Math.max(1, input.models?.length || 1)
     if (manualLifetime.signal.aborted) return
     const res = await runIQDetectionNow(input)
     if (manualLifetime.signal.aborted) return
@@ -2207,7 +2218,7 @@ async function submitBatch(input: IQDetectionRunNowInput): Promise<void> {
     const isAsync = res.async === true
     notifyBatchResult(res.executed_groups, res.skipped_in_flight_groups?.length ?? 0, isAsync)
     if (isAsync && res.executed_groups > 0) {
-      if (id && outsideOverview) pollManualHistory(id, previous)
+      if (id && outsideOverview) pollManualHistory(id, previous, expectedRuns)
       else pendingManualCompletionToast.value = true
     }
     await reloadAll()

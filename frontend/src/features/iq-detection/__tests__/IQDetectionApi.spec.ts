@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   listIQDetectionGroupAccounts, recheckIQDetectionQuarantineLog, recoverIQDetectionQuarantineLog,
-  fetchAllIQDetectionGroups, listIQDetectionQuarantineLogs, updateIQDetectionConfig } from '../api'
+  listIQDetectionGroupModels, fetchAllIQDetectionGroups, listIQDetectionQuarantineLogs, updateIQDetectionConfig } from '../api'
 import type { IQDetectionConfigUpdate } from '../types'
 
 const { get, put, list, post } = vi.hoisted(() => ({ post: vi.fn(), get: vi.fn(), put: vi.fn(), list: vi.fn() }))
@@ -26,6 +26,14 @@ describe('IQ detection admin API', () => {
     expect(post.mock.calls.map(call => call[0])).toEqual([
       '/admin/iq-detection/quarantine-logs/5/recheck', '/admin/iq-detection/quarantine-logs/5/recover'
     ])
+  })
+
+  it('lists the group model catalog with the default model', async () => {
+    const response = { default_model: 'gpt-5.4', models: ['gpt-5.4', 'custom-model'] }
+    const signal = new AbortController().signal
+    get.mockResolvedValue({ data: response })
+    expect(await listIQDetectionGroupModels(7, signal)).toEqual(response)
+    expect(get).toHaveBeenCalledWith('/admin/iq-detection/groups/7/models', { signal })
   })
 
   it('uses admin-only pagination and omits empty filters', async () => {

@@ -12,6 +12,11 @@ export interface IQDetectionGroupAccount {
   priority: number
 }
 
+export interface IQDetectionGroupModelsResponse {
+  default_model: string
+  models: string[]
+}
+
 export interface IQFingerprintSequence {
   autocorrelation: number
   small_step_share: number
@@ -265,6 +270,7 @@ export interface IQDetectionRunNowInput {
   benchmark_type?: IQDetectionBenchmarkType
   benchmark_types?: IQDetectionBenchmarkType[]
   model?: string
+  models?: string[]
   reasoning_effort?: IQDetectionEffort
   tests_per_group?: number
 }

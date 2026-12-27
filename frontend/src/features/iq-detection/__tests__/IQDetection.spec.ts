@@ -33,6 +33,7 @@ const apiMocks = vi.hoisted(() => ({
   listIQDetectionRuns: vi.fn(),
   listIQDetectionQuarantineLogs: vi.fn(),
   listIQDetectionGroupAccounts: vi.fn(),
+  listIQDetectionGroupModels: vi.fn(),
   recheckIQDetectionQuarantineLog: vi.fn(),
   recoverIQDetectionQuarantineLog: vi.fn(),
   runIQDetectionNow: vi.fn(),
@@ -288,6 +289,10 @@ describe('IQDetectionView', () => {
       skipped_in_flight_groups: [],
       runs: [sampleRun()]
     })
+    apiMocks.listIQDetectionGroupModels.mockResolvedValue({
+      default_model: 'gpt-5.4',
+      models: ['gpt-5.4', 'gpt-5.5', 'gpt-5.6-sol']
+    })
   })
 
   function mountView() {
@@ -347,6 +352,107 @@ describe('IQDetectionView', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('waits for every selected model in outside-overview manual history polling', async () => {
+    vi.useFakeTimers()
+    try {
+      routerMocks.query = { fingerprint_group: '15' }
+      const baseRun = { ...sampleRun(), group_id: 15, id: 10, benchmark_type: 'dubias_fingerprint' as const }
+      const firstNewRun = { ...baseRun, id: 11 }
+      const secondNewRun = { ...baseRun, id: 12 }
+      let submitted = false
+      let scopedHistoryCalls = 0
+      apiMocks.fetchAllIQDetectionGroups.mockResolvedValue([{ id: 15, name: 'Other', platform: 'openai' }])
+      apiMocks.listIQDetectionRuns.mockImplementation(async (params: { group_id?: number }) => {
+        if (!submitted || params.group_id !== 15) return { items: [baseRun], total: 1 }
+        scopedHistoryCalls += 1
+        return scopedHistoryCalls === 1
+          ? { items: [firstNewRun, baseRun], total: 2 }
+          : { items: [secondNewRun, firstNewRun, baseRun], total: 3 }
+      })
+      apiMocks.runIQDetectionNow.mockImplementation(async () => {
+        submitted = true
+        return { requested_groups: 1, executed_groups: 1, async: true, skipped_in_flight_groups: [], runs: [] }
+      })
+
+      const wrapper = mountView()
+      await flushPromises()
+      await wrapper.find('[data-testid="iq-model-option"][data-model="gpt-5.4"]').setValue(true)
+      await wrapper.find('[data-testid="iq-model-option"][data-model="gpt-5.5"]').setValue(true)
+      await wrapper.get('[data-testid="iq-manual-submit"]').trigger('click')
+      await flushPromises()
+
+      await vi.advanceTimersByTimeAsync(3000)
+      await flushPromises()
+      expect(storeMocks.showSuccess).not.toHaveBeenCalledWith(zh.iqDetection.messages.backgroundRunCompleted)
+
+      await vi.advanceTimersByTimeAsync(3000)
+      await flushPromises()
+      expect(apiMocks.listIQDetectionRuns).toHaveBeenCalledWith(
+        expect.objectContaining({ group_id: 15, benchmark_type: 'dubias_fingerprint', page_size: 20 }),
+        expect.any(AbortSignal)
+      )
+      const completionCalls = storeMocks.showSuccess.mock.calls.filter(([message]) =>
+        message === zh.iqDetection.messages.backgroundRunCompleted
+      )
+      expect(completionCalls).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('loads the group model catalog, supports multi-select and custom models, and resets to inherit on group change', async () => {
+    routerMocks.query = { fingerprint_group: '10' }
+    apiMocks.fetchAllIQDetectionGroups.mockResolvedValue([
+      { id: 10, name: 'Pool', platform: 'openai' },
+      { id: 15, name: 'Other', platform: 'deepseek' }
+    ])
+    apiMocks.listIQDetectionGroupModels
+      .mockResolvedValueOnce({ default_model: 'gpt-5.4', models: ['gpt-5.4', 'gpt-5.5'] })
+      .mockResolvedValueOnce({ default_model: 'deepseek-v4-pro', models: [] })
+
+    const wrapper = mountView()
+    await flushPromises()
+    expect(apiMocks.listIQDetectionGroupModels).toHaveBeenCalledWith(10, expect.any(AbortSignal))
+    expect(wrapper.get('[data-testid="iq-model-inherit"]').text()).toContain('gpt-5.4')
+
+    await wrapper.find('[data-testid="iq-model-option"][data-model="gpt-5.4"]').setValue(true)
+    await wrapper.find('[data-testid="iq-model-option"][data-model="gpt-5.5"]').setValue(true)
+    await wrapper.get('[data-testid="iq-model-custom"]').setValue('custom-model')
+    await wrapper.get('[data-testid="iq-model-add-custom"]').trigger('click')
+    expect(wrapper.get('[data-testid="iq-model-selected-count"]').text()).toContain('3')
+
+    const groupSelect = wrapper.get<HTMLSelectElement>('[data-testid="iq-manual-group"]')
+    await groupSelect.setValue('15')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="iq-model-inherit"]').text()).toContain('deepseek-v4-pro')
+    expect(wrapper.find('[data-testid="iq-model-selected-count"]').exists()).toBe(false)
+
+    wrapper.unmount()
+  })
+
+  it('sends the selected model list without falling back to the text model field', async () => {
+    routerMocks.query = { fingerprint_group: '10' }
+    apiMocks.fetchAllIQDetectionGroups.mockResolvedValue([{ id: 10, name: 'Pool', platform: 'openai' }])
+    apiMocks.listIQDetectionGroupModels.mockResolvedValue({
+      default_model: 'gpt-5.4',
+      models: ['gpt-5.4', 'gpt-5.5']
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.find('[data-testid="iq-model-option"][data-model="gpt-5.4"]').setValue(true)
+    await wrapper.find('[data-testid="iq-model-option"][data-model="gpt-5.5"]').setValue(true)
+    await wrapper.get('[data-testid="iq-manual-submit"]').trigger('click')
+    await flushPromises()
+
+    expect(apiMocks.runIQDetectionNow).toHaveBeenCalledWith({
+      group_ids: [10],
+      benchmark_type: 'dubias_fingerprint',
+      run_mode: 'group_sample',
+      models: ['gpt-5.4', 'gpt-5.5']
+    })
   })
 
   it('shows the latest prediction, calibrated probability, mode and challenge diagnostics', async () => {

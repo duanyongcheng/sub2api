@@ -205,6 +205,7 @@ type IQDetectionRunNowInput struct {
 	BenchmarkType   string   `json:"benchmark_type"`
 	BenchmarkTypes  []string `json:"benchmark_types"`
 	Model           string   `json:"model"`
+	Models          []string `json:"models,omitempty"`
 	ReasoningEffort string   `json:"reasoning_effort"`
 	TestsPerGroup   int      `json:"tests_per_group"`
 	RunMode         string   `json:"run_mode,omitempty"`
@@ -852,7 +853,7 @@ type preparedManualIQBatch struct {
 	cfg                *IQDetectionConfig
 	targetGroupIDs     []int64
 	overrideBenchmarks []string
-	overrideModel      string
+	overrideModels     []string
 	effort             string
 	testsPerGroup      int
 	runMode            string
@@ -894,9 +895,14 @@ func (s *IQDetectionService) prepareManualRun(ctx context.Context, input IQDetec
 		overrideBenchmarks = []string{single}
 	}
 
-	overrideModel := strings.TrimSpace(input.Model)
-	if len(overrideModel) > 128 {
-		return nil, fmt.Errorf("%w: model exceeds 128 characters", ErrIQDetectionInvalidConfig)
+	overrideModels := normalizeIQDetectionModelOverrides(input.Model, input.Models)
+	if len(overrideModels) > 20 {
+		return nil, fmt.Errorf("%w: models cannot contain more than 20 entries", ErrIQDetectionInvalidConfig)
+	}
+	for _, model := range overrideModels {
+		if len(model) > 128 {
+			return nil, fmt.Errorf("%w: model exceeds 128 characters", ErrIQDetectionInvalidConfig)
+		}
 	}
 
 	effort := strings.ToLower(strings.TrimSpace(input.ReasoningEffort))
@@ -943,12 +949,34 @@ func (s *IQDetectionService) prepareManualRun(ctx context.Context, input IQDetec
 		cfg:                cfg,
 		targetGroupIDs:     targetGroupIDs,
 		overrideBenchmarks: overrideBenchmarks,
-		overrideModel:      overrideModel,
+		overrideModels:     overrideModels,
 		effort:             effort,
 		testsPerGroup:      testsPerGroup,
 		runMode:            runMode,
 		accountIDs:         accountIDs,
 	}, nil
+}
+
+func normalizeIQDetectionModelOverrides(single string, models []string) []string {
+	result := make([]string, 0, len(models)+1)
+	seen := make(map[string]struct{}, len(models)+1)
+	appendModel := func(model string) {
+		model = strings.TrimSpace(model)
+		if model == "" {
+			return
+		}
+		if _, exists := seen[model]; exists {
+			return
+		}
+		seen[model] = struct{}{}
+		result = append(result, model)
+	}
+
+	appendModel(single)
+	for _, model := range models {
+		appendModel(model)
+	}
+	return result
 }
 
 // RunNow 同步触发指定或全部已配置分组的智商抽检并等待完成（供内部调用及确定性单元测试使用）。
@@ -962,7 +990,7 @@ func (s *IQDetectionService) RunNow(ctx context.Context, input IQDetectionRunNow
 	batchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), IQDetectionBatchExecutionTimeout)
 	defer cancel()
 
-	return s.executeGroupBatch(batchCtx, prep.cfg, prep.targetGroupIDs, prep.overrideBenchmarks, prep.overrideModel, prep.effort, prep.testsPerGroup, IQDetectionTriggerManual, prep.runMode, prep.accountIDs)
+	return s.executeGroupBatch(batchCtx, prep.cfg, prep.targetGroupIDs, prep.overrideBenchmarks, prep.overrideModels, prep.effort, prep.testsPerGroup, IQDetectionTriggerManual, prep.runMode, prep.accountIDs)
 }
 
 // StartManualRun 同步完成配置校验与分组 in_flight 原子抢占后立即返回，将耗时上游探测放到后台协程执行，
@@ -996,7 +1024,7 @@ func (s *IQDetectionService) StartManualRun(ctx context.Context, input IQDetecti
 		defer s.releaseBackgroundSlot()
 		batchCtx, cancel := context.WithTimeout(parentCtx, IQDetectionBatchExecutionTimeout)
 		defer cancel()
-		_ = s.runClaimedTasks(batchCtx, prep.cfg, claimedTasks, prep.overrideModel, prep.effort, prep.testsPerGroup, IQDetectionTriggerManual, prep.runMode, prep.accountIDs)
+		_ = s.runClaimedTasks(batchCtx, prep.cfg, claimedTasks, prep.overrideModels, prep.effort, prep.testsPerGroup, IQDetectionTriggerManual, prep.runMode, prep.accountIDs)
 	}()
 
 	return &IQDetectionRunBatchResult{
@@ -1095,7 +1123,7 @@ func (s *IQDetectionService) RunScheduledPatrol(ctx context.Context, now time.Ti
 			Runs:                  []IQDetectionRun{},
 		}, true, nil
 	}
-	res, runErr := s.executeGroupBatch(ctx, cfg, targetGroupIDs, nil, "", cfg.ReasoningEffort, cfg.TestsPerGroup, IQDetectionTriggerScheduled, "", nil)
+	res, runErr := s.executeGroupBatch(ctx, cfg, targetGroupIDs, nil, nil, cfg.ReasoningEffort, cfg.TestsPerGroup, IQDetectionTriggerScheduled, "", nil)
 	return res, true, runErr
 }
 
@@ -1140,14 +1168,18 @@ func (s *IQDetectionService) runClaimedTasks(
 	ctx context.Context,
 	cfg *IQDetectionConfig,
 	claimedTasks []iqInFlightKey,
-	overrideModel string,
+	overrideModels []string,
 	effort string,
 	testsPerGroup int,
 	triggerType string,
 	runMode string,
 	accountIDs []int64,
 ) []IQDetectionRun {
-	results := make([]IQDetectionRun, len(claimedTasks))
+	resultsByTask := make([][]IQDetectionRun, len(claimedTasks))
+	models := overrideModels
+	if len(models) == 0 {
+		models = []string{""}
+	}
 	var eg errgroup.Group
 	eg.SetLimit(IQDetectionMaxConcurrentGroups)
 
@@ -1160,23 +1192,31 @@ func (s *IQDetectionService) runClaimedTasks(
 					logger.LegacyPrintf("service.iq_detection", "[IQDetectionService] panic probing group=%d benchmark=%s: %v", tk.groupID, tk.benchmarkType, r)
 				}
 			}()
-			effectiveRounds := EffectiveTestsPerGroupForBenchmark(tk.benchmarkType, testsPerGroup)
-			run := s.probeSingleGroup(ctx, cfg, tk.groupID, tk.benchmarkType, overrideModel, effort, effectiveRounds, triggerType, runMode, accountIDs)
-			if s.repo != nil && (!s.isShuttingDown() || len(run.QuarantineLogIDs) > 0) {
-				persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-				if createErr := s.repo.CreateRun(persistCtx, &run); createErr == nil {
-					_ = s.repo.PruneGroupRuns(persistCtx, tk.groupID, IQDetectionMaxRetentionPerGroup)
-				} else {
-					logger.LegacyPrintf("service.iq_detection", "save run group=%d benchmark=%s: %v", tk.groupID, tk.benchmarkType, createErr)
+			taskResults := make([]IQDetectionRun, 0, len(models))
+			for _, overrideModel := range models {
+				effectiveRounds := EffectiveTestsPerGroupForBenchmark(tk.benchmarkType, testsPerGroup)
+				run := s.probeSingleGroup(ctx, cfg, tk.groupID, tk.benchmarkType, overrideModel, effort, effectiveRounds, triggerType, runMode, accountIDs)
+				if s.repo != nil && (!s.isShuttingDown() || len(run.QuarantineLogIDs) > 0) {
+					persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+					if createErr := s.repo.CreateRun(persistCtx, &run); createErr == nil {
+						_ = s.repo.PruneGroupRuns(persistCtx, tk.groupID, IQDetectionMaxRetentionPerGroup)
+					} else {
+						logger.LegacyPrintf("service.iq_detection", "save run group=%d benchmark=%s model=%s: %v", tk.groupID, tk.benchmarkType, run.RequestedModel, createErr)
+					}
+					persistCancel()
 				}
-				persistCancel()
+				taskResults = append(taskResults, run)
 			}
-			results[i] = run
+			resultsByTask[i] = taskResults
 			return nil
 		})
 	}
 
 	_ = eg.Wait()
+	results := make([]IQDetectionRun, 0)
+	for _, taskResults := range resultsByTask {
+		results = append(results, taskResults...)
+	}
 	return results
 }
 
@@ -1191,7 +1231,7 @@ func (s *IQDetectionService) executeGroupBatch(
 	cfg *IQDetectionConfig,
 	groupIDs []int64,
 	overrideBenchmarks []string,
-	overrideModel string,
+	overrideModels []string,
 	effort string,
 	testsPerGroup int,
 	triggerType string,
@@ -1208,7 +1248,7 @@ func (s *IQDetectionService) executeGroupBatch(
 		}, nil
 	}
 
-	results := s.runClaimedTasks(ctx, cfg, claimedTasks, overrideModel, effort, testsPerGroup, triggerType, runMode, accountIDs)
+	results := s.runClaimedTasks(ctx, cfg, claimedTasks, overrideModels, effort, testsPerGroup, triggerType, runMode, accountIDs)
 
 	return &IQDetectionRunBatchResult{
 		RequestedGroups:       len(groupIDs),
@@ -1518,15 +1558,7 @@ func (s *IQDetectionService) listEligibleGroupAccounts(ctx context.Context, grou
 			continue
 		}
 		if trimmedModel != "" {
-			if !acc.IsModelSupported(trimmedModel) {
-				continue
-			}
-			if acc.IsBedrock() {
-				if _, ok := ResolveBedrockModelID(&acc, trimmedModel); !ok {
-					continue
-				}
-			}
-			if acc.IsOpenCodeGo() && IsOpenCodeUnsupportedModel(acc.GetMappedModel(trimmedModel)) {
+			if !iqDetectionAccountSupportsModel(&acc, trimmedModel) {
 				continue
 			}
 		}
@@ -1544,6 +1576,171 @@ func (s *IQDetectionService) listEligibleGroupAccounts(ctx context.Context, grou
 		return eligible[i].Priority < eligible[j].Priority
 	})
 	return eligible, nil
+}
+
+func iqDetectionAccountSupportsModel(account *Account, model string) bool {
+	if account == nil || !account.IsModelSupported(model) {
+		return false
+	}
+	if account.IsBedrock() {
+		if _, ok := ResolveBedrockModelID(account, model); !ok {
+			return false
+		}
+	}
+	if account.IsOpenCodeGo() && IsOpenCodeUnsupportedModel(account.GetMappedModel(model)) {
+		return false
+	}
+	return true
+}
+
+// ListGroupAvailableModels returns the deterministic model catalog that the admin manual-run picker can use.
+func (s *IQDetectionService) ListGroupAvailableModels(ctx context.Context, groupID int64) (string, []string, error) {
+	if s.groupRepo == nil {
+		return "", []string{}, ErrIQDetectionNoGroups
+	}
+	group, err := s.groupRepo.GetByIDLite(ctx, groupID)
+	if err != nil {
+		return "", []string{}, err
+	}
+	if group == nil {
+		return "", []string{}, fmt.Errorf("%w: group %d does not exist", ErrIQDetectionInvalidConfig, groupID)
+	}
+
+	cfg, err := s.GetConfig(ctx)
+	if err != nil {
+		return "", []string{}, err
+	}
+	defaultModel := ResolveIQDetectionGroupModel(cfg, groupID, group.Platform, "")
+	if !group.IsActive() || !IsIQDetectionSupportedPlatform(group.Platform) {
+		return defaultModel, []string{}, nil
+	}
+
+	accounts, err := s.listEligibleGroupAccounts(ctx, group, "")
+	if err != nil {
+		return "", []string{}, err
+	}
+	if len(accounts) == 0 && s.accountRepo != nil {
+		accounts, err = s.accountRepo.ListSchedulableByGroupIDAndPlatform(ctx, group.ID, group.Platform)
+		if err != nil {
+			return "", []string{}, err
+		}
+	}
+
+	explicitDefault := false
+	if cfg != nil {
+		if strings.TrimSpace(cfg.GroupModels[groupID]) != "" {
+			explicitDefault = true
+		} else if strings.EqualFold(strings.TrimSpace(group.Platform), PlatformOpenAI) && strings.TrimSpace(cfg.Model) != "" {
+			explicitDefault = true
+		}
+	}
+
+	candidates := make([]string, 0)
+	seen := make(map[string]struct{})
+	appendCandidate := func(model string) {
+		model = strings.TrimSpace(model)
+		if model == "" {
+			return
+		}
+		if _, exists := seen[model]; exists {
+			return
+		}
+		seen[model] = struct{}{}
+		candidates = append(candidates, model)
+	}
+	for _, model := range iqDetectionModelCatalog(group.Platform) {
+		appendCandidate(model)
+	}
+
+	mappedModels := make([]string, 0)
+	ollamaModels := make([]string, 0)
+	for _, account := range accounts {
+		mapping := account.GetModelMapping()
+		for model := range mapping {
+			mappedModels = append(mappedModels, model)
+		}
+		if account.IsOllamaCloud() && len(mapping) == 0 {
+			ollamaModels = append(ollamaModels, ollamaCloudOutboundModelNames(&account)...)
+		}
+	}
+	sort.Strings(mappedModels)
+	for _, model := range mappedModels {
+		appendCandidate(model)
+	}
+	sort.Strings(ollamaModels)
+	for _, model := range ollamaModels {
+		appendCandidate(model)
+	}
+	if group.ModelAllowlistEnabled() {
+		for _, model := range group.ModelAllowlist.Models {
+			if !strings.Contains(model, "*") {
+				appendCandidate(model)
+			}
+		}
+	}
+	appendCandidate(defaultModel)
+
+	filtered := make([]string, 0, len(candidates))
+	for _, model := range candidates {
+		keepConfiguredDefault := explicitDefault && strings.EqualFold(model, defaultModel)
+		if !keepConfiguredDefault && (strings.Contains(model, "*") || isCodexDedicatedMediaModel(model) || strings.HasPrefix(strings.ToLower(model), "codex-auto-")) {
+			continue
+		}
+		filtered = append(filtered, model)
+	}
+	if group.ModelAllowlistEnabled() {
+		filtered = group.ModelAllowlist.FilterForListing(filtered)
+		allowed := filtered[:0]
+		for _, model := range filtered {
+			if group.ModelAllowlist.Allows(model) {
+				allowed = append(allowed, model)
+			}
+		}
+		filtered = allowed
+	}
+	if len(accounts) > 0 {
+		filtered = filterIQDetectionModelsByAccountSupport(accounts, filtered)
+		if strings.EqualFold(strings.TrimSpace(group.Platform), PlatformOpenAI) {
+			filtered = filterRetiredOpenAIModelIDs(accounts, filtered)
+		}
+	}
+
+	result := make([]string, 0, len(filtered))
+	seenResult := make(map[string]struct{}, len(filtered))
+	for _, model := range filtered {
+		if _, exists := seenResult[model]; exists {
+			continue
+		}
+		seenResult[model] = struct{}{}
+		result = append(result, model)
+	}
+	for i, model := range result {
+		if model != defaultModel {
+			continue
+		}
+		if i > 0 {
+			copy(result[1:i+1], result[0:i])
+			result[0] = model
+		}
+		break
+	}
+	if result == nil {
+		result = []string{}
+	}
+	return defaultModel, result, nil
+}
+
+func filterIQDetectionModelsByAccountSupport(accounts []Account, models []string) []string {
+	filtered := make([]string, 0, len(models))
+	for _, model := range models {
+		for i := range accounts {
+			if iqDetectionAccountSupportsModel(&accounts[i], model) {
+				filtered = append(filtered, model)
+				break
+			}
+		}
+	}
+	return filtered
 }
 
 // ListEligibleGroupAccounts exposes the same filtered pool used by Scheme C.
