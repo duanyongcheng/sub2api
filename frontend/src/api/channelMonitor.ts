@@ -22,6 +22,7 @@ export interface MonitorTimelinePoint {
 }
 
 export interface UserMonitorView {
+  group_id?: number
   id: number
   name: string
   provider: Provider

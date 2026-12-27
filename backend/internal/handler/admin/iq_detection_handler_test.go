@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -800,4 +801,97 @@ func TestIQDetectionHandler_RunNowReturnsImmediatelyWhileProbeBlocks(t *testing.
 	require.Empty(t, finalOv.Data.Groups[0].InFlightBenchmarks)
 	require.NotNil(t, finalOv.Data.Groups[0].LatestRunsByBenchmark[service.IQBenchmarkCandyLogic])
 	require.NotNil(t, finalOv.Data.Groups[0].LatestRunsByBenchmark[service.IQBenchmarkPelicanSVG])
+}
+
+func TestIQDetectionHandlerFingerprintConfigAndAccounts(t *testing.T) {
+	router, repo, svc := setupIQDetectionTestRouterWithProber(nil)
+	h := NewIQDetectionHandler(svc)
+	const base = "/api/v1/admin/iq-detection"
+	router.GET(base+"/groups/:group_id/accounts", h.ListGroupAccounts)
+	router.POST(base+"/quarantine-logs/:id/recheck", h.RecheckQuarantineLog)
+	router.POST(base+"/quarantine-logs/:id/recover", h.RecoverQuarantineLog)
+	request := func(method, path, payload string, want int) []byte {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(method, base+path, bytes.NewBufferString(payload))
+		req.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(rec, req)
+		require.Equal(t, want, rec.Code, rec.Body.String())
+		return rec.Body.Bytes()
+	}
+	request("PUT", "/config", `{"version":1,"group_ids":[11],"interval_minutes":15,"benchmark_types":["dubias_fingerprint"],
+ "group_intervals":{"11":0},"group_fingerprint_modes":{"11":"group_sample"},"group_user_visible":{"11":false},
+ "auto_quarantine_enabled":true,"group_quarantine_groups":{"11":55},"fingerprint_confidence_threshold":0,
+ "quarantine_keep_schedulable":true,"quarantine_recheck_enabled":true,"quarantine_recheck_required_passes":3}`, 200)
+	request("PUT", "/config", `{"version":2,"group_ids":[11],"interval_minutes":5}`, 200)
+	require.Equal(t, map[int64]int{11: 0}, repo.cfg.GroupIntervals)
+	require.Equal(t, "group_sample", repo.cfg.GroupFingerprintModes[11])
+	require.Equal(t, map[int64]bool{11: false}, repo.cfg.GroupUserVisible)
+	require.EqualValues(t, 55, repo.cfg.GroupQuarantineGroups[11])
+	require.Zero(t, repo.cfg.FingerprintConfidenceThreshold)
+	require.True(t, repo.cfg.QuarantineKeepSchedulable)
+	require.True(t, repo.cfg.QuarantineRecheckEnabled)
+	require.Equal(t, 3, repo.cfg.QuarantineRecheckRequiredPasses)
+	for _, field := range []string{`"group_quarantine_groups":{"11":22}`, `"group_quarantine_groups":{"11":11}`, `"group_intervals":{"11":7}`, `"fingerprint_fail_streak":0`, `"quarantine_recheck_required_passes":11`, `"fingerprint_confidence_threshold":101`} {
+		request("PUT", "/config", `{"version":3,"group_ids":[11],`+field+"}", 400)
+	}
+	request("POST", "/quarantine-logs/0/recheck", "", 400)
+	request("POST", "/quarantine-logs/bad/recover", "", 400)
+	data := request("GET", "/groups/11/accounts", "", 200)
+	var result struct{ Data []map[string]any }
+	require.NoError(t, json.Unmarshal(data, &result))
+	require.Len(t, result.Data, 1)
+	require.Equal(t, map[string]any{"id": float64(1), "name": "codex-acc", "priority": float64(0), "type": service.AccountTypeOAuth}, result.Data[0])
+}
+
+func TestIQDetectionHandlerGroupModelsAndMultiModelRun(t *testing.T) {
+	router, repo, svc := setupIQDetectionTestRouterWithProber(nil)
+	repo.cfg.GroupIDs = []int64{11}
+	h := NewIQDetectionHandler(svc)
+	const base = "/api/v1/admin/iq-detection"
+	router.GET(base+"/groups/:group_id/models", h.ListGroupModels)
+
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, base+"/groups/not-an-id/models", nil))
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, base+"/groups/11/models", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	var modelsResp struct {
+		Data struct {
+			DefaultModel string   `json:"default_model"`
+			Models       []string `json:"models"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &modelsResp))
+	require.Equal(t, service.DefaultIQDetectionModelForPlatform(service.PlatformOpenAI), modelsResp.Data.DefaultModel)
+	require.NotNil(t, modelsResp.Data.Models)
+
+	rec = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, base+"/run", bytes.NewBufferString(`{"group_ids":[11],"models":["gpt-5.4","gpt-5.5"]}`))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var runResp struct {
+		Data service.IQDetectionRunBatchResult `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &runResp))
+	require.True(t, runResp.Data.Async)
+	require.Equal(t, 1, runResp.Data.ExecutedGroups)
+	require.Empty(t, runResp.Data.Runs)
+	waitCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	require.NoError(t, svc.WaitBackground(waitCtx))
+
+	rec = httptest.NewRecorder()
+	tooMany := make([]string, 21)
+	for i := range tooMany {
+		tooMany[i] = "model-" + strconv.Itoa(i)
+	}
+	payload, err := json.Marshal(service.IQDetectionRunNowInput{GroupIDs: []int64{11}, Models: tooMany})
+	require.NoError(t, err)
+	req = httptest.NewRequest(http.MethodPost, base+"/run", bytes.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
 }

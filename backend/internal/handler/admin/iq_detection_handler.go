@@ -86,7 +86,7 @@ func (h *IQDetectionHandler) GetConfig(c *gin.Context) {
 }
 
 // 旧客户端可以省略开关和数值字段，显式 null 仅适用于分组 ID。
-type iqConfigScalar[T bool | int] struct {
+type iqConfigScalar[T bool | int | string] struct {
 	value *T
 }
 
@@ -104,17 +104,23 @@ func (f *iqConfigScalar[T]) UnmarshalJSON(data []byte) error {
 func (h *IQDetectionHandler) UpdateConfig(c *gin.Context) {
 	var req struct {
 		service.IQDetectionConfig
-		IntervalMinutesPtr  *int               `json:"interval_minutes"`
-		LegacyIntervalHours *int               `json:"interval_hours"`
-		UserVisiblePtr      *bool              `json:"user_visible"`
-		GroupModelsPtr      map[int64]string   `json:"group_models"`
-		GroupBenchmarksPtr  map[int64][]string `json:"group_benchmarks"`
-
-		AutoQuarantineEnabled     iqConfigScalar[bool]   `json:"auto_quarantine_enabled"`
-		QuarantineGroupID         dto.NullableInt64Field `json:"quarantine_group_id"`
-		RecoveryGroupID           dto.NullableInt64Field `json:"recovery_group_id"`
-		QuarantineDurationMinutes iqConfigScalar[int]    `json:"quarantine_duration_minutes"`
-		QuarantineMinAvailable    iqConfigScalar[int]    `json:"quarantine_min_available"`
+		IntervalMinutesPtr               *int                   `json:"interval_minutes"`
+		LegacyIntervalHours              *int                   `json:"interval_hours"`
+		UserVisiblePtr                   *bool                  `json:"user_visible"`
+		GroupModelsPtr                   map[int64]string       `json:"group_models"`
+		GroupBenchmarksPtr               map[int64][]string     `json:"group_benchmarks"`
+		FingerprintMatchMode             iqConfigScalar[string] `json:"fingerprint_match_mode"`
+		FingerprintConfidenceThreshold   iqConfigScalar[int]    `json:"fingerprint_confidence_threshold"`
+		FingerprintFailStreak            iqConfigScalar[int]    `json:"fingerprint_fail_streak"`
+		QuarantineKeepSchedulable        iqConfigScalar[bool]   `json:"quarantine_keep_schedulable"`
+		QuarantineRecheckEnabled         iqConfigScalar[bool]   `json:"quarantine_recheck_enabled"`
+		QuarantineRecheckIntervalMinutes iqConfigScalar[int]    `json:"quarantine_recheck_interval_minutes"`
+		QuarantineRecheckRequiredPasses  iqConfigScalar[int]    `json:"quarantine_recheck_required_passes"`
+		AutoQuarantineEnabled            iqConfigScalar[bool]   `json:"auto_quarantine_enabled"`
+		QuarantineGroupID                dto.NullableInt64Field `json:"quarantine_group_id"`
+		RecoveryGroupID                  dto.NullableInt64Field `json:"recovery_group_id"`
+		QuarantineDurationMinutes        iqConfigScalar[int]    `json:"quarantine_duration_minutes"`
+		QuarantineMinAvailable           iqConfigScalar[int]    `json:"quarantine_min_available"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, "invalid iq detection config payload")
@@ -126,18 +132,18 @@ func (h *IQDetectionHandler) UpdateConfig(c *gin.Context) {
 	}
 
 	// 用同一份配置补齐旧客户端省略的字段，写入时仍校验请求中的 version。
-	cur := &service.IQDetectionConfig{}
-	if req.UserVisiblePtr == nil || req.GroupModelsPtr == nil || req.GroupBenchmarksPtr == nil ||
-		req.AutoQuarantineEnabled.value == nil || !req.QuarantineGroupID.Set || !req.RecoveryGroupID.Set ||
-		req.QuarantineDurationMinutes.value == nil || req.QuarantineMinAvailable.value == nil {
-		var err error
-		cur, err = h.svc.GetConfig(c.Request.Context())
-		if err != nil {
-			response.ErrorFrom(c, err)
-			return
-		}
-		if req.Version > 0 && req.Version != cur.Version {
-			response.Error(c, http.StatusConflict, service.ErrIQDetectionConfigConflict.Error())
+	cur, err := h.svc.GetConfig(c.Request.Context())
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	if req.Version > 0 && req.Version != cur.Version {
+		response.Error(c, http.StatusConflict, service.ErrIQDetectionConfigConflict.Error())
+		return
+	}
+	for _, v := range []*int{req.FingerprintFailStreak.value, req.QuarantineRecheckIntervalMinutes.value, req.QuarantineRecheckRequiredPasses.value} {
+		if v != nil && *v == 0 {
+			response.BadRequest(c, "fingerprint streak and recheck settings must be positive")
 			return
 		}
 	}
@@ -181,6 +187,33 @@ func (h *IQDetectionHandler) UpdateConfig(c *gin.Context) {
 			input.GroupBenchmarks = copied
 		}
 	}
+	if input.GroupIntervals == nil {
+		input.GroupIntervals = cur.GroupIntervals
+	}
+	if input.GroupFingerprintModes == nil {
+		input.GroupFingerprintModes = cur.GroupFingerprintModes
+	}
+	if input.GroupUserVisible == nil {
+		input.GroupUserVisible = cur.GroupUserVisible
+	}
+	if input.GroupQuarantineGroups == nil {
+		input.GroupQuarantineGroups = cur.GroupQuarantineGroups
+	}
+	input.GroupLastScheduledAt = cur.GroupLastScheduledAt
+	input.FingerprintMatchMode = cur.FingerprintMatchMode
+	if mode := req.FingerprintMatchMode.value; mode != nil {
+		if *mode == "" {
+			response.BadRequest(c, "invalid fingerprint_match_mode")
+			return
+		}
+		input.FingerprintMatchMode = *mode
+	}
+	input.FingerprintConfidenceThreshold = intValueOrDefault(req.FingerprintConfidenceThreshold.value, cur.FingerprintConfidenceThreshold)
+	input.FingerprintFailStreak = intValueOrDefault(req.FingerprintFailStreak.value, cur.FingerprintFailStreak)
+	input.QuarantineKeepSchedulable = boolValueOrDefault(req.QuarantineKeepSchedulable.value, cur.QuarantineKeepSchedulable)
+	input.QuarantineRecheckEnabled = boolValueOrDefault(req.QuarantineRecheckEnabled.value, cur.QuarantineRecheckEnabled)
+	input.QuarantineRecheckIntervalMinutes = intValueOrDefault(req.QuarantineRecheckIntervalMinutes.value, cur.QuarantineRecheckIntervalMinutes)
+	input.QuarantineRecheckRequiredPasses = intValueOrDefault(req.QuarantineRecheckRequiredPasses.value, cur.QuarantineRecheckRequiredPasses)
 	switch {
 	case req.IntervalMinutesPtr != nil:
 		if *req.IntervalMinutesPtr <= 0 {
@@ -282,6 +315,73 @@ func (h *IQDetectionHandler) ListQuarantineLogs(c *gin.Context) {
 		return
 	}
 	response.Paginated(c, items, total, page, pageSize)
+}
+
+func (h *IQDetectionHandler) RecheckQuarantineLog(c *gin.Context) {
+	id, err := strconv.ParseInt(strings.TrimSpace(c.Param("id")), 10, 64)
+	if err != nil || id <= 0 {
+		response.BadRequest(c, "invalid quarantine log id")
+		return
+	}
+	log, recovered, err := h.svc.RecheckQuarantineLog(c.Request.Context(), id)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"log": log, "recovered": recovered})
+}
+
+func (h *IQDetectionHandler) RecoverQuarantineLog(c *gin.Context) {
+	id, err := strconv.ParseInt(strings.TrimSpace(c.Param("id")), 10, 64)
+	if err != nil || id <= 0 {
+		response.BadRequest(c, "invalid quarantine log id")
+		return
+	}
+	log, recovered, err := h.svc.ForceRecoverQuarantineLog(c.Request.Context(), id)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"log": log, "recovered": recovered})
+}
+
+func (h *IQDetectionHandler) ListGroupAccounts(c *gin.Context) {
+	gid, err := strconv.ParseInt(strings.TrimSpace(c.Param("group_id")), 10, 64)
+	if err != nil || gid <= 0 {
+		response.BadRequest(c, "invalid group_id")
+		return
+	}
+	accounts, err := h.svc.ListEligibleGroupAccounts(c.Request.Context(), gid)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	items := make([]gin.H, 0, len(accounts))
+	for _, account := range accounts {
+		items = append(items, gin.H{"id": account.ID, "name": account.Name, "type": account.Type, "priority": account.Priority})
+	}
+	response.Success(c, items)
+}
+
+func (h *IQDetectionHandler) ListGroupModels(c *gin.Context) {
+	gid, err := strconv.ParseInt(strings.TrimSpace(c.Param("group_id")), 10, 64)
+	if err != nil || gid <= 0 {
+		response.BadRequest(c, "invalid group_id")
+		return
+	}
+	defaultModel, models, err := h.svc.ListGroupAvailableModels(c.Request.Context(), gid)
+	if err != nil {
+		if errors.Is(err, service.ErrIQDetectionInvalidConfig) || errors.Is(err, service.ErrIQDetectionNoGroups) {
+			response.BadRequest(c, err.Error())
+			return
+		}
+		response.ErrorFrom(c, err)
+		return
+	}
+	if models == nil {
+		models = []string{}
+	}
+	response.Success(c, gin.H{"default_model": defaultModel, "models": models})
 }
 
 // RunNow POST /api/v1/admin/iq-detection/run

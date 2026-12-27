@@ -1,5 +1,19 @@
 <template>
-  <AppLayout>
+  <section v-if="embedded" class="space-y-3" data-testid="iq-public-view">
+    <div class="flex items-center justify-between gap-3">
+      <h2 class="text-sm font-semibold text-ink">{{ t('iqDetection.public.groups.title') }}</h2>
+      <button class="btn btn-secondary btn-sm" @click="emit('refresh')">{{ t('iqDetection.public.states.refresh') }}</button>
+    </div>
+    <p v-if="!verifications" class="text-sm text-ink-2" role="status">{{ t('iqDetection.public.states.loading') }}</p>
+    <p v-else-if="!Object.keys(verifications).length" class="text-sm text-ink-2">{{ t('iqDetection.public.states.emptyBody') }}</p>
+    <div v-else class="grid items-start gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+      <article v-for="item in verifications" :key="item.group.group_id" class="min-w-0 rounded-card border border-edge bg-surface shadow-xs">
+        <h3 class="break-words px-4 py-3 text-sm font-semibold text-ink">{{ item.group.group_name }}</h3>
+        <GroupVerificationLayers :verification="item" @verify-details="emit('verify-details', $event)" />
+      </article>
+    </div>
+  </section>
+  <AppLayout v-else>
     <div class="flex w-full min-w-0 flex-col gap-4 pb-8" data-testid="iq-public-view">
       <!-- AppHeader renders the route title from lg upward. -->
       <div class="lg:hidden">
@@ -258,6 +272,12 @@ import { useIQDetectionVisibility } from './useIQDetectionVisibility'
 import IQDetectionPublicGroupSheet, { type PublicTrendSlice } from './IQDetectionPublicGroupSheet.vue'
 import IQDetectionPublicGallery from './IQDetectionPublicGallery.vue'
 
+import GroupVerificationLayers from './GroupVerificationLayers.vue'
+import type { VerificationMap } from './publicTypes'
+
+const props = defineProps<{ embedded?: boolean; verifications?: VerificationMap }>()
+const emit = defineEmits<{ refresh: []; 'verify-details': [id: number] }>()
+
 type Status = 'loading' | 'ready' | 'error' | 'disabled'
 
 const TREND_SLOTS = 24
@@ -401,7 +421,7 @@ function setSlice(groupId: number, bench: IQDetectionBenchmarkType, slice: Publi
 }
 
 onMounted(() => {
-  void load()
+  if (!props.embedded) void load()
 })
 
 onBeforeUnmount(() => {

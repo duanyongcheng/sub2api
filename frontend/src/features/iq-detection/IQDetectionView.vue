@@ -77,7 +77,7 @@
               <span>{{ t(`iqDetection.benchmark.${bench}`) }}</span>
               <span class="font-mono text-[11px] font-medium tabular-nums opacity-80">
                 ·
-                <template v-if="hasMixedGroupBenchmarks">
+                <template v-if="hasMixedGroupBenchmarks || bench === 'dubias_fingerprint'">
                   {{
                     t('iqDetection.overview.benchmarkGroupCountShort', {
                       count: benchmarkGroupCounts[bench]
@@ -105,6 +105,9 @@
 
         <!-- Right: Inline Manual Benchmark Override + Refresh + Primary Probe CTA (Overview only) -->
         <div v-if="activeTab === 'overview'" class="flex flex-wrap items-center gap-2">
+          <button class="btn btn-secondary btn-sm" data-testid="iq-manual-open" :disabled="runningAll" @click="manualGroup = 0">
+            <Icon name="brain" size="sm" /> {{ t('iqDetection.fingerprint.manual') }}
+          </button>
           <Select
             :model-value="manualRunBenchmark"
             :options="manualRunBenchmarkOptions"
@@ -331,6 +334,10 @@
             </div>
           </div>
 
+          <div v-if="benchmarkGroupCounts.dubias_fingerprint" class="border-t border-edge bg-surface-2 px-4 py-2 text-xs font-semibold text-ink-2">
+            {{ t('iqDetection.fingerprint.summary', { passed: fingerprintPassCount, total: benchmarkGroupCounts.dubias_fingerprint }) }}
+          </div>
+
           <!-- Attached Benchmark Sync Triage Bar when latest runs don't cover enabled benchmarks -->
           <div
             v-if="mismatchSummary"
@@ -433,18 +440,21 @@
             <div class="hidden overflow-x-auto md:block" data-testid="iq-groups-table-wrap">
               <table class="w-full divide-y divide-edge text-xs">
                 <thead class="bg-surface-2">
-                  <tr v-if="isDualBenchmarkEnabled">
+                  <tr v-if="isMultiBenchmark">
                     <th class="whitespace-nowrap px-4 py-2.5 text-left font-semibold text-ink-3">
                       {{ t('iqDetection.overview.colGroup') }}
                     </th>
                     <th class="whitespace-nowrap px-3 py-2.5 text-left font-semibold text-ink-3">
                       {{ t('iqDetection.overview.colVerdict') }}
                     </th>
-                    <th class="whitespace-nowrap px-3 py-2.5 text-left font-semibold text-ink-3">
+                    <th v-if="enabledBenchmarks.includes('candy_logic')" class="whitespace-nowrap px-3 py-2.5 text-left font-semibold text-ink-3">
                       {{ t('iqDetection.benchmark.candy_logic') }}
                     </th>
-                    <th class="whitespace-nowrap px-3 py-2.5 text-left font-semibold text-ink-3">
+                    <th v-if="enabledBenchmarks.includes('pelican_svg')" class="whitespace-nowrap px-3 py-2.5 text-left font-semibold text-ink-3">
                       {{ t('iqDetection.benchmark.pelican_svg') }}
+                    </th>
+                    <th v-if="showFingerprint" class="whitespace-nowrap px-3 py-2.5 text-left font-semibold text-ink-3">
+                      {{ t('iqDetection.benchmark.dubias_fingerprint') }}
                     </th>
                     <th class="whitespace-nowrap px-3 py-2.5 text-left font-semibold text-ink-3">
                       {{ t('iqDetection.overview.colLastTested') }}
@@ -512,6 +522,7 @@
                             count: group.schedulable_account_count
                           })
                         }}
+                        <span class="ml-1 rounded-full bg-surface-3 px-2 py-0.5 font-sans text-ink-2">{{ cadence(group.group_id) }}</span>
                         <template v-if="group.configured_model">
                           · {{ group.configured_model }}
                         </template>
@@ -519,7 +530,7 @@
                     </td>
 
                     <!-- Dual-Benchmark Side-by-Side Row -->
-                    <template v-if="isDualBenchmarkEnabled">
+                    <template v-if="isMultiBenchmark">
                       <td class="whitespace-nowrap px-3 py-2.5">
                         <span
                           class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold"
@@ -534,7 +545,7 @@
                       </td>
 
                       <!-- Candy Logic Cell -->
-                      <td class="whitespace-nowrap px-3 py-2.5">
+                      <td v-if="enabledBenchmarks.includes('candy_logic')" class="whitespace-nowrap px-3 py-2.5">
                         <button
                           v-if="getGroupBenchmarkRun(group, 'candy_logic')"
                           type="button"
@@ -587,7 +598,7 @@
                       </td>
 
                       <!-- Pelican SVG Cell -->
-                      <td class="whitespace-nowrap px-3 py-2.5">
+                      <td v-if="enabledBenchmarks.includes('pelican_svg')" class="whitespace-nowrap px-3 py-2.5">
                         <button
                           v-if="getGroupBenchmarkRun(group, 'pelican_svg')"
                           type="button"
@@ -641,6 +652,19 @@
                           {{ t('iqDetection.verdict.inFlight') }}
                         </span>
                         <span v-else class="px-2 text-ink-3">{{ t('iqDetection.verdict.untested') }}</span>
+                      </td>
+                      <td v-if="showFingerprint" class="whitespace-nowrap px-3 py-2.5">
+                        <button v-if="getGroupBenchmarkRun(group, 'dubias_fingerprint')"
+                          class="block text-left text-xs font-medium text-ink hover:text-primary-600"
+                          :data-testid="'iq-group-fingerprint-detail-' + group.group_id"
+                          @click="openDetail(getGroupBenchmarkRun(group, 'dubias_fingerprint'))">
+                          <span class="inline-flex items-center gap-1">
+                            <span class="h-1.5 w-1.5 rounded-full" :class="verdictDotClasses(getGroupBenchmarkRun(group, 'dubias_fingerprint')!.verdict)" />
+                            {{ fingerprintSummary(getGroupBenchmarkRun(group, 'dubias_fingerprint')!) }}
+                          </span>
+                        </button>
+                        <span v-else-if="isGroupBenchmarkInFlight(group, 'dubias_fingerprint')">{{ t('iqDetection.verdict.inFlight') }}</span>
+                        <span v-else class="text-ink-3">{{ t(isGroupBenchmarkConfigured(group, 'dubias_fingerprint') ? 'iqDetection.verdict.untested' : 'iqDetection.benchmark.notEnabled') }}</span>
                       </td>
                     </template>
 
@@ -733,6 +757,9 @@
 
                     <td class="whitespace-nowrap px-4 py-2.5 text-right">
                       <div class="inline-flex items-center justify-end gap-1.5">
+                        <button class="btn btn-ghost btn-sm !h-7" :disabled="runningAll || group.group_status === 'missing'" @click="manualGroup = group.group_id">
+                          {{ t('iqDetection.fingerprint.action') }}
+                        </button>
                         <button
                           type="button"
                           class="btn btn-secondary btn-sm !h-7 !px-2.5"
@@ -801,6 +828,7 @@
                           count: group.schedulable_account_count
                         })
                       }}
+                      <span class="ml-1 rounded-full bg-surface-3 px-2 py-0.5 font-sans text-ink-2">{{ cadence(group.group_id) }}</span>
                       <template v-if="group.configured_model">
                         · {{ group.configured_model }}
                       </template>
@@ -824,7 +852,7 @@
 
                 <!-- Per-group mobile benchmark pills -->
                 <div
-                  v-if="isDualBenchmarkEnabled"
+                  v-if="isMultiBenchmark"
                   class="grid gap-2 text-xs"
                   :class="getGroupConfiguredBenchmarks(group).length > 1 ? 'grid-cols-2' : 'grid-cols-1'"
                 >
@@ -889,6 +917,20 @@
                       {{ t('iqDetection.verdict.untested') }}
                     </span>
                   </button>
+                  <div v-if="isGroupBenchmarkConfigured(group, 'dubias_fingerprint') || getGroupBenchmarkRun(group, 'dubias_fingerprint')" class="col-span-full rounded-lg border border-edge p-2">
+                    {{ t('iqDetection.benchmark.dubias_fingerprint') }}
+                    <button v-if="getGroupBenchmarkRun(group, 'dubias_fingerprint')"
+                      class="block text-left text-xs font-medium text-ink hover:text-primary-600"
+                      :data-testid="'iq-group-fingerprint-detail-' + group.group_id"
+                      @click="openDetail(getGroupBenchmarkRun(group, 'dubias_fingerprint'))">
+                      <span class="inline-flex items-center gap-1">
+                        <span class="h-1.5 w-1.5 rounded-full" :class="verdictDotClasses(getGroupBenchmarkRun(group, 'dubias_fingerprint')!.verdict)" />
+                        {{ fingerprintSummary(getGroupBenchmarkRun(group, 'dubias_fingerprint')!) }}
+                      </span>
+                    </button>
+                    <span v-else-if="isGroupBenchmarkInFlight(group, 'dubias_fingerprint')">{{ t('iqDetection.verdict.inFlight') }}</span>
+                    <span v-else class="text-ink-3">{{ t(isGroupBenchmarkConfigured(group, 'dubias_fingerprint') ? 'iqDetection.verdict.untested' : 'iqDetection.benchmark.notEnabled') }}</span>
+                  </div>
                 </div>
 
                 <!-- Single-benchmark mobile telemetry -->
@@ -917,6 +959,9 @@
                 </div>
 
                 <div class="flex items-center justify-end gap-2 pt-0.5">
+                  <button class="btn btn-ghost btn-sm !h-7" :disabled="runningAll || group.group_status === 'missing'" @click="manualGroup = group.group_id">
+                    {{ t('iqDetection.fingerprint.action') }}
+                  </button>
                   <button
                     type="button"
                     class="btn btn-secondary btn-sm !h-7 !px-2.5"
@@ -1193,7 +1238,7 @@
                     <td class="whitespace-nowrap px-4 py-2.5 font-mono tabular-nums text-ink-2">
                       <div>{{ formatDateTime(run.completed_at) }}</div>
                       <div class="mt-0.5 font-sans text-[11px] text-ink-3">
-                        {{ t(`iqDetection.trigger.${run.trigger_type}`) }}
+                        <span class="rounded-full bg-surface-3 px-2 py-0.5 font-sans text-ink-2">{{ runModeLabel(run) }}</span>
                       </div>
                     </td>
 
@@ -1307,7 +1352,7 @@
                       </span>
                     </div>
                     <div class="mt-0.5 font-mono text-[11px] tabular-nums text-ink-3">
-                      {{ formatDateTime(run.completed_at) }} · {{ t(`iqDetection.trigger.${run.trigger_type}`) }}
+                      {{ formatDateTime(run.completed_at) }} · <span class="rounded-full bg-surface-3 px-2 py-0.5 font-sans text-ink-2">{{ runModeLabel(run) }}</span>
                     </div>
                   </div>
                   <span
@@ -1363,6 +1408,10 @@
       </div>
     </div>
 
+    <IQDetectionManualRunDialog
+      v-if="manualGroup !== null" :key="manualGroup" :initial-group-id="manualGroup" :busy="runningAll"
+      @close="closeManual" @submit="submitBatch"
+    />
     <IQDetectionRunDetailDialog
       :show="Boolean(detailRun)"
       :run="detailRun"
@@ -1403,6 +1452,7 @@ import {
   type DisplayVerdict,
   formatDateTime,
   formatLatencyMs,
+  formatProbability,
   formatTps,
   IQ_DETECTION_BENCHMARK_OPTIONS,
   normalizeBenchmarkType,
@@ -1413,6 +1463,7 @@ import {
   verdictBadgeClasses,
   verdictDotClasses
 } from './verdictMeta'
+import IQDetectionManualRunDialog from './IQDetectionManualRunDialog.vue'
 import IQDetectionSettingsPanel from './IQDetectionSettingsPanel.vue'
 import IQDetectionQuarantinePanel from './IQDetectionQuarantinePanel.vue'
 import IQDetectionRunDetailDialog from './IQDetectionRunDetailDialog.vue'
@@ -1451,6 +1502,45 @@ const manualRunBenchmark = ref<ManualRunSelection>('configured')
 const manualRunBenchmarkTouched = ref(false)
 
 const detailRun = ref<IQDetectionRun | null>(null)
+const manualGroup = ref<number | null>(null)
+watch(() => route.query.fingerprint_group, raw => {
+  const id = Number(raw)
+  if (Number.isSafeInteger(id) && id > 0) manualGroup.value = id
+}, { immediate: true })
+
+function closeManual() {
+  manualGroup.value = null
+  if (route.query.fingerprint_group) {
+    const query = { ...route.query }
+    delete query.fingerprint_group
+    void router.replace({ query })
+  }
+}
+
+function cadence(id: number) {
+  const cfg = overview.value?.config
+  const minutes = cfg?.group_intervals?.[id] ?? cfg?.interval_minutes
+  if (!cfg?.enabled || !minutes) return t('iqDetection.fingerprint.manualOnly')
+  return minutes < 60 ? t('iqDetection.settings.intervalMinutesOption', { minutes })
+    : t('iqDetection.settings.intervalHoursOption', { hours: minutes / 60 })
+}
+
+function runModeLabel(run: IQDetectionRun) {
+  if (run.trigger_type === 'quarantine_recheck' || !run.run_mode) return t('iqDetection.trigger.' + run.trigger_type)
+  return t('iqDetection.fingerprint.' + run.run_mode)
+}
+
+const fingerprintPassCount = computed(() => overview.value?.groups.filter(group =>
+  isGroupBenchmarkConfigured(group, 'dubias_fingerprint') && getGroupBenchmarkRun(group, 'dubias_fingerprint')?.verdict === 'normal'
+).length ?? 0)
+
+function fingerprintSummary(run: IQDetectionRun) {
+  const result = run.samples?.find(sample => sample.fingerprint_eval?.prediction)?.fingerprint_eval
+  const prediction = result?.prediction_name || result?.prediction
+  if (!prediction) return t('iqDetection.verdict.' + run.verdict)
+  const count = run.tests_count > 1 ? ' · ' + run.correct_count + '/' + run.tests_count : ''
+  return prediction + ' · ' + formatProbability(result?.probability) + count
+}
 
 function getGroupConfiguredBenchmarks(group: IQDetectionGroupStatus): IQDetectionBenchmarkType[] {
   return resolveGroupStatusBenchmarks(group, overview.value?.config)
@@ -1481,7 +1571,8 @@ const enabledBenchmarks = computed<IQDetectionBenchmarkType[]>(() => {
 const benchmarkGroupCounts = computed<Record<IQDetectionBenchmarkType, number>>(() => {
   const counts: Record<IQDetectionBenchmarkType, number> = {
     candy_logic: 0,
-    pelican_svg: 0
+    pelican_svg: 0,
+    dubias_fingerprint: 0
   }
   for (const g of overview.value?.groups ?? []) {
     for (const bench of getGroupConfiguredBenchmarks(g)) {
@@ -1513,7 +1604,9 @@ const overviewModelSummaryLabel = computed(() => {
   return overview.value?.config.model || '—'
 })
 
-const isDualBenchmarkEnabled = computed(() => enabledBenchmarks.value.length > 1)
+const showFingerprint = computed(() => enabledBenchmarks.value.includes('dubias_fingerprint') ||
+  overview.value?.groups.some(g => getGroupBenchmarkRun(g, 'dubias_fingerprint')))
+const isMultiBenchmark = computed(() => enabledBenchmarks.value.length > 1 || showFingerprint.value)
 
 function getGroupBenchmarkRun(
   group: IQDetectionGroupStatus,
@@ -1534,6 +1627,7 @@ function primaryGroupRun(group: IQDetectionGroupStatus): IQDetectionRun | null {
   }
   return (
     group.latest_run ??
+    getGroupBenchmarkRun(group, 'dubias_fingerprint') ??
     getGroupBenchmarkRun(group, 'pelican_svg') ??
     getGroupBenchmarkRun(group, 'candy_logic')
   )
@@ -1580,6 +1674,7 @@ const mismatchSummary = computed<{
   for (const g of groups) {
     const hasAnyRun =
       Boolean(g.latest_run) ||
+      Boolean(g.latest_runs_by_benchmark?.dubias_fingerprint) ||
       Boolean(g.latest_runs_by_benchmark?.candy_logic) ||
       Boolean(g.latest_runs_by_benchmark?.pelican_svg)
     if (!hasAnyRun) continue
@@ -1691,30 +1786,10 @@ const historyGroupOptions = computed(() => {
   return Array.from(map.entries()).map(([id, name]) => ({ id, name }))
 })
 
-const configuredSelectionMeta = computed(() => {
-  if (hasMixedGroupBenchmarks.value) {
-    const parts: string[] = []
-    if (benchmarkGroupCounts.value.candy_logic > 0) {
-      parts.push(
-        `${t('iqDetection.benchmark.candy_logic')} ${t('iqDetection.overview.benchmarkGroupCountShort', { count: benchmarkGroupCounts.value.candy_logic })}`
-      )
-    }
-    if (benchmarkGroupCounts.value.pelican_svg > 0) {
-      parts.push(
-        `${t('iqDetection.benchmark.pelican_svg')} ${t('iqDetection.overview.benchmarkGroupCountShort', { count: benchmarkGroupCounts.value.pelican_svg })}`
-      )
-    }
-    return parts.join(' · ')
-  }
-  const candyRounds = overview.value?.config.tests_per_group || 1
-  if (enabledBenchmarks.value.length > 1) {
-    return `${t('iqDetection.overview.testsPerGroupShort', { n: candyRounds })} + ${t('iqDetection.benchmark.pelicanFixedBadge')}`
-  }
-  if (enabledBenchmarks.value[0] === 'pelican_svg') {
-    return `${t('iqDetection.benchmark.pelican_svg')} · ${t('iqDetection.benchmark.pelicanFixedBadge')}`
-  }
-  return `${t('iqDetection.benchmark.candy_logic')} · ${t('iqDetection.overview.testsPerGroupShort', { n: candyRounds })}`
-})
+const configuredSelectionMeta = computed(() => enabledBenchmarks.value.map(bench => {
+  const count = benchmarkGroupCounts.value[bench]
+  return t('iqDetection.benchmark.' + bench) + ' ' + t('iqDetection.overview.benchmarkGroupCountShort', { count })
+}).join(' · '))
 
 const manualRunBenchmarkOptions = computed<SelectOption[]>(() => {
   const candyRounds = overview.value?.config.tests_per_group || 1
@@ -1733,6 +1808,11 @@ const manualRunBenchmarkOptions = computed<SelectOption[]>(() => {
       value: 'candy_logic',
       label: t('iqDetection.benchmark.candy_logic'),
       meta: t('iqDetection.overview.testsPerGroupShort', { n: candyRounds })
+    },
+    {
+      value: 'dubias_fingerprint',
+      label: t('iqDetection.benchmark.dubias_fingerprint'),
+      meta: t('iqDetection.fingerprint.round')
     },
     {
       value: 'pelican_svg',
@@ -1757,7 +1837,8 @@ const historyGroupSelectOptions = computed<SelectOption[]>(() => [
 const historyBenchmarkSelectOptions = computed<SelectOption[]>(() => [
   { value: '', label: t('iqDetection.history.filterBenchmarkAll') },
   { value: 'candy_logic', label: t('iqDetection.benchmark.candy_logic') },
-  { value: 'pelican_svg', label: t('iqDetection.benchmark.pelican_svg') }
+  { value: 'pelican_svg', label: t('iqDetection.benchmark.pelican_svg') },
+  { value: 'dubias_fingerprint', label: t('iqDetection.benchmark.dubias_fingerprint') }
 ])
 
 const historyVerdictSelectOptions = computed<SelectOption[]>(() => [
@@ -1789,7 +1870,7 @@ function historyBenchmarkOptionIcon(value: unknown): 'filter' | 'brain' | 'spark
 }
 
 function onManualRunBenchmarkChange(val: string | number | boolean | null): void {
-  if (val === 'configured' || val === 'both' || val === 'candy_logic' || val === 'pelican_svg') {
+  if (val === 'configured' || val === 'both' || val === 'candy_logic' || val === 'pelican_svg' || val === 'dubias_fingerprint') {
     manualRunBenchmark.value = val
     manualRunBenchmarkTouched.value = true
   }
@@ -1802,7 +1883,7 @@ function onHistoryGroupFilterChange(val: string | number | boolean | null): void
 }
 
 function onHistoryBenchmarkFilterChange(val: string | number | boolean | null): void {
-  historyBenchmarkFilter.value = val === 'candy_logic' || val === 'pelican_svg' ? val : ''
+  historyBenchmarkFilter.value = val === 'candy_logic' || val === 'pelican_svg' || val === 'dubias_fingerprint' ? val : ''
   onFilterChange()
 }
 
@@ -1838,7 +1919,7 @@ function resolveTargetBenchmarksForGroup(
   selection: ManualRunSelection = manualRunBenchmark.value
 ): IQDetectionBenchmarkType[] {
   if (selection === 'both') return ['candy_logic', 'pelican_svg']
-  if (selection === 'candy_logic' || selection === 'pelican_svg') return [selection]
+  if (selection !== 'configured') return [selection]
   return getGroupConfiguredBenchmarks(group)
 }
 
@@ -2069,13 +2150,76 @@ async function handleRunAll(
   const selection =
     typeof overrideSelection === 'string' ? overrideSelection : manualRunBenchmark.value
 
+  await submitBatch(buildManualRunPayload(targetGroupIds, selection))
+}
+
+// Groups reached from the catalogue can be outside the scheduled overview.
+// For those groups only, watch the filtered history for the new manual run.
+const manualHistoryPolls = new Map<number, AbortController>()
+const manualLifetime = new AbortController()
+async function latestManualFingerprint(id: number, signal?: AbortSignal) {
+  const page = await listIQDetectionRuns({ group_id: id, benchmark_type: 'dubias_fingerprint', page_size: 20 }, signal)
+  return page.items.find(run => run.trigger_type === 'manual')?.id ?? 0
+}
+
+function pollManualHistory(id: number, previous: number, expectedRuns: number) {
+  manualHistoryPolls.get(id)?.abort()
+  const controller = new AbortController()
+  manualHistoryPolls.set(id, controller)
+  const deadline = Date.now() + 30 * 60_000
+  let refreshedRuns = 0
+  let timer: ReturnType<typeof setTimeout>
+  controller.signal.addEventListener('abort', () => {
+    clearTimeout(timer)
+    manualHistoryPolls.delete(id)
+  }, { once: true })
+  const check = async () => {
+    try {
+      const pageSize = expectedRuns > 1 ? Math.max(20, expectedRuns + 5) : 20
+      const page = await listIQDetectionRuns({
+        group_id: id,
+        benchmark_type: 'dubias_fingerprint',
+        page_size: pageSize
+      }, controller.signal)
+      if (controller.signal.aborted) return
+      const newCount = page.items.filter(run => run.trigger_type === 'manual' && run.id > previous).length
+      if (newCount > refreshedRuns) {
+        refreshedRuns = newCount
+        await reloadAll()
+      }
+      if (newCount >= expectedRuns) {
+        controller.abort()
+        appStore.showSuccess(t('iqDetection.messages.backgroundRunCompleted'))
+        return
+      }
+    } catch (err) {
+      if (controller.signal.aborted) return
+      appStore.showError(extractApiErrorMessage(err))
+      controller.abort()
+      return
+    }
+    if (Date.now() >= deadline) controller.abort()
+    else timer = setTimeout(check, IN_FLIGHT_POLL_INTERVAL_MS)
+  }
+  timer = setTimeout(check, IN_FLIGHT_POLL_INTERVAL_MS)
+}
+
+async function submitBatch(input: IQDetectionRunNowInput): Promise<void> {
   runningAll.value = true
   try {
-    const res = await runIQDetectionNow(buildManualRunPayload(targetGroupIds, selection))
+    const id = input.run_mode ? input.group_ids?.[0] : undefined
+    const outsideOverview = id && !overview.value?.config.group_ids.includes(id)
+    const previous = outsideOverview ? await latestManualFingerprint(id, manualLifetime.signal) : 0
+    const expectedRuns = Math.max(1, input.models?.length || 1)
+    if (manualLifetime.signal.aborted) return
+    const res = await runIQDetectionNow(input)
+    if (manualLifetime.signal.aborted) return
+    if (input.run_mode) closeManual()
     const isAsync = res.async === true
     notifyBatchResult(res.executed_groups, res.skipped_in_flight_groups?.length ?? 0, isAsync)
     if (isAsync && res.executed_groups > 0) {
-      pendingManualCompletionToast.value = true
+      if (id && outsideOverview) pollManualHistory(id, previous, expectedRuns)
+      else pendingManualCompletionToast.value = true
     }
     await reloadAll()
     if (
@@ -2085,7 +2229,7 @@ async function handleRunAll(
       pendingManualCompletionToast.value = false
     }
   } catch (err) {
-    appStore.showError(extractApiErrorMessage(err, t('common.unknownError')))
+    if (!manualLifetime.signal.aborted) appStore.showError(extractApiErrorMessage(err, t('common.unknownError')))
   } finally {
     runningAll.value = false
   }
@@ -2219,6 +2363,8 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  manualLifetime.abort()
+  for (const controller of manualHistoryPolls.values()) controller.abort()
   overviewAbort?.abort()
   historyAbort?.abort()
 })

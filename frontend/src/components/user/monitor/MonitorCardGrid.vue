@@ -39,6 +39,8 @@
         v-for="item in items"
         :key="item.id"
         :item="item"
+        :verification="item.group_id ? verifications?.[item.group_id] : undefined"
+        @verify-details="emit('verify-details', $event)"
         :window="window"
         :availability-value="resolveAvailability(item)"
         :countdown-seconds="countdownSeconds"
@@ -54,7 +56,10 @@ import type { UserMonitorView, UserMonitorDetail } from '@/api/channelMonitor'
 import EmptyState from '@/components/common/EmptyState.vue'
 import MonitorCard from './MonitorCard.vue'
 
+import type { VerificationMap } from '@/features/iq-detection/user/publicTypes'
+
 const props = defineProps<{
+  verifications?: VerificationMap
   items: UserMonitorView[]
   window: '7d' | '15d' | '30d'
   countdownSeconds: number
@@ -63,6 +68,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
+  (e: 'verify-details', id: number): void
   (e: 'cardClick', item: UserMonitorView): void
 }>()
 

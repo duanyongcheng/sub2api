@@ -8,10 +8,13 @@ export type DisplayVerdict = IQDetectionVerdict | 'untested' | 'inFlight'
 
 export const IQ_DETECTION_BENCHMARK_OPTIONS: readonly IQDetectionBenchmarkType[] = [
   'candy_logic',
-  'pelican_svg'
+  'pelican_svg',
+  'dubias_fingerprint'
 ]
 
 export const IQ_DETECTION_INTERVAL_OPTIONS: readonly IQDetectionIntervalMinutes[] = [
+  5,
+  15,
   30,
   60,
   360,
@@ -20,7 +23,7 @@ export const IQ_DETECTION_INTERVAL_OPTIONS: readonly IQDetectionIntervalMinutes[
 ]
 
 export function normalizeBenchmarkType(raw?: string | null): IQDetectionBenchmarkType {
-  return raw === 'pelican_svg' ? 'pelican_svg' : 'candy_logic'
+  return raw === 'pelican_svg' || raw === 'dubias_fingerprint' ? raw : 'candy_logic'
 }
 
 export function normalizeBenchmarkList(
@@ -29,7 +32,7 @@ export function normalizeBenchmarkList(
   if (!raw || raw.length === 0) return []
   const selected = new Set<IQDetectionBenchmarkType>()
   for (const item of raw) {
-    if (item === 'candy_logic' || item === 'pelican_svg') {
+    if (item === 'candy_logic' || item === 'pelican_svg' || item === 'dubias_fingerprint') {
       selected.add(item)
     }
   }
@@ -110,6 +113,10 @@ export function benchmarkBadgeClasses(type: IQDetectionBenchmarkType): string {
     return 'bg-primary-50 text-primary-700 ring-1 ring-inset ring-primary-500/25'
   }
   return 'bg-surface-3 text-ink-2 ring-1 ring-inset ring-edge-strong'
+}
+
+export function formatProbability(value?: number): string {
+  return value == null ? '—' : Math.round(value * 1000) / 10 + '%'
 }
 
 export function scoreTextClasses(score: number): string {

@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fetchAllIQDetectionGroups, listIQDetectionQuarantineLogs, updateIQDetectionConfig } from '../api'
+import {
+  listIQDetectionGroupAccounts, recheckIQDetectionQuarantineLog, recoverIQDetectionQuarantineLog,
+  listIQDetectionGroupModels, fetchAllIQDetectionGroups, listIQDetectionQuarantineLogs, updateIQDetectionConfig } from '../api'
 import type { IQDetectionConfigUpdate } from '../types'
 
-const { get, put, list } = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn(), list: vi.fn() }))
-vi.mock('@/api/client', () => ({ apiClient: { get, put } }))
+const { get, put, list, post } = vi.hoisted(() => ({ post: vi.fn(), get: vi.fn(), put: vi.fn(), list: vi.fn() }))
+vi.mock('@/api/client', () => ({ apiClient: { get, put, post } }))
 vi.mock('@/api/admin', () => ({ adminAPI: { groups: { list } } }))
 
 beforeEach(() => {
@@ -11,6 +13,29 @@ beforeEach(() => {
 })
 
 describe('IQ detection admin API', () => {
+  it('lists eligible accounts and unwraps both log actions', async () => {
+    const accounts = [{ id: 4, name: 'A', type: 'oauth', priority: 10 }]
+    const signal = new AbortController().signal
+    get.mockResolvedValue({ data: accounts })
+    expect(await listIQDetectionGroupAccounts(7, signal)).toEqual(accounts)
+    expect(get).toHaveBeenCalledWith('/admin/iq-detection/groups/7/accounts', { signal })
+    const result = { log: { id: 5 }, recovered: true }
+    post.mockResolvedValue({ data: result })
+    expect(await recheckIQDetectionQuarantineLog(5)).toEqual(result)
+    expect(await recoverIQDetectionQuarantineLog(5)).toEqual(result)
+    expect(post.mock.calls.map(call => call[0])).toEqual([
+      '/admin/iq-detection/quarantine-logs/5/recheck', '/admin/iq-detection/quarantine-logs/5/recover'
+    ])
+  })
+
+  it('lists the group model catalog with the default model', async () => {
+    const response = { default_model: 'gpt-5.4', models: ['gpt-5.4', 'custom-model'] }
+    const signal = new AbortController().signal
+    get.mockResolvedValue({ data: response })
+    expect(await listIQDetectionGroupModels(7, signal)).toEqual(response)
+    expect(get).toHaveBeenCalledWith('/admin/iq-detection/groups/7/models', { signal })
+  })
+
   it('uses admin-only pagination and omits empty filters', async () => {
     const signal = new AbortController().signal
     const data = { items: [], page: 1, page_size: 20, total: 0, pages: 0 }

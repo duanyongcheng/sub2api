@@ -68,6 +68,18 @@ export function formatMonitorMs(value: number | null | undefined): string {
   return value >= 1000 ? `${(value / 1000).toFixed(1)}s` : `${Math.round(value)}ms`
 }
 
+export function formatMonitorSeconds(value: number | null | undefined): string {
+  if (value == null || !Number.isFinite(value) || value < 0) return '—'
+  return `${(value / 1000).toFixed(2)}s`
+}
+
+export function formatMonitorStreamingTps(metric: { output_tps?: number | null }): string {
+  const outputTps = metric.output_tps
+  return outputTps != null && Number.isFinite(outputTps) && outputTps > 0
+    ? `${outputTps.toFixed(1)} tok/s`
+    : '—'
+}
+
 export function formatMonitorSuccessRate(successRequests: number, requestCount: number): string {
   if (!requestCount) return '-'
   return formatMonitorPercent(successRequests / requestCount)

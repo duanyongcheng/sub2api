@@ -1,9 +1,7 @@
 <template>
-  <button
-    type="button"
-    class="group text-left p-5 rounded-2xl min-h-[280px] w-full bg-white/70 backdrop-blur-xl border border-gray-200/80 shadow-card dark:bg-dark-800/60 dark:border-dark-700/70 hover:-translate-y-1 hover:shadow-card-hover dark:hover:border-primary-500/30 hover:border-gray-300 transition-all duration-300 ease-out flex flex-col"
-    @click="emit('click')"
+  <article class="group overflow-hidden rounded-2xl min-h-[280px] w-full bg-white/70 backdrop-blur-xl border border-gray-200/80 shadow-card dark:bg-dark-800/60 dark:border-dark-700/70 hover:-translate-y-1 hover:shadow-card-hover dark:hover:border-primary-500/30 hover:border-gray-300 transition-all duration-300 ease-out flex flex-col"
   >
+    <button type="button" class="flex w-full flex-1 flex-col p-5 text-left" @click="emit('click')">
     <!-- Header: icon + name/model + status chip -->
     <div class="flex items-start gap-3">
       <span
@@ -73,10 +71,14 @@
       :buckets="item.timeline"
       :countdown-seconds="countdownSeconds"
     />
-  </button>
+    </button>
+    <GroupVerificationLayers v-if="verification" :verification="verification" @verify-details="emit('verify-details', $event)" />
+  </article>
 </template>
 
 <script setup lang="ts">
+import GroupVerificationLayers from '@/features/iq-detection/user/GroupVerificationLayers.vue'
+import type { PublicGroupVerificationData } from '@/features/iq-detection/user/publicTypes'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { UserMonitorView } from '@/api/channelMonitor'
@@ -106,6 +108,7 @@ const PROVIDER_TINT: Record<string, string> = {
 }
 
 const props = defineProps<{
+  verification?: PublicGroupVerificationData
   item: UserMonitorView
   window: '7d' | '15d' | '30d'
   availabilityValue: number | null
@@ -113,6 +116,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
+  (e: 'verify-details', id: number): void
   (e: 'click'): void
 }>()
 

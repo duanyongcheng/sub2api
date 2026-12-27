@@ -29,6 +29,7 @@
 | `12-admin-monitor-settings.html` | **渠道监控专项** · 监控设置抽屉 | 同上 |
 | `13-admin-monitor-drill.html` | **渠道监控专项** · 下钻复盘抽屉 | 同上 |
 | `14-admin-account-pools.html` | **账号池重设计** · 按池管理 | `/admin/accounts`（平台→分组树 + 混合分组 + 池头 + 池内账号 + 账号抽屉；左下角可切换降级 / simple / 深色等演示状态；规格见 `.trellis/tasks/11-10-accounts-redesign/prd.md`） |
+| `17-user-service-monitor.html` | **服务监控精简重设计** · 用户端 | `/monitor`（参考真实流量站点：按服务商分组的渠道卡 + 详情抽屉；`#drawer` / `#drawer-bad` 直接打开抽屉态） |
 
 ## 目录
 

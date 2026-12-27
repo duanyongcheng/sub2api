@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"sync"
@@ -219,6 +220,116 @@ func (p *iqDetectionProberStub) ProbeAccount(ctx context.Context, account *Accou
 	return p.fn(ctx, account, model, effort, prompt)
 }
 
+func TestIQDetection_ListGroupAvailableModelsFiltersAndUsesPlatformCatalogs(t *testing.T) {
+	ctx := context.Background()
+	repo := newIQDetectionRepoMemoryStub()
+	repo.cfg.GroupIDs = []int64{10, 20, 30}
+	repo.cfg.Model = "gpt-5.4"
+	groupRepo := &iqDetectionGroupRepoStub{groups: map[int64]*Group{
+		10: {
+			ID:       10,
+			Platform: PlatformOpenAI,
+			Status:   StatusActive,
+			ModelAllowlist: GroupModelAllowlist{Enabled: true, Models: []string{
+				"gpt-5.4", "mapped-model", "gpt-image-1", "codex-auto-review", "gpt-5.*",
+			}},
+		},
+		20: {ID: 20, Platform: PlatformDeepseek, Status: StatusActive},
+		30: {ID: 30, Platform: PlatformKimi, Status: StatusActive},
+	}}
+	accountRepo := &iqDetectionAccountRepoStub{byGroup: map[int64][]Account{
+		10: {{
+			ID:          1,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusActive,
+			Schedulable: true,
+			Credentials: map[string]any{"model_mapping": map[string]any{
+				"gpt-5.4":           "gpt-5.4",
+				"mapped-model":      "gpt-5.4",
+				"gpt-image-1":       "gpt-image-1",
+				"codex-auto-review": "codex-auto-review",
+			}},
+		}},
+		20: {{ID: 2, Platform: PlatformDeepseek, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true}},
+		30: {{ID: 3, Platform: PlatformKimi, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true}},
+	}}
+	svc := NewIQDetectionService(repo, groupRepo, accountRepo, nil)
+
+	defaultModel, models, err := svc.ListGroupAvailableModels(ctx, 10)
+	require.NoError(t, err)
+	require.Equal(t, "gpt-5.4", defaultModel)
+	require.Equal(t, []string{"gpt-5.4", "mapped-model"}, models)
+
+	_, deepseekModels, err := svc.ListGroupAvailableModels(ctx, 20)
+	require.NoError(t, err)
+	require.Contains(t, deepseekModels, "deepseek-v4-pro")
+	require.NotContains(t, deepseekModels, "claude-sonnet-4-6")
+
+	_, kimiModels, err := svc.ListGroupAvailableModels(ctx, 30)
+	require.NoError(t, err)
+	require.Contains(t, kimiModels, "kimi-k2.5")
+	require.NotContains(t, kimiModels, "claude-sonnet-4-6")
+}
+
+func TestIQDetection_MultiModelRunNowAndStartManualRunAreSequential(t *testing.T) {
+	ctx := context.Background()
+	repo := newIQDetectionRepoMemoryStub()
+	repo.cfg.GroupIDs = []int64{10}
+	repo.cfg.GroupBenchmarks = map[int64][]string{10: {IQBenchmarkCandyLogic}}
+	groupRepo := &iqDetectionGroupRepoStub{groups: map[int64]*Group{
+		10: {ID: 10, Platform: PlatformOpenAI, Status: StatusActive},
+	}}
+	accountRepo := &iqDetectionAccountRepoStub{byGroup: map[int64][]Account{
+		10: {{
+			ID:          1,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusActive,
+			Schedulable: true,
+			Credentials: map[string]any{"model_mapping": map[string]any{
+				"model-c": "model-c", "model-a": "model-a", "model-b": "model-b",
+			}},
+		}},
+	}}
+	var probedModels []string
+	prober := &iqDetectionProberStub{fn: func(_ context.Context, _ *Account, model, _, _ string) (*IQDetectionProbeResult, error) {
+		probedModels = append(probedModels, model)
+		return &IQDetectionProbeResult{AnswerText: "21", ResponseModel: model}, nil
+	}}
+	svc := NewIQDetectionService(repo, groupRepo, accountRepo, prober)
+
+	result, err := svc.RunNow(ctx, IQDetectionRunNowInput{
+		GroupIDs: []int64{10}, Model: " model-c ", Models: []string{"model-a", "model-b", "model-a"},
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{"model-c", "model-a", "model-b"}, probedModels)
+	require.Len(t, result.Runs, 3)
+	require.Equal(t, []string{"model-c", "model-a", "model-b"}, []string{
+		result.Runs[0].RequestedModel, result.Runs[1].RequestedModel, result.Runs[2].RequestedModel,
+	})
+
+	probedModels = nil
+	started, err := svc.StartManualRun(ctx, IQDetectionRunNowInput{
+		GroupIDs: []int64{10}, Models: []string{"model-a", "model-b"},
+	})
+	require.NoError(t, err)
+	require.True(t, started.Async)
+	waitCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	require.NoError(t, svc.WaitBackground(waitCtx))
+	require.Equal(t, []string{"model-a", "model-b"}, probedModels)
+
+	tooManyModels := make([]string, 21)
+	for i := range tooManyModels {
+		tooManyModels[i] = fmt.Sprintf("model-%d", i)
+	}
+	_, err = svc.RunNow(ctx, IQDetectionRunNowInput{GroupIDs: []int64{10}, Models: tooManyModels})
+	require.ErrorIs(t, err, ErrIQDetectionInvalidConfig)
+	_, err = svc.RunNow(ctx, IQDetectionRunNowInput{GroupIDs: []int64{10}, Models: []string{strings.Repeat("x", 129)}})
+	require.ErrorIs(t, err, ErrIQDetectionInvalidConfig)
+}
+
 func TestIQDetection_MatchStandaloneNumber(t *testing.T) {
 	require.True(t, MatchStandaloneNumber("21", "21"))
 	require.True(t, MatchStandaloneNumber("最少需要取出 21 个糖果。", "21"))
@@ -355,12 +466,12 @@ func TestIQDetection_ServiceConfigValidationAndGroupSampling(t *testing.T) {
 
 	svc := NewIQDetectionService(repo, groupRepo, accountRepo, prober)
 
-	// 0. 巡检间隔周期校验：支持 30 分钟、1 小时、6 小时、12 小时、24 小时，默认 720 分钟（12h）
+	// 0. 巡检间隔周期校验：支持 5、15、30 分钟、1 小时、6 小时、12 小时、24 小时，默认 720 分钟（12h）
 	defNorm, err := NormalizeAndValidateIQDetectionConfig(IQDetectionConfig{})
 	require.NoError(t, err)
 	require.Equal(t, 720, defNorm.IntervalMinutes)
 
-	for _, allowed := range []int{30, 60, 360, 720, 1440} {
+	for _, allowed := range []int{5, 15, 30, 60, 360, 720, 1440} {
 		norm, normErr := NormalizeAndValidateIQDetectionConfig(IQDetectionConfig{
 			IntervalMinutes: allowed,
 		})
@@ -368,7 +479,7 @@ func TestIQDetection_ServiceConfigValidationAndGroupSampling(t *testing.T) {
 		require.Equal(t, allowed, norm.IntervalMinutes)
 	}
 
-	for _, invalid := range []int{-1, 15, 45, 120, 180} {
+	for _, invalid := range []int{-1, 10, 45, 120, 180} {
 		_, normErr := NormalizeAndValidateIQDetectionConfig(IQDetectionConfig{
 			IntervalMinutes: invalid,
 		})

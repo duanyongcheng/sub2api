@@ -331,6 +331,50 @@
         </div>
       </section>
 
+      <section v-if="benchmarkType === 'dubias_fingerprint'" class="space-y-3" data-testid="iq-fingerprint-detail">
+        <p class="text-xs leading-relaxed text-ink-2">{{ t('iqDetection.fingerprint.closed') }}</p>
+        <article v-for="sample in run.samples" :key="sample.run_index" class="space-y-3 rounded-card border border-edge p-4 text-xs text-ink-2">
+          <h4 class="font-semibold text-ink">#{{ sample.run_index }} · {{ sample.account_name || sample.account_id }}</h4>
+          <template v-if="sample.fingerprint_eval">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="rounded-full px-2 py-1 font-semibold" :class="verdictBadgeClasses(sample.verdict || run.verdict)">
+                {{ fingerprintDecision(sample) }} · {{ sample.fingerprint_eval.decision }}
+              </span>
+              <span>{{ t('iqDetection.detail.metaRequestedModel') }} <b>{{ sample.fingerprint_eval.expected_model || run.requested_model }}</b></span>
+              <span>{{ t('iqDetection.fingerprint.prediction') }} <b>{{ sample.fingerprint_eval.prediction_name || sample.fingerprint_eval.prediction || '—' }}</b></span>
+              <span>{{ t('iqDetection.fingerprint.confidence') }} <b>{{ formatProbability(sample.fingerprint_eval.probability) }}</b></span>
+            </div>
+            <div v-if="sample.fingerprint_eval.sequence" class="flex flex-wrap gap-x-5 gap-y-1 rounded-lg bg-surface-2 p-2 tabular-nums">
+              <span>{{ t('iqDetection.fingerprint.correlation') }} {{ sample.fingerprint_eval.sequence.autocorrelation.toFixed(3) }}</span>
+              <span>{{ t('iqDetection.fingerprint.steps') }} {{ formatProbability(sample.fingerprint_eval.sequence.small_step_share) }}</span>
+              <span>model_like · {{ sample.fingerprint_eval.sequence.model_like }}</span>
+            </div>
+            <div v-if="sample.fingerprint_eval.candidates?.length" class="space-y-2">
+              <h5 class="font-semibold text-ink">{{ t('iqDetection.fingerprint.ranking') }}</h5>
+              <div v-for="candidate in sample.fingerprint_eval.candidates.slice(0, 4)" :key="candidate.model" class="flex items-center gap-3">
+                <span class="w-1/3 truncate" :title="candidate.model">{{ candidate.display_name || candidate.model }}</span>
+                <span class="h-2 flex-1 overflow-hidden rounded-full bg-surface-3">
+                  <span class="block h-full bg-primary-500" :style="{ width: formatProbability(candidate.probability ?? candidate.score) }" />
+                </span>
+                <span class="w-14 text-right font-mono">{{ candidate.probability == null ? candidate.score.toFixed(3) : formatProbability(candidate.probability) }}</span>
+              </div>
+            </div>
+            <div class="grid gap-2 sm:grid-cols-3">
+              <div v-for="challenge in sample.fingerprint_eval.challenges" :key="challenge.index" class="space-y-1 rounded-field border border-edge p-3 tabular-nums">
+                <h5 class="font-semibold" :class="challenge.accepted ? 'text-emerald-600' : 'text-amber-600'">
+                  {{ t('iqDetection.fingerprint.challenge', { n: challenge.index + 1 }) }} · {{ challenge.challenge_id }}
+                </h5>
+                <div>{{ t('iqDetection.fingerprint.parsed', { count: challenge.parsed_numbers, total: challenge.expected_count }) }}</div>
+                <div>{{ formatLatencyMs(challenge.latency_ms) }} · {{ formatTps(challenge.tps) }}</div>
+                <div v-if="challenge.min_number_anomaly" class="font-semibold text-amber-600">{{ t('iqDetection.fingerprint.anomaly') }}</div>
+                <p v-if="challenge.error_message" class="break-words text-rose-600">{{ challenge.error_message }}</p>
+              </div>
+            </div>
+          </template>
+          <p v-else>{{ sample.error_message || t('iqDetection.fingerprint.unscorable') }}</p>
+        </article>
+      </section>
+
       <!-- Samples table -->
       <div
         v-if="run.samples && run.samples.length > 0"
@@ -374,7 +418,11 @@
 
               <td class="whitespace-nowrap px-3.5 py-3">
                 <span
-                  v-if="!sample.graded"
+                  v-if="benchmarkType === 'dubias_fingerprint'"
+                  class="rounded-full px-2 py-1 text-xs" :class="verdictBadgeClasses(sample.verdict || run.verdict)"
+                >{{ fingerprintDecision(sample) }}</span>
+                <span
+                  v-else-if="!sample.graded"
                   class="inline-flex items-center gap-1 rounded-md bg-red-500/10 px-2 py-0.5 text-[11px] font-semibold text-red-700 dark:bg-red-500/15 dark:text-red-300"
                 >
                   <Icon name="xCircle" size="xs" />
@@ -462,6 +510,7 @@ import IQDetectionPelicanStage from './IQDetectionPelicanStage.vue'
 import {
   benchmarkBadgeClasses,
   formatDateTime,
+  formatProbability,
   formatLatencyMs,
   formatTps,
   normalizeBenchmarkType,
@@ -518,6 +567,15 @@ const activePelicanSample = computed<IQDetectionSample | null>(() => {
 })
 
 const activePelicanHtml = computed(() => activePelicanSample.value?.artifact_html?.trim() ?? '')
+
+function fingerprintDecision(sample: IQDetectionSample) {
+  const result = sample.fingerprint_eval
+  if (!result || result.decision === 'unscorable') return t('iqDetection.fingerprint.unscorable')
+  if (result.decision === 'not_model') return t('iqDetection.fingerprint.not_model')
+  if (sample.verdict === 'warning' || result.decision === 'partial' || result.probability == null ||
+    result.probability * 100 < result.confidence_threshold) return t('iqDetection.fingerprint.uncertain')
+  return t(result.matched ? 'iqDetection.fingerprint.matched' : 'iqDetection.fingerprint.mismatch')
+}
 
 function pelicanSampleBadgeClasses(score: number, ok: boolean): string {
   if (ok) {

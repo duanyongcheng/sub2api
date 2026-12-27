@@ -32,6 +32,10 @@ const apiMocks = vi.hoisted(() => ({
   getIQDetectionOverview: vi.fn(),
   listIQDetectionRuns: vi.fn(),
   listIQDetectionQuarantineLogs: vi.fn(),
+  listIQDetectionGroupAccounts: vi.fn(),
+  listIQDetectionGroupModels: vi.fn(),
+  recheckIQDetectionQuarantineLog: vi.fn(),
+  recoverIQDetectionQuarantineLog: vi.fn(),
   runIQDetectionNow: vi.fn(),
   fetchAllIQDetectionGroups: vi.fn(),
   fetchAllOpenAIGroups: vi.fn()
@@ -285,6 +289,10 @@ describe('IQDetectionView', () => {
       skipped_in_flight_groups: [],
       runs: [sampleRun()]
     })
+    apiMocks.listIQDetectionGroupModels.mockResolvedValue({
+      default_model: 'gpt-5.4',
+      models: ['gpt-5.4', 'gpt-5.5', 'gpt-5.6-sol']
+    })
   })
 
   function mountView() {
@@ -299,6 +307,210 @@ describe('IQDetectionView', () => {
       }
     })
   }
+
+  it('opens the group deep link, submits a selected patrol, then a quick sample without account filters', async () => {
+    routerMocks.query = { fingerprint_group: '10' }
+    apiMocks.fetchAllIQDetectionGroups.mockResolvedValue([{ id: 15, name: 'Other' }, { id: 10, name: 'Pool' }])
+    apiMocks.listIQDetectionGroupAccounts.mockResolvedValue([{ id: 7, name: 'Alpha' }, { id: 8, name: 'Beta' }])
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.get<HTMLSelectElement>('[data-testid="iq-manual-group"]').element.value).toBe('10')
+    await wrapper.get('[data-testid="iq-mode-account_patrol"]').trigger('click')
+    await flushPromises()
+    expect(apiMocks.listIQDetectionGroupAccounts).toHaveBeenCalledWith(10, expect.any(AbortSignal))
+    await wrapper.get('[data-testid="iq-account-8"]').setValue(false)
+    await wrapper.get('[data-testid="iq-manual-submit"]').trigger('click')
+    await flushPromises()
+    expect(apiMocks.runIQDetectionNow).toHaveBeenCalledWith({ group_ids: [10], benchmark_type: 'dubias_fingerprint', run_mode: 'account_patrol', account_ids: [7] })
+    expect(routerMocks.replace).toHaveBeenCalledWith({ query: {} })
+    await wrapper.get('[data-testid="iq-manual-open"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="iq-manual-submit"]').trigger('click')
+    await flushPromises()
+    expect(apiMocks.runIQDetectionNow).toHaveBeenLastCalledWith({ group_ids: [15], benchmark_type: 'dubias_fingerprint', run_mode: 'group_sample' })
+  })
+
+  it('polls filtered history every three seconds for a group outside the configured overview', async () => {
+    vi.useFakeTimers()
+    try {
+      routerMocks.query = { fingerprint_group: '15' }
+      apiMocks.fetchAllIQDetectionGroups.mockResolvedValue([{ id: 15, name: 'Other' }])
+      apiMocks.runIQDetectionNow.mockResolvedValue({ executed_groups: 1, async: true })
+      const run = { ...sampleRun(), group_id: 15, benchmark_type: 'dubias_fingerprint' }
+      apiMocks.listIQDetectionRuns.mockResolvedValue({ items: [run], total: 1 })
+      const wrapper = mountView()
+      await flushPromises()
+      await wrapper.get('[data-testid="iq-manual-submit"]').trigger('click')
+      await flushPromises()
+      apiMocks.listIQDetectionRuns.mockResolvedValue({ items: [{ ...run, id: run.id + 1 }], total: 1 })
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(apiMocks.listIQDetectionRuns).toHaveBeenCalledWith(expect.objectContaining({ group_id: 15, benchmark_type: 'dubias_fingerprint' }), expect.any(AbortSignal))
+      expect(storeMocks.showSuccess).toHaveBeenCalledWith(zh.iqDetection.messages.backgroundRunCompleted)
+      const calls = apiMocks.listIQDetectionRuns.mock.calls.length
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(apiMocks.listIQDetectionRuns).toHaveBeenCalledTimes(calls)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('waits for every selected model in outside-overview manual history polling', async () => {
+    vi.useFakeTimers()
+    try {
+      routerMocks.query = { fingerprint_group: '15' }
+      const baseRun = { ...sampleRun(), group_id: 15, id: 10, benchmark_type: 'dubias_fingerprint' as const }
+      const firstNewRun = { ...baseRun, id: 11 }
+      const secondNewRun = { ...baseRun, id: 12 }
+      let submitted = false
+      let scopedHistoryCalls = 0
+      apiMocks.fetchAllIQDetectionGroups.mockResolvedValue([{ id: 15, name: 'Other', platform: 'openai' }])
+      apiMocks.listIQDetectionRuns.mockImplementation(async (params: { group_id?: number }) => {
+        if (!submitted || params.group_id !== 15) return { items: [baseRun], total: 1 }
+        scopedHistoryCalls += 1
+        return scopedHistoryCalls === 1
+          ? { items: [firstNewRun, baseRun], total: 2 }
+          : { items: [secondNewRun, firstNewRun, baseRun], total: 3 }
+      })
+      apiMocks.runIQDetectionNow.mockImplementation(async () => {
+        submitted = true
+        return { requested_groups: 1, executed_groups: 1, async: true, skipped_in_flight_groups: [], runs: [] }
+      })
+
+      const wrapper = mountView()
+      await flushPromises()
+      await wrapper.find('[data-testid="iq-model-option"][data-model="gpt-5.4"]').setValue(true)
+      await wrapper.find('[data-testid="iq-model-option"][data-model="gpt-5.5"]').setValue(true)
+      await wrapper.get('[data-testid="iq-manual-submit"]').trigger('click')
+      await flushPromises()
+
+      await vi.advanceTimersByTimeAsync(3000)
+      await flushPromises()
+      expect(storeMocks.showSuccess).not.toHaveBeenCalledWith(zh.iqDetection.messages.backgroundRunCompleted)
+
+      await vi.advanceTimersByTimeAsync(3000)
+      await flushPromises()
+      expect(apiMocks.listIQDetectionRuns).toHaveBeenCalledWith(
+        expect.objectContaining({ group_id: 15, benchmark_type: 'dubias_fingerprint', page_size: 20 }),
+        expect.any(AbortSignal)
+      )
+      const completionCalls = storeMocks.showSuccess.mock.calls.filter(([message]) =>
+        message === zh.iqDetection.messages.backgroundRunCompleted
+      )
+      expect(completionCalls).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('loads the group model catalog, supports multi-select and custom models, and resets to inherit on group change', async () => {
+    routerMocks.query = { fingerprint_group: '10' }
+    apiMocks.fetchAllIQDetectionGroups.mockResolvedValue([
+      { id: 10, name: 'Pool', platform: 'openai' },
+      { id: 15, name: 'Other', platform: 'deepseek' }
+    ])
+    apiMocks.listIQDetectionGroupModels
+      .mockResolvedValueOnce({ default_model: 'gpt-5.4', models: ['gpt-5.4', 'gpt-5.5'] })
+      .mockResolvedValueOnce({ default_model: 'deepseek-v4-pro', models: [] })
+
+    const wrapper = mountView()
+    await flushPromises()
+    expect(apiMocks.listIQDetectionGroupModels).toHaveBeenCalledWith(10, expect.any(AbortSignal))
+    expect(wrapper.get('[data-testid="iq-model-inherit"]').text()).toContain('gpt-5.4')
+
+    await wrapper.find('[data-testid="iq-model-option"][data-model="gpt-5.4"]').setValue(true)
+    await wrapper.find('[data-testid="iq-model-option"][data-model="gpt-5.5"]').setValue(true)
+    await wrapper.get('[data-testid="iq-model-custom"]').setValue('custom-model')
+    await wrapper.get('[data-testid="iq-model-add-custom"]').trigger('click')
+    expect(wrapper.get('[data-testid="iq-model-selected-count"]').text()).toContain('3')
+
+    const groupSelect = wrapper.get<HTMLSelectElement>('[data-testid="iq-manual-group"]')
+    await groupSelect.setValue('15')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="iq-model-inherit"]').text()).toContain('deepseek-v4-pro')
+    expect(wrapper.find('[data-testid="iq-model-selected-count"]').exists()).toBe(false)
+
+    wrapper.unmount()
+  })
+
+  it('sends the selected model list without falling back to the text model field', async () => {
+    routerMocks.query = { fingerprint_group: '10' }
+    apiMocks.fetchAllIQDetectionGroups.mockResolvedValue([{ id: 10, name: 'Pool', platform: 'openai' }])
+    apiMocks.listIQDetectionGroupModels.mockResolvedValue({
+      default_model: 'gpt-5.4',
+      models: ['gpt-5.4', 'gpt-5.5']
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.find('[data-testid="iq-model-option"][data-model="gpt-5.4"]').setValue(true)
+    await wrapper.find('[data-testid="iq-model-option"][data-model="gpt-5.5"]').setValue(true)
+    await wrapper.get('[data-testid="iq-manual-submit"]').trigger('click')
+    await flushPromises()
+
+    expect(apiMocks.runIQDetectionNow).toHaveBeenCalledWith({
+      group_ids: [10],
+      benchmark_type: 'dubias_fingerprint',
+      run_mode: 'group_sample',
+      models: ['gpt-5.4', 'gpt-5.5']
+    })
+  })
+
+  it('shows the latest prediction, calibrated probability, mode and challenge diagnostics', async () => {
+    const overview = sampleOverview()
+    const run = sampleRun()
+    run.benchmark_type = 'dubias_fingerprint'
+    run.run_mode = 'account_patrol'
+    run.samples[0].fingerprint_eval = {
+      decision: 'scored', probability: 0.937, prediction: 'GPT-5', matched: true,
+      confidence_threshold: 75, match_mode: 'family', used_outputs: 3,
+      sequence: { autocorrelation: 0.11, small_step_share: 0.05, model_like: true },
+      candidates: [{ model: 'gpt', display_name: 'GPT', family: 'gpt', family_name: 'GPT', score: 0.9 }],
+      challenges: [0, 1, 2].map(index => ({ index, challenge_id: 'test-' + index, expected_count: 300,
+        parsed_numbers: 300, latency_ms: 100, tps: 30, accepted: true, min_number_anomaly: index === 1 }))
+    }
+    overview.groups[0].configured_benchmarks = ['dubias_fingerprint']
+    overview.groups[0].latest_run = run
+    overview.config.enabled = true
+    overview.config.group_intervals = { 10: 5 }
+    apiMocks.getIQDetectionOverview.mockResolvedValue(overview)
+    apiMocks.listIQDetectionRuns.mockResolvedValue({ items: [run], total: 1 })
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.text()).toContain('每 5 分钟')
+    expect(wrapper.text()).toContain('账号排查')
+    const detail = wrapper.get('[data-testid="iq-group-fingerprint-detail-10"]')
+    expect(detail.text()).toContain('93.7%')
+    await detail.trigger('click')
+    const body = wrapper.get('[data-testid="iq-fingerprint-detail"]').text()
+    expect(body).toContain('lag-1')
+    expect(body).toContain('Top 4')
+    expect(body).toContain('test-2')
+    expect(body).toContain('≥ 200')
+  })
+
+  it('rechecks an active degraded account, refreshes progress and restores it', async () => {
+    routerMocks.query = { tab: 'quarantine' }
+    const log = quarantineLog({ trigger_reason: 'fingerprint_mismatch', keep_schedulable: true, recheck_required_passes: 2 })
+    const progress = { ...log, recheck_pass_count: 1 }
+    const restored = quarantineLog({ status: 'recovered' })
+    apiMocks.listIQDetectionQuarantineLogs.mockResolvedValueOnce(logPage([log]))
+      .mockResolvedValueOnce(logPage([progress])).mockResolvedValue(logPage([restored]))
+    apiMocks.recheckIQDetectionQuarantineLog.mockResolvedValue({ log: progress, recovered: false })
+    apiMocks.recoverIQDetectionQuarantineLog.mockResolvedValue({ log: restored, recovered: true })
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.text()).toContain('指纹不匹配')
+    expect(wrapper.text()).toContain('保持可调度')
+    await wrapper.get('[data-testid="iq-recheck-42"]').trigger('click')
+    await flushPromises()
+    expect(apiMocks.recheckIQDetectionQuarantineLog).toHaveBeenCalledWith(42)
+    expect(wrapper.text()).toContain('连续达标 1/2')
+    await wrapper.get('[data-testid="iq-recover-42"]').trigger('click')
+    await flushPromises()
+    expect(apiMocks.recoverIQDetectionQuarantineLog).toHaveBeenCalledWith(42)
+    expect(wrapper.find('[data-testid="iq-recover-42"]').exists()).toBe(false)
+    expect(storeMocks.showSuccess).toHaveBeenCalledTimes(2)
+  })
 
   it('loads overview and runs, displays reasoning telemetry without truncation warning, and triggers single/all group probes', async () => {
     const wrapper = mountView()
@@ -736,6 +948,35 @@ describe('IQDetectionSettingsPanel', () => {
     apiMocks.updateIQDetectionConfig.mockImplementation(async (cfg: IQDetectionConfig) => ({
       ...cfg,
       version: cfg.version + 1
+    }))
+  })
+
+  it('persists Dubias settings including manual cadence, false visibility, zero threshold and independent targets', async () => {
+    const wrapper = mountSettings({ user_visible: true })
+    await flushPromises()
+    const field = (name: string) => wrapper.get('[data-testid="iq-' + name + '"]')
+    await field('batch-benchmark-dubias_fingerprint').trigger('click')
+    await field('group-interval-10').setValue('0')
+    await field('group-mode-10').setValue('group_sample')
+    expect(field('group-target-10').text()).not.toContain('Claude Pool')
+    await field('group-target-10').setValue('20')
+    await field('group-visible-10').trigger('click')
+    await field('quarantine-toggle').trigger('click')
+    await field('keep-schedulable').trigger('click')
+    await field('auto-recheck').trigger('click')
+    await field('recheck-interval').setValue('30')
+    await field('match-mode').setValue('exact')
+    await field('confidence').setValue('101')
+    expect(field('save-config-btn').attributes('disabled')).toBeDefined()
+    await field('confidence').setValue('0')
+    await field('save-config-btn').trigger('click')
+    await flushPromises()
+    expect(apiMocks.updateIQDetectionConfig).toHaveBeenCalledWith(expect.objectContaining({
+      group_benchmarks: { 10: ['dubias_fingerprint'] }, group_intervals: { 10: 0 }, group_user_visible: { 10: false },
+      group_fingerprint_modes: { 10: 'group_sample' }, group_quarantine_groups: { 10: 20 },
+      fingerprint_match_mode: 'exact', fingerprint_confidence_threshold: 0, fingerprint_fail_streak: 1,
+      quarantine_group_id: null, quarantine_keep_schedulable: true, quarantine_recheck_enabled: true,
+      quarantine_recheck_interval_minutes: 30, quarantine_recheck_required_passes: 2
     }))
   })
 

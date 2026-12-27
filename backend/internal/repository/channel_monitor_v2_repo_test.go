@@ -86,6 +86,195 @@ func TestChannelMonitorV2MetricIncludesSuccessRate(t *testing.T) {
 	require.NotNil(t, adminMetric.UpstreamAffectedRequests)
 }
 
+func TestChannelMonitorV2MetricOutputTPSUsesPostFirstTokenDurationForStreaming(t *testing.T) {
+	acc := newMetricAccumulator()
+	acc.success = 1
+	acc.output = 329
+	acc.durationSum = 3720
+	acc.durationCount = 1
+	acc.ttftSum = 430
+	acc.ttftCount = 1
+
+	metric := acc.metric(1, false)
+	require.NotNil(t, metric.OutputTPS)
+	require.InDelta(t, 100.0, *metric.OutputTPS, 0.0001)
+}
+
+func TestChannelMonitorV2MetricOutputTPSFallsBackToDurationForTinyPostTTFT(t *testing.T) {
+	acc := newMetricAccumulator()
+	acc.success = 1
+	acc.output = 329
+	acc.durationSum = 3720
+	acc.durationCount = 1
+	acc.ttftSum = 3715
+	acc.ttftCount = 1
+
+	metric := acc.metric(1, false)
+	require.NotNil(t, metric.OutputTPS)
+	require.InDelta(t, 329.0/3.72, *metric.OutputTPS, 0.0001)
+}
+
+func TestChannelMonitorV2MetricOutputTPSIsNilForZeroOutputOrFailedRequests(t *testing.T) {
+	zeroOutput := newMetricAccumulator()
+	zeroOutput.success = 1
+	zeroOutput.durationSum = 1000
+	zeroOutput.durationCount = 1
+	require.Nil(t, zeroOutput.metric(1, false).OutputTPS)
+
+	failed := newMetricAccumulator()
+	failed.success = 0
+	failed.errors = 2
+	failed.output = 120
+	failed.durationSum = 1000
+	failed.durationCount = 2
+	failed.ttftSum = 200
+	failed.ttftCount = 2
+	require.Nil(t, failed.metric(1, false).OutputTPS)
+
+	missingDuration := newMetricAccumulator()
+	missingDuration.success = 1
+	missingDuration.output = 120
+	require.Nil(t, missingDuration.metric(1, false).OutputTPS)
+}
+
+func TestChannelMonitorV2MetricOutputTPSCohortsAndBoundaries(t *testing.T) {
+	tests := []struct {
+		name          string
+		success       int64
+		errors        int64
+		output        int64
+		durationSum   int64
+		durationCount int64
+		ttftSum       int64
+		ttftCount     int64
+		wantNil       bool
+		wantTPS       float64
+	}{
+		{
+			name:          "pure sync uses full durationSum",
+			success:       2,
+			output:        200,
+			durationSum:   2000,
+			durationCount: 2,
+			ttftSum:       0,
+			ttftCount:     0,
+			wantTPS:       100.0,
+		},
+		{
+			name:          "mixed sync and streaming subtracts recorded streaming TTFT",
+			success:       2,
+			output:        300,
+			durationSum:   2500,
+			durationCount: 2,
+			ttftSum:       500,
+			ttftCount:     1,
+			wantTPS:       150.0, // 300 / ((2500 - 500) / 1000)
+		},
+		{
+			name:          "ttftCount greater than durationCount caps effectiveTTFTSum to durationCount cohort",
+			success:       2,
+			output:        100,
+			durationSum:   1500,
+			durationCount: 1,
+			ttftSum:       1000,
+			ttftCount:     2,
+			wantTPS:       100.0, // effectiveTTFTSum = (1000/2)*1 = 500 -> genMs = 1000
+		},
+		{
+			name:          "fast decode 30ms post-TTFT above 10ms floor uses postFirstTokenMs",
+			success:       1,
+			output:        24,
+			durationSum:   230,
+			durationCount: 1,
+			ttftSum:       200,
+			ttftCount:     1,
+			wantTPS:       800.0, // 24 / 0.030
+		},
+		{
+			name:          "exact 10ms per request post-TTFT floor uses postFirstTokenMs",
+			success:       2,
+			output:        20,
+			durationSum:   420,
+			durationCount: 2,
+			ttftSum:       400,
+			ttftCount:     2,
+			wantTPS:       1000.0, // 20ms >= 2*10ms -> 20 / 0.020
+		},
+		{
+			name:          "tiny jitter 5ms post-TTFT below 10ms floor falls back to durationSum",
+			success:       1,
+			output:        20,
+			durationSum:   205,
+			durationCount: 1,
+			ttftSum:       200,
+			ttftCount:     1,
+			wantTPS:       20.0 / 0.205,
+		},
+		{
+			name:          "multi-request sub-floor jitter falls back to durationSum",
+			success:       2,
+			output:        40,
+			durationSum:   419,
+			durationCount: 2,
+			ttftSum:       400,
+			ttftCount:     2,
+			wantTPS:       40.0 / 0.419, // 19ms < 2*10ms
+		},
+		{
+			name:          "ttftSum equal to durationSum falls back to durationSum",
+			success:       1,
+			output:        50,
+			durationSum:   1000,
+			durationCount: 1,
+			ttftSum:       1000,
+			ttftCount:     1,
+			wantTPS:       50.0,
+		},
+		{
+			name:          "ttftSum greater than durationSum falls back to durationSum",
+			success:       1,
+			output:        50,
+			durationSum:   1000,
+			durationCount: 1,
+			ttftSum:       1200,
+			ttftCount:     1,
+			wantTPS:       50.0,
+		},
+		{
+			name:          "zero success with errors and billed output emits nil OutputTPS",
+			success:       0,
+			errors:        3,
+			output:        150,
+			durationSum:   1500,
+			durationCount: 3,
+			ttftSum:       300,
+			ttftCount:     3,
+			wantNil:       true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			acc := newMetricAccumulator()
+			acc.success = tc.success
+			acc.errors = tc.errors
+			acc.output = tc.output
+			acc.durationSum = tc.durationSum
+			acc.durationCount = tc.durationCount
+			acc.ttftSum = tc.ttftSum
+			acc.ttftCount = tc.ttftCount
+
+			metric := acc.metric(1, false)
+			if tc.wantNil {
+				require.Nil(t, metric.OutputTPS)
+				return
+			}
+			require.NotNil(t, metric.OutputTPS)
+			require.InDelta(t, tc.wantTPS, *metric.OutputTPS, 0.0001)
+		})
+	}
+}
+
 func TestChannelMonitorV2WhereUsesConfiguredScopeAndEmptyFilterMeansAllConfigured(t *testing.T) {
 	filter := service.ChannelMonitorV2Filter{Start: time.Unix(1, 0), End: time.Unix(2, 0)}
 	cfg := service.ChannelMonitorV2Config{
@@ -323,9 +512,16 @@ func TestChannelMonitorV2UsageSuccessExcludesCyberBillingRows(t *testing.T) {
 	for _, query := range []string{channelMonitorV2UsageMetricsSQL, channelMonitorV2UserMetricsSQL} {
 		require.Contains(t, query, "COALESCE(ul.request_type, 0) NOT IN (4, 6)")
 		require.Contains(t, query, "ul.actual_cost > 0")
+		// Every FILTER clause (success_requests, 4 token sums, ttft sum/count, duration sum/count)
+		// must exclude billed cyber-blocked rows consistently.
+		filterCount := strings.Count(query, "FILTER (WHERE")
+		require.Equal(t, 9, filterCount)
+		require.Equal(t, filterCount, strings.Count(query, "COALESCE(ul.request_type, 0) NOT IN (4, 6)"))
+		require.Equal(t, filterCount, strings.Count(query, "ul.actual_cost > 0"))
 	}
 	require.Contains(t, channelMonitorV2PlatformSQL, "g.platform = 'composite'")
 	require.Contains(t, channelMonitorV2PlatformSQL, "a.platform")
+	require.Contains(t, channelMonitorV2HistogramSQL, "COALESCE(ul.request_type, 0) NOT IN (4, 6)")
 	require.Contains(t, channelMonitorV2HistogramSQL, "ul.actual_cost > 0")
 }
 

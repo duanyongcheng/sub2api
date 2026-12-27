@@ -152,9 +152,11 @@ const BaseDialogStub = defineComponent({
   template: '<div v-if="show"><slot /><slot name="footer" /></div>'
 })
 
+const push = vi.fn()
 function mountView() {
   return mount(GroupsView, {
     global: {
+      mocks: { $router: { push } },
       stubs: {
         AppLayout: AppLayoutStub,
         TablePageLayout: TablePageLayoutStub,
@@ -217,6 +219,20 @@ describe('GroupsView duplicate action', () => {
     vi.restoreAllMocks()
   })
 
+  it('opens the fingerprint dialog only for concrete model groups', async () => {
+    listGroups.mockResolvedValueOnce({
+      items: [sourceGroup, { ...sourceGroup, id: 43, platform: 'composite' }, { ...sourceGroup, id: 44, platform: 'typesafe' }],
+      total: 3, page: 1, page_size: 20, pages: 1
+    })
+    const wrapper = mountView()
+    await flushPromises()
+    const buttons = wrapper.findAll('[data-testid="group-fingerprint"]')
+    expect(buttons).toHaveLength(1)
+    await buttons[0].trigger('click')
+    expect(push).toHaveBeenCalledWith('/admin/iq-detection?fingerprint_group=42')
+    wrapper.unmount()
+  })
+
   it('duplicates the selected group, reports success, and refreshes the list', async () => {
     const wrapper = mountView()
     await flushPromises()
@@ -239,6 +255,7 @@ describe('GroupsView duplicate action', () => {
     await flushPromises()
 
     expect(wrapper.find('[data-testid="group-duplicate"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="group-fingerprint"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="group-composite-routes"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="group-rate-multipliers"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="group-rpm-overrides"]').exists()).toBe(false)

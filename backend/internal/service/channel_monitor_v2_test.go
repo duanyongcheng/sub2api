@@ -12,6 +12,7 @@ import (
 type channelMonitorV2RepoStub struct {
 	config serviceChannelMonitorV2ConfigAlias
 	users  *ChannelMonitorV2List[ChannelMonitorV2UserRow]
+	models *ChannelMonitorV2List[ChannelMonitorV2ModelRow]
 	matrix *ChannelMonitorV2Matrix
 	errors *ChannelMonitorV2List[ChannelMonitorV2ErrorRow]
 	snap   *ChannelMonitorV2Snapshot
@@ -47,10 +48,20 @@ func (s *channelMonitorV2RepoStub) GetSnapshot(_ context.Context, _ ChannelMonit
 	cfg.IgnoredErrorCategories = append([]string(nil), s.snap.Config.IgnoredErrorCategories...)
 	out := *s.snap
 	out.Config = cfg
+	if s.snap.Trend != nil {
+		out.Trend = append([]ChannelMonitorV2TrendPoint(nil), s.snap.Trend...)
+	}
 	return &out, nil
 }
-func (s *channelMonitorV2RepoStub) GetModels(context.Context, ChannelMonitorV2Filter, ChannelMonitorV2Config, bool) (*ChannelMonitorV2List[ChannelMonitorV2ModelRow], error) {
-	return nil, nil
+func (s *channelMonitorV2RepoStub) GetModels(_ context.Context, _ ChannelMonitorV2Filter, _ ChannelMonitorV2Config, admin bool) (*ChannelMonitorV2List[ChannelMonitorV2ModelRow], error) {
+	s.admin = admin
+	if s.models == nil {
+		return nil, nil
+	}
+	return &ChannelMonitorV2List[ChannelMonitorV2ModelRow]{
+		Coverage: s.models.Coverage,
+		Items:    append([]ChannelMonitorV2ModelRow(nil), s.models.Items...),
+	}, nil
 }
 func (s *channelMonitorV2RepoStub) GetMatrix(_ context.Context, _ ChannelMonitorV2Filter, _ ChannelMonitorV2Config, groupBy ChannelMonitorV2GroupBy, admin bool) (*ChannelMonitorV2Matrix, error) {
 	s.group, s.admin = groupBy, admin
@@ -612,7 +623,8 @@ func TestRedactChannelMonitorV2MetricKeepsRates(t *testing.T) {
 		InputTokens: 1, OutputTokens: 2, CacheCreationTokens: 3, CacheReadTokens: 4,
 		TokenCount: 10, RPM: 12, TPM: 34, ErrorRate: 0.1, SuccessRate: 0.9,
 		CacheRate: 0.5, CacheRateNumerator: 4, CacheRateDenominator: 8,
-		TTFT: ChannelMonitorV2Latency{SampleCount: 50, P50Ms: &p50},
+		OutputTPS: func() *float64 { value := 32.9; return &value }(),
+		TTFT:      ChannelMonitorV2Latency{SampleCount: 50, P50Ms: &p50},
 	}
 	upstream := int64(3)
 	m.UpstreamAffectedRequests = &upstream
@@ -626,13 +638,210 @@ func TestRedactChannelMonitorV2MetricKeepsRates(t *testing.T) {
 	require.InDelta(t, 0.1, m.ErrorRate, 0.0001)
 	require.InDelta(t, 12.0, m.RPM, 0.0001)
 	require.InDelta(t, 34.0, m.TPM, 0.0001)
+	require.NotNil(t, m.OutputTPS)
+	require.InDelta(t, 32.9, *m.OutputTPS, 0.0001)
 	require.NotNil(t, m.TTFT.P50Ms)
 	require.Equal(t, int64(100), *m.TTFT.P50Ms)
 
 	redactChannelMonitorV2Metric(&m, true)
 	require.Zero(t, m.RPM)
 	require.Zero(t, m.TPM)
+	require.NotNil(t, m.OutputTPS)
+	require.InDelta(t, 32.9, *m.OutputTPS, 0.0001)
 	require.InDelta(t, 0.1, m.ErrorRate, 0.0001)
+}
+
+func TestChannelMonitorV2NonAdminRedactsOutputTPSOnUnknownHealthOnly(t *testing.T) {
+	tpsPtr := func(v float64) *float64 { return &v }
+	metricWithTPS := func(tps float64) ChannelMonitorV2Metric {
+		return ChannelMonitorV2Metric{
+			RequestCount:    60,
+			SuccessRequests: 58,
+			ErrorRequests:   2,
+			RPM:             15,
+			TPM:             3000,
+			OutputTPS:       tpsPtr(tps),
+			ErrorRate:       0.03,
+			SuccessRate:     0.97,
+		}
+	}
+
+	t.Run("Snapshot and Trend", func(t *testing.T) {
+		for _, band := range []string{"unknown", "healthy", "warning", "critical"} {
+			repo := &channelMonitorV2RepoStub{
+				config: ChannelMonitorV2Config{Enabled: true},
+				snap: &ChannelMonitorV2Snapshot{
+					Metrics: metricWithTPS(45.5),
+					Health:  ChannelMonitorV2Health{Overall: band, ErrorRate: band},
+					Trend: []ChannelMonitorV2TrendPoint{
+						{Metrics: metricWithTPS(12.3), Health: ChannelMonitorV2Health{Overall: "unknown", ErrorRate: "unknown"}},
+						{Metrics: metricWithTPS(67.8), Health: ChannelMonitorV2Health{Overall: "healthy", ErrorRate: "healthy"}},
+						{Metrics: metricWithTPS(54.2), Health: ChannelMonitorV2Health{Overall: "warning", ErrorRate: "warning"}},
+						{Metrics: metricWithTPS(31.0), Health: ChannelMonitorV2Health{Overall: "critical", ErrorRate: "critical"}},
+					},
+				},
+			}
+			svc := NewChannelMonitorV2Service(repo)
+			svc.SetRuntimeReader(channelMonitorV2RuntimeStub{rt: ChannelMonitorRuntime{HideThroughput: true}})
+
+			userSnap, err := svc.Snapshot(context.Background(), ChannelMonitorV2Filter{}, false)
+			require.NoError(t, err)
+			require.Zero(t, userSnap.Metrics.RPM)
+			require.Zero(t, userSnap.Metrics.TPM)
+			if band == "unknown" {
+				require.Nil(t, userSnap.Metrics.OutputTPS)
+			} else {
+				require.NotNil(t, userSnap.Metrics.OutputTPS, "band=%s", band)
+				require.InDelta(t, 45.5, *userSnap.Metrics.OutputTPS, 0.0001)
+			}
+			require.Nil(t, userSnap.Trend[0].Metrics.OutputTPS)
+			require.Zero(t, userSnap.Trend[1].Metrics.RPM)
+			require.Zero(t, userSnap.Trend[1].Metrics.TPM)
+			require.NotNil(t, userSnap.Trend[1].Metrics.OutputTPS)
+			require.InDelta(t, 67.8, *userSnap.Trend[1].Metrics.OutputTPS, 0.0001)
+			require.NotNil(t, userSnap.Trend[2].Metrics.OutputTPS)
+			require.InDelta(t, 54.2, *userSnap.Trend[2].Metrics.OutputTPS, 0.0001)
+			require.NotNil(t, userSnap.Trend[3].Metrics.OutputTPS)
+			require.InDelta(t, 31.0, *userSnap.Trend[3].Metrics.OutputTPS, 0.0001)
+
+			adminSnap, err := svc.Snapshot(context.Background(), ChannelMonitorV2Filter{}, true)
+			require.NoError(t, err)
+			require.NotNil(t, adminSnap.Metrics.OutputTPS)
+			require.InDelta(t, 45.5, *adminSnap.Metrics.OutputTPS, 0.0001)
+			require.NotNil(t, adminSnap.Trend[0].Metrics.OutputTPS)
+			require.InDelta(t, 12.3, *adminSnap.Trend[0].Metrics.OutputTPS, 0.0001)
+		}
+	})
+
+	t.Run("Matrix rows and Buckets", func(t *testing.T) {
+		buildMatrix := func() *ChannelMonitorV2Matrix {
+			return &ChannelMonitorV2Matrix{
+				GroupBy: ChannelMonitorV2GroupByPlatformGroup,
+				Items: []ChannelMonitorV2MatrixRow{
+					{
+						Platform: "openai",
+						Metrics:  metricWithTPS(22.5),
+						Health:   ChannelMonitorV2Health{Overall: "unknown", ErrorRate: "unknown"},
+						Buckets: []ChannelMonitorV2TrendPoint{
+							{Metrics: metricWithTPS(22.5), Health: ChannelMonitorV2Health{Overall: "unknown", ErrorRate: "unknown"}},
+						},
+					},
+					{
+						Platform: "anthropic",
+						Metrics:  metricWithTPS(88.4),
+						Health:   ChannelMonitorV2Health{Overall: "healthy", ErrorRate: "healthy"},
+						Buckets: []ChannelMonitorV2TrendPoint{
+							{Metrics: metricWithTPS(19.1), Health: ChannelMonitorV2Health{Overall: "unknown", ErrorRate: "unknown"}},
+							{Metrics: metricWithTPS(90.2), Health: ChannelMonitorV2Health{Overall: "healthy", ErrorRate: "healthy"}},
+							{Metrics: metricWithTPS(75.0), Health: ChannelMonitorV2Health{Overall: "warning", ErrorRate: "warning"}},
+							{Metrics: metricWithTPS(41.3), Health: ChannelMonitorV2Health{Overall: "critical", ErrorRate: "critical"}},
+						},
+					},
+					{
+						Platform: "gemini",
+						Metrics:  metricWithTPS(64.0),
+						Health:   ChannelMonitorV2Health{Overall: "warning", ErrorRate: "warning"},
+					},
+					{
+						Platform: "grok",
+						Metrics:  metricWithTPS(33.3),
+						Health:   ChannelMonitorV2Health{Overall: "critical", ErrorRate: "critical"},
+					},
+				},
+			}
+		}
+
+		userRepo := &channelMonitorV2RepoStub{config: ChannelMonitorV2Config{Enabled: true}, matrix: buildMatrix()}
+		userSvc := NewChannelMonitorV2Service(userRepo)
+		userSvc.SetRuntimeReader(channelMonitorV2RuntimeStub{rt: ChannelMonitorRuntime{HideThroughput: true}})
+
+		userMatrix, err := userSvc.Matrix(context.Background(), ChannelMonitorV2Filter{}, ChannelMonitorV2GroupByPlatformGroup, false)
+		require.NoError(t, err)
+		require.Nil(t, userMatrix.Items[0].Metrics.OutputTPS)
+		require.Nil(t, userMatrix.Items[0].Buckets[0].Metrics.OutputTPS)
+
+		require.Zero(t, userMatrix.Items[1].Metrics.RPM)
+		require.Zero(t, userMatrix.Items[1].Metrics.TPM)
+		require.NotNil(t, userMatrix.Items[1].Metrics.OutputTPS)
+		require.InDelta(t, 88.4, *userMatrix.Items[1].Metrics.OutputTPS, 0.0001)
+		require.Nil(t, userMatrix.Items[1].Buckets[0].Metrics.OutputTPS)
+		require.Zero(t, userMatrix.Items[1].Buckets[1].Metrics.RPM)
+		require.Zero(t, userMatrix.Items[1].Buckets[1].Metrics.TPM)
+		require.NotNil(t, userMatrix.Items[1].Buckets[1].Metrics.OutputTPS)
+		require.InDelta(t, 90.2, *userMatrix.Items[1].Buckets[1].Metrics.OutputTPS, 0.0001)
+		require.NotNil(t, userMatrix.Items[1].Buckets[2].Metrics.OutputTPS)
+		require.InDelta(t, 75.0, *userMatrix.Items[1].Buckets[2].Metrics.OutputTPS, 0.0001)
+		require.NotNil(t, userMatrix.Items[1].Buckets[3].Metrics.OutputTPS)
+		require.InDelta(t, 41.3, *userMatrix.Items[1].Buckets[3].Metrics.OutputTPS, 0.0001)
+
+		require.NotNil(t, userMatrix.Items[2].Metrics.OutputTPS)
+		require.InDelta(t, 64.0, *userMatrix.Items[2].Metrics.OutputTPS, 0.0001)
+		require.NotNil(t, userMatrix.Items[3].Metrics.OutputTPS)
+		require.InDelta(t, 33.3, *userMatrix.Items[3].Metrics.OutputTPS, 0.0001)
+
+		adminRepo := &channelMonitorV2RepoStub{config: ChannelMonitorV2Config{Enabled: true}, matrix: buildMatrix()}
+		adminSvc := NewChannelMonitorV2Service(adminRepo)
+		adminSvc.SetRuntimeReader(channelMonitorV2RuntimeStub{rt: ChannelMonitorRuntime{HideThroughput: true}})
+
+		adminMatrix, err := adminSvc.Matrix(context.Background(), ChannelMonitorV2Filter{}, ChannelMonitorV2GroupByPlatformGroup, true)
+		require.NoError(t, err)
+		require.NotNil(t, adminMatrix.Items[0].Metrics.OutputTPS)
+		require.InDelta(t, 22.5, *adminMatrix.Items[0].Metrics.OutputTPS, 0.0001)
+		require.NotNil(t, adminMatrix.Items[0].Buckets[0].Metrics.OutputTPS)
+		require.InDelta(t, 22.5, *adminMatrix.Items[0].Buckets[0].Metrics.OutputTPS, 0.0001)
+		require.NotNil(t, adminMatrix.Items[1].Buckets[0].Metrics.OutputTPS)
+		require.InDelta(t, 19.1, *adminMatrix.Items[1].Buckets[0].Metrics.OutputTPS, 0.0001)
+	})
+
+	t.Run("Models", func(t *testing.T) {
+		repo := &channelMonitorV2RepoStub{
+			config: ChannelMonitorV2Config{Enabled: true},
+			models: &ChannelMonitorV2List[ChannelMonitorV2ModelRow]{
+				Items: []ChannelMonitorV2ModelRow{
+					{Platform: "openai", Model: "gpt-5-mini", Metrics: metricWithTPS(18.0), Health: ChannelMonitorV2Health{Overall: "unknown", ErrorRate: "unknown"}},
+					{Platform: "openai", Model: "gpt-5", Metrics: metricWithTPS(95.5), Health: ChannelMonitorV2Health{Overall: "healthy", ErrorRate: "healthy"}},
+					{Platform: "anthropic", Model: "claude-sonnet-4", Metrics: metricWithTPS(72.1), Health: ChannelMonitorV2Health{Overall: "warning", ErrorRate: "warning"}},
+					{Platform: "grok", Model: "grok-4", Metrics: metricWithTPS(40.0), Health: ChannelMonitorV2Health{Overall: "critical", ErrorRate: "critical"}},
+				},
+			},
+		}
+		svc := NewChannelMonitorV2Service(repo)
+		svc.SetRuntimeReader(channelMonitorV2RuntimeStub{rt: ChannelMonitorRuntime{HideThroughput: true}})
+
+		userModels, err := svc.Models(context.Background(), ChannelMonitorV2Filter{}, false)
+		require.NoError(t, err)
+		require.Nil(t, userModels.Items[0].Metrics.OutputTPS)
+		require.Zero(t, userModels.Items[1].Metrics.RPM)
+		require.Zero(t, userModels.Items[1].Metrics.TPM)
+		require.NotNil(t, userModels.Items[1].Metrics.OutputTPS)
+		require.InDelta(t, 95.5, *userModels.Items[1].Metrics.OutputTPS, 0.0001)
+		require.NotNil(t, userModels.Items[2].Metrics.OutputTPS)
+		require.InDelta(t, 72.1, *userModels.Items[2].Metrics.OutputTPS, 0.0001)
+		require.NotNil(t, userModels.Items[3].Metrics.OutputTPS)
+		require.InDelta(t, 40.0, *userModels.Items[3].Metrics.OutputTPS, 0.0001)
+
+		adminModels, err := svc.Models(context.Background(), ChannelMonitorV2Filter{}, true)
+		require.NoError(t, err)
+		require.NotNil(t, adminModels.Items[0].Metrics.OutputTPS)
+		require.InDelta(t, 18.0, *adminModels.Items[0].Metrics.OutputTPS, 0.0001)
+	})
+}
+
+func TestRedactChannelMonitorV2MetricPreservesOutputTPSWhenThroughputHidden(t *testing.T) {
+	value := 18.5
+	m := ChannelMonitorV2Metric{RPM: 12, TPM: 34, OutputTPS: &value}
+
+	redactChannelMonitorV2Metric(&m, false)
+	require.NotNil(t, m.OutputTPS)
+	require.InDelta(t, 18.5, *m.OutputTPS, 0.0001)
+	require.InDelta(t, 12.0, m.RPM, 0.0001)
+	require.InDelta(t, 34.0, m.TPM, 0.0001)
+
+	redactChannelMonitorV2Metric(&m, true)
+	require.NotNil(t, m.OutputTPS)
+	require.InDelta(t, 18.5, *m.OutputTPS, 0.0001)
+	require.Zero(t, m.RPM)
+	require.Zero(t, m.TPM)
 }
 
 func TestChannelMonitorV2HealthTTFTAtTargetIsHealthy(t *testing.T) {
