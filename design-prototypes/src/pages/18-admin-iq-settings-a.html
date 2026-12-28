@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<!--META {"active":"monitor","role":"admin","title":"智商检测","sub":"检测配置 · 方案 A 主从布局（左：分组目录 / 右：三题型独立设置）"} -->
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8" />
+<title>Sub2API Admin · 智商检测配置 · 方案 A</title>
+<link rel="stylesheet" href="assets/proto.css" />
+<link rel="stylesheet" href="assets/shell.css" />
+<style>
+  .demo-strip { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:9px 12px; background:var(--surface-2); border:1px solid var(--border); border-radius:var(--r-lg); }
+  .demo-strip .label { font-size:11px; color:var(--text-3); font-weight:700; letter-spacing:.04em; }
+  .demo-strip .spacer { flex:1; }
+  .page-tabs { display:flex; gap:22px; border-bottom:1px solid var(--border); }
+  .page-tabs button { position:relative; padding:0 0 11px; font-size:13.5px; font-weight:650; color:var(--text-3); }
+  .page-tabs button.on { color:var(--p-700); }
+  .page-tabs button.on::after { content:""; position:absolute; left:0; right:0; bottom:-1px; height:2px; border-radius:2px; background:var(--p-500); }
+  [data-theme="dark"] .page-tabs button.on { color:var(--p-300); }
+
+  /* sticky save bar */
+  .savebar { position:sticky; top:64px; z-index:20; display:flex; align-items:center; gap:12px; flex-wrap:wrap; padding:10px 14px; border:1px solid var(--border); border-radius:var(--r-lg); background:color-mix(in srgb, var(--surface) 92%, transparent); backdrop-filter:blur(8px); box-shadow:var(--sh-xs); }
+  .savebar .ttl { font-size:13.5px; font-weight:700; color:var(--text); }
+  .savebar .spacer { flex:1; }
+  .dirty { display:inline-flex; align-items:center; gap:6px; height:22px; padding:0 9px; border-radius:999px; background:var(--warn-50); color:var(--warn-600); font-size:11.5px; font-weight:700; }
+  .dirty::before { content:""; width:6px; height:6px; border-radius:50%; background:var(--warn-500); }
+  .subnav { display:inline-flex; gap:2px; padding:3px; border:1px solid var(--border); border-radius:10px; background:var(--surface-3); }
+  .subnav button { height:28px; padding:0 12px; border-radius:7px; font-size:12.5px; font-weight:650; color:var(--text-2); }
+  .subnav button.on { background:var(--surface); color:var(--text); box-shadow:var(--sh-xs); }
+  .subnav button .n { margin-left:5px; font-size:10.5px; color:var(--text-3); font-variant-numeric:tabular-nums; }
+  .view { display:none; } .view.on { display:block; }
+
+  /* master detail */
+  .md { display:grid; grid-template-columns:340px minmax(0,1fr); gap:16px; align-items:start; }
+  .dir { position:sticky; top:126px; display:flex; flex-direction:column; max-height:calc(100vh - 146px); overflow:hidden; }
+  .dir-hd { padding:12px 12px 10px; border-bottom:1px solid var(--border); display:grid; gap:9px; }
+  .dir-hd .search { height:34px; }
+  .plats { display:flex; gap:5px; flex-wrap:wrap; }
+  .plats button { height:24px; padding:0 8px; border-radius:7px; border:1px solid var(--border); background:var(--surface); color:var(--text-2); font-size:11px; font-weight:650; }
+  .plats button.on { background:var(--p-50); border-color:rgba(20,184,166,.4); color:var(--p-700); }
+  .dir-meta { display:flex; align-items:center; justify-content:space-between; font-size:11.5px; color:var(--text-3); }
+  .dir-meta label { display:inline-flex; align-items:center; gap:6px; cursor:pointer; color:var(--text-2); font-weight:600; }
+  .dir-list { overflow:auto; padding:6px; }
+  .g-row { display:grid; grid-template-columns:18px minmax(0,1fr); gap:9px; padding:9px 8px; border-radius:var(--r-sm); cursor:pointer; border:1px solid transparent; }
+  .g-row:hover { background:var(--surface-2); }
+  .g-row.on { background:var(--p-50); border-color:rgba(20,184,166,.32); }
+  [data-theme="dark"] .g-row.on { background:rgba(20,184,166,.10); }
+  .g-row input { accent-color:var(--p-500); margin-top:3px; }
+  .g-row .nm { display:flex; align-items:center; gap:6px; font-size:12.5px; font-weight:700; color:var(--text); min-width:0; }
+  .g-row .nm span.t { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .g-row .sub { margin-top:2px; font-size:11px; color:var(--text-3); }
+  .g-row.off .nm { color:var(--text-2); font-weight:600; }
+  .bdots { display:flex; gap:4px; margin-top:6px; flex-wrap:wrap; }
+  .bdot { display:inline-flex; align-items:center; gap:4px; height:20px; padding:0 6px; border-radius:6px; font-size:10.5px; font-weight:700; background:var(--surface-3); color:var(--text-3); font-variant-numeric:tabular-nums; white-space:nowrap; }
+  .bdot.on { background:var(--p-50); color:var(--p-700); }
+  .bdot.man { background:var(--info-50); color:var(--info-600); }
+  [data-theme="dark"] .bdot.on { background:rgba(20,184,166,.14); color:var(--p-300); }
+  .resv { font-size:10px; font-weight:700; color:var(--warn-600); background:var(--warn-50); padding:1px 5px; border-radius:5px; }
+  .batch { margin:0 6px 6px; padding:10px; border-radius:var(--r-md); border:1px solid rgba(20,184,166,.35); background:var(--p-50); display:grid; gap:8px; font-size:12px; }
+  [data-theme="dark"] .batch { background:rgba(20,184,166,.10); }
+  .batch .row1 { display:flex; justify-content:space-between; align-items:center; font-weight:700; color:var(--p-700); }
+  .batch select { height:30px; border:1px solid var(--border-strong); border-radius:8px; background:var(--surface); color:var(--text); padding:0 8px; font:inherit; font-size:12px; }
+
+  /* detail */
+  .det-hd { display:flex; align-items:flex-start; gap:14px; flex-wrap:wrap; padding:16px 18px; }
+  .det-hd h3 { font-size:16px; }
+  .det-hd .meta { margin-top:4px; display:flex; gap:8px; flex-wrap:wrap; align-items:center; font-size:12px; color:var(--text-2); }
+  .det-hd .spacer { flex:1; }
+  .grp-opts { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); border-top:1px solid var(--border); }
+  .grp-opt { padding:12px 18px; border-right:1px solid var(--border); display:flex; align-items:center; justify-content:space-between; gap:10px; }
+  .grp-opt:last-child { border-right:0; }
+  .grp-opt b { display:block; font-size:12.5px; color:var(--text); } .grp-opt span.h { display:block; margin-top:2px; font-size:11px; color:var(--text-3); }
+  .grp-opt .h { white-space:nowrap; }
+  .grp-opt select { height:32px; min-width:150px; max-width:200px; white-space:nowrap; border:1px solid var(--border-strong); border-radius:8px; background:var(--surface); color:var(--text); padding:0 8px; font:inherit; font-size:12px; }
+  .sw { width:38px; height:22px; border-radius:999px; background:var(--border-strong); position:relative; flex:0 0 auto; transition:background .15s; }
+  .sw::after { content:""; position:absolute; width:18px; height:18px; top:2px; left:2px; border-radius:50%; background:#fff; box-shadow:var(--sh-xs); transition:transform .16s; }
+  .sw.on { background:var(--p-500); } .sw.on::after { transform:translateX(16px); }
+  .sw[disabled] { opacity:.45; cursor:not-allowed; }
+
+  .bcards { display:grid; gap:12px; margin-top:12px; }
+  .bcard { border:1px solid var(--border); border-radius:var(--r-lg); background:var(--surface); box-shadow:var(--sh-xs); overflow:hidden; }
+  .bcard.off { background:var(--surface-2); box-shadow:none; }
+  .bc-hd { display:flex; align-items:center; gap:12px; padding:13px 16px; }
+  .bc-ic { width:32px; height:32px; border-radius:9px; display:grid; place-items:center; background:var(--p-50); color:var(--p-700); flex:0 0 auto; }
+  .bcard.off .bc-ic { background:var(--surface-3); color:var(--text-3); }
+  .bc-hd h4 { font-size:13.5px; } .bc-hd p { margin-top:2px; font-size:11.5px; color:var(--text-3); }
+  .bc-hd .spacer { flex:1; }
+  .bc-sum { font-size:11.5px; color:var(--text-2); font-variant-numeric:tabular-nums; text-align:right; }
+  .bc-bd { border-top:1px solid var(--border); padding:14px 16px; display:grid; grid-template-columns:120px minmax(0,1fr); gap:14px 16px; align-items:start; }
+  .bc-bd .lbl { font-size:12px; font-weight:650; color:var(--text-2); padding-top:6px; }
+  .bc-bd .lbl small { display:block; font-weight:500; color:var(--text-3); font-size:11px; margin-top:2px; }
+  .bc-ft { border-top:1px dashed var(--border); padding:9px 16px; display:flex; align-items:center; gap:10px; font-size:11.5px; color:var(--text-3); }
+  .bc-ft .spacer { flex:1; }
+  .seg-s { display:inline-flex; flex-wrap:wrap; gap:4px; }
+  .seg-s button { height:28px; min-width:44px; padding:0 9px; border-radius:7px; border:1px solid var(--border); background:var(--surface); color:var(--text-2); font-size:12px; font-weight:650; font-variant-numeric:tabular-nums; }
+  .seg-s button:hover { border-color:var(--border-strong); color:var(--text); }
+  .seg-s button.on { border-color:var(--p-500); background:var(--p-50); color:var(--p-700); }
+  [data-theme="dark"] .seg-s button.on { background:rgba(20,184,166,.14); color:var(--p-300); }
+  .seg-s button.man.on { border-color:var(--info-500); background:var(--info-50); color:var(--info-600); }
+
+  .mpick { position:relative; }
+  .mchips { display:flex; flex-wrap:wrap; gap:6px; align-items:center; min-height:34px; padding:4px; border:1px solid var(--border-strong); border-radius:var(--r-md); background:var(--surface); cursor:text; }
+  .mchip { display:inline-flex; align-items:center; gap:5px; height:24px; padding:0 4px 0 8px; border-radius:6px; background:var(--surface-3); color:var(--text); font-family:var(--font-mono, ui-monospace, Menlo, monospace); font-size:11.5px; }
+  .mchip button { width:18px; height:18px; border-radius:4px; color:var(--text-3); }
+  .mchip button:hover { background:var(--border); color:var(--text); }
+  .mchip.warn { background:var(--warn-50); color:var(--warn-600); }
+  .madd { height:24px; padding:0 8px; border-radius:6px; color:var(--p-700); font-size:11.5px; font-weight:700; }
+  .madd:hover { background:var(--p-50); }
+  .mph { font-size:11.5px; color:var(--text-3); padding:0 4px; }
+  .mpop { position:absolute; z-index:30; left:0; right:0; top:calc(100% + 4px); border:1px solid var(--border); border-radius:var(--r-md); background:var(--surface); box-shadow:var(--sh-lg); padding:8px; }
+  .mpop input[type=text] { width:100%; height:30px; border:1px solid var(--border-strong); border-radius:7px; padding:0 9px; background:var(--surface); color:var(--text); font:inherit; font-size:12px; }
+  .mpop .opts { margin-top:6px; max-height:180px; overflow:auto; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:2px; }
+  .mpop label { display:flex; align-items:center; gap:7px; padding:6px 7px; border-radius:6px; font-family:ui-monospace, Menlo, monospace; font-size:11.5px; cursor:pointer; }
+  .mpop label:hover { background:var(--surface-2); }
+  .mpop label em { margin-left:auto; font-style:normal; font-family:inherit; font-size:10px; color:var(--bad-600); }
+  .mpop .ft { margin-top:6px; padding-top:6px; border-top:1px solid var(--border); display:flex; gap:6px; align-items:center; font-size:11px; color:var(--text-3); }
+  .hint { font-size:11px; color:var(--text-3); margin-top:6px; line-height:1.45; }
+
+  /* global params */
+  .gp-grid { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:16px; align-items:start; }
+  .kv-row { display:flex; align-items:center; justify-content:space-between; gap:14px; padding:12px 16px; border-top:1px solid var(--border); }
+  .kv-row:first-child { border-top:0; }
+  .kv-row b { font-size:12.5px; } .kv-row p { margin-top:2px; font-size:11px; color:var(--text-3); }
+  .kv-row input[type=number] { width:90px; height:32px; border:1px solid var(--border-strong); border-radius:8px; padding:0 9px; background:var(--surface); color:var(--text); font:inherit; font-variant-numeric:tabular-nums; }
+  .toast { position:fixed; right:22px; bottom:22px; z-index:110; padding:10px 13px; border:1px solid var(--border); border-radius:10px; box-shadow:var(--sh-lg); background:var(--surface); color:var(--text); font-size:12px; }
+  @media (max-width:1180px) { .md { grid-template-columns:300px minmax(0,1fr); } .grp-opts { grid-template-columns:1fr; } .grp-opt { border-right:0; border-top:1px solid var(--border); } .grp-opt:first-child { border-top:0; } }
+  @media (max-width:900px) { .md { grid-template-columns:1fr; } .dir { position:static; max-height:none; } .dir-list { max-height:320px; } .bc-bd { grid-template-columns:1fr; } .bc-bd .lbl { padding-top:0; } .gp-grid { grid-template-columns:1fr; } }
+</style>
+</head>
+<body class="app">
+<!--#INCLUDE icons#-->
+<!--#SHELL#-->
+  <main class="page">
+    <div class="demo-strip">
+      <span class="label">原型 · 方案 A 主从布局</span>
+      <button class="btn btn-sm btn-secondary" data-toggle-theme><svg class="i i-14"><use href="#i-moon"/></svg><span>切换深色</span></button>
+      <a class="btn btn-sm btn-secondary" href="19-admin-iq-settings-b.html">看方案 B 矩阵布局 →</a>
+      <span class="spacer"></span><span class="xs muted">演示数据，改动不会保存</span>
+    </div>
+
+    <div class="page-tabs"><button>检测概览</button><button>降智隔离记录</button><button class="on">检测配置</button></div>
+
+    <div class="savebar">
+      <span class="ttl">检测配置</span>
+      <span class="dirty hide" id="dirty"></span>
+      <div class="subnav" id="subnav">
+        <button class="on" data-view="groups">分组策略<span class="n" id="enrolledN"></span></button>
+        <button data-view="global">全局参数</button>
+        <button data-view="quarantine">降智隔离</button>
+        <button data-view="public">用户公开</button>
+        <button data-view="docs">题目说明</button>
+      </div>
+      <span class="spacer"></span>
+      <button class="btn btn-sm btn-secondary" id="discard" disabled>放弃更改</button>
+      <button class="btn btn-sm btn-secondary" id="saveRun"><svg class="i i-14"><use href="#i-play"/></svg>保存并抽检</button>
+      <button class="btn btn-sm btn-primary" id="save" disabled><svg class="i i-14"><use href="#i-check"/></svg>保存配置</button>
+    </div>
+
+    <!-- 分组策略 -->
+    <section class="view on" id="view-groups">
+      <div class="md">
+        <div class="card dir">
+          <div class="dir-hd">
+            <div class="field search"><svg class="i i-14"><use href="#i-search"/></svg><input id="q" placeholder="搜索分组名称 / ID" /></div>
+            <div class="plats" id="plats"></div>
+            <div class="dir-meta"><span id="dirCount"></span><label><input type="checkbox" id="onlyOn" style="accent-color:var(--p-500)" />仅显示已纳入</label></div>
+          </div>
+          <div id="batch"></div>
+          <div class="dir-list" id="dirList"></div>
+        </div>
+        <div id="detail"></div>
+      </div>
+    </section>
+
+    <!-- 全局参数 -->
+    <section class="view" id="view-global">
+      <div class="gp-grid">
+        <div class="card">
+          <div class="card-hd"><div><h3>定时巡检</h3><div class="xs muted" style="margin-top:3px">总开关关闭时，所有分组只能手动抽检；各题型的频率在「分组策略」里设置。</div></div></div>
+          <div class="kv-row"><div><b>启用定时巡检</b><p>上次巡检 12/28 12:21 · 调度器每分钟检查到期的「分组 × 题型」</p></div><button class="sw on" data-sw></button></div>
+        </div>
+        <div class="card">
+          <div class="card-hd"><div><h3>各题型推理强度</h3><div class="xs muted" style="margin-top:3px">对支持的上游透传 reasoning_effort；不支持的平台自动忽略。</div></div></div>
+          <div id="efforts"></div>
+        </div>
+        <div class="card" style="grid-column:1/-1">
+          <div class="card-hd"><div><h3>模型指纹判定</h3><div class="xs muted" style="margin-top:3px">决定单个账号是否匹配，以及多账号轮巡时整组何时算正常。</div></div></div>
+          <div class="kv-row"><div><b>匹配方式</b><p>同家族：请求 gpt-6.3-astra，测出 gpt-6.2-astra 也算匹配；置信度按同家族候选概率之和计算。</p></div><div class="seg-s" data-single><button class="on">同家族匹配</button><button>精确型号匹配</button></div></div>
+          <div class="kv-row"><div><b>置信度阈值</b><p>单账号概率低于此值记为「置信度不足」，不会触发降智隔离。</p></div><span><input type="number" value="75" /> %</span></div>
+          <div class="kv-row"><div><b>整组通过率</b><p>没有确认降智的账号，并且匹配账号占比达到此值时，整组显示为正常（绿色）。</p></div><span><input type="number" value="80" /> %</span></div>
+          <div class="kv-row"><div><b>连续不匹配次数</b><p>同一账号连续多少次确认不匹配后，才移入降智分组。</p></div><span><input type="number" value="1" /> 次</span></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="view" id="view-quarantine"><div class="card"><div class="card-bd xs muted" style="padding:28px;text-align:center">降智隔离设置（降智分组、恢复分组、保底账号数、复检与自动回迁）沿用现有字段，仅从长页面中拆到此处，原型不展开。</div></div></section>
+    <section class="view" id="view-public"><div class="card"><div class="card-bd xs muted" style="padding:28px;text-align:center">用户公开总开关与 /monitor 入口；各分组是否公开在「分组策略」头部单独控制。</div></div></section>
+    <section class="view" id="view-docs"><div class="card"><div class="card-bd xs muted" style="padding:28px;text-align:center">三种题型的方法说明与题目原文预览，原型不展开。</div></div></section>
+  </main>
+  <div class="toast hide" id="toast"></div>
+  <!--#INCLUDE runtime#-->
+  <script>
+  const $ = (s, r = document) => r.querySelector(s);
+  const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const toast = (m) => { const el = $('#toast'); el.textContent = m; el.classList.remove('hide'); clearTimeout(window.__t); window.__t = setTimeout(() => el.classList.add('hide'), 2400); };
+
+  const IV = [0, 5, 15, 30, 60, 360, 720, 1440];
+  const ivShort = (m) => (m === 0 ? '手动' : m < 60 ? m + 'm' : m / 60 + 'h');
+  const ivLong = (m) => (m === 0 ? '仅手动' : m < 60 ? `每 ${m} 分钟` : `每 ${m / 60} 小时`);
+  const BENCH = [
+    { key: 'candy', name: '黑袋摸糖', short: '摸', icon: 'brain', desc: '抽屉原理逻辑题，唯一答案 21，耗时短、省额度' },
+    { key: 'pelican', name: '鹈鹕 SVG 动画', short: '鹈', icon: 'sparkles', desc: '离线 SVG 动画结构评分，单次约 2k–6k tokens，适合低频' },
+    { key: 'fp', name: '模型指纹', short: '纹', icon: 'cpu', desc: 'Dubias 数字序列指纹，验证上游真实模型' },
+  ];
+  const CAT = {
+    OpenAI: ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-sol', 'gpt-5.4'],
+    Anthropic: ['claude-sonnet-4.5', 'claude-opus-4.6', 'claude-haiku-4.5'],
+    Gemini: ['gemini-3.5-pro', 'gemini-3.5-flash'],
+  };
+  const NOT_FOUND = { 3: ['gpt-6.3-astra'] }; // plus 组部分账号 404
+  const b = (on, models, iv, extra = {}) => ({ on, models, iv, ...extra });
+  const initial = [
+    { id: 11, name: '不降智特惠', plat: 'OpenAI', rate: '0.05x', acc: 18, enrolled: true, visible: true, qg: 'OpenAI 降智特惠',
+      b: { candy: b(true, ['gpt-6.3-astra'], 60, { rounds: 1 }), pelican: b(false, [], 0), fp: b(true, ['gpt-6.3-astra', 'gpt-6.2-sol'], 5, { mode: 'patrol' }) } },
+    { id: 12, name: 'pro', plat: 'OpenAI', rate: '0.30x', acc: 100, enrolled: true, visible: true, qg: 'OpenAI 降智特惠',
+      b: { candy: b(false, [], 0, { rounds: 1 }), pelican: b(true, ['gpt-6.3-astra'], 720), fp: b(true, ['gpt-6.3-astra'], 30, { mode: 'patrol' }) } },
+    { id: 3, name: 'plus', plat: 'OpenAI', rate: '0.10x', acc: 4, enrolled: true, visible: true, qg: '继承全局',
+      b: { candy: b(true, ['gpt-6.2-sol'], 30, { rounds: 2 }), pelican: b(false, [], 0), fp: b(true, ['gpt-6.3-astra', 'gpt-6.2-sol'], 30, { mode: 'patrol' }) } },
+    { id: 21, name: 'Claude Pro 主力池', plat: 'Anthropic', rate: '0.80x', acc: 42, enrolled: true, visible: false, qg: 'Claude 降智隔离池',
+      b: { candy: b(true, ['claude-sonnet-4.5'], 15, { rounds: 1 }), pelican: b(true, ['claude-opus-4.6'], 1440), fp: b(true, ['claude-sonnet-4.5'], 15, { mode: 'patrol' }) } },
+    { id: 14, name: 'Codex 独享高优', plat: 'OpenAI', rate: '1.00x', acc: 12, enrolled: true, visible: false, qg: '继承全局',
+      b: { candy: b(false, [], 0, { rounds: 1 }), pelican: b(false, [], 0), fp: b(true, ['gpt-6.2-sol'], 60, { mode: 'sample' }) } },
+    { id: 31, name: 'Gemini 创作池', plat: 'Gemini', rate: '0.60x', acc: 9, enrolled: true, visible: false, qg: '继承全局',
+      b: { candy: b(true, ['gemini-3.5-pro'], 0, { rounds: 1 }), pelican: b(true, ['gemini-3.5-pro', 'gemini-3.5-flash'], 0), fp: b(false, [], 0, { mode: 'patrol' }) } },
+    { id: 15, name: 'OpenAI 标准按量', plat: 'OpenAI', rate: '0.20x', acc: 36, enrolled: false, visible: false, qg: '继承全局',
+      b: { candy: b(false, [], 0, { rounds: 1 }), pelican: b(false, [], 0), fp: b(false, [], 0, { mode: 'patrol' }) } },
+    { id: 16, name: 'OpenAI 降智特惠', plat: 'OpenAI', rate: '0.01x', acc: 7, enrolled: false, visible: false, qg: '—', reserved: true,
+      b: { candy: b(false, [], 0, { rounds: 1 }), pelican: b(false, [], 0), fp: b(false, [], 0, { mode: 'patrol' }) } },
+  ];
+  const clone = (x) => JSON.parse(JSON.stringify(x));
+  let groups = clone(initial);
+  const st = { sel: 11, plat: '全部', q: '', onlyOn: false, checked: new Set(), pop: null, popQ: '', efforts: { candy: 'medium', pelican: 'medium', fp: 'low' } };
+  const G = (id) => groups.find((g) => g.id === id);
+  const enrolled = (g) => g.enrolled && BENCH.some((x) => g.b[x.key].on);
+
+  function dirtyCount() { return groups.filter((g, i) => JSON.stringify(g) !== JSON.stringify(initial[i])).length; }
+  function renderDirty() {
+    const n = dirtyCount();
+    $('#dirty').classList.toggle('hide', !n); $('#dirty').textContent = `${n} 个分组有未保存更改`;
+    $('#save').disabled = !n; $('#discard').disabled = !n;
+    $('#enrolledN').textContent = `${groups.filter(enrolled).length}/${groups.length}`;
+  }
+  function dot(g, x) {
+    const s = g.b[x.key];
+    if (!g.enrolled || !s.on) return `<span class="bdot" title="${x.name}：未启用">${x.short} 关</span>`;
+    const m = s.models.length > 1 ? `×${s.models.length}` : '';
+    return `<span class="bdot ${s.iv === 0 ? 'man' : 'on'}" title="${x.name}：${ivLong(s.iv)} · ${s.models.join(', ') || '平台默认'}">${x.short} ${ivShort(s.iv)}${m}</span>`;
+  }
+  function renderDir() {
+    const plats = ['全部', ...new Set(groups.map((g) => g.plat))];
+    $('#plats').innerHTML = plats.map((p) => `<button class="${st.plat === p ? 'on' : ''}" data-plat="${p}">${p}<span class="muted" style="margin-left:4px">${p === '全部' ? groups.length : groups.filter((g) => g.plat === p).length}</span></button>`).join('');
+    const list = groups.filter((g) => (st.plat === '全部' || g.plat === st.plat) && (!st.onlyOn || enrolled(g)) && (!st.q || (g.name + g.id).toLowerCase().includes(st.q.toLowerCase())));
+    $('#dirCount').textContent = `已纳入 ${groups.filter(enrolled).length} / ${groups.length} 组`;
+    $('#dirList').innerHTML = list.map((g) => `
+      <div class="g-row ${st.sel === g.id ? 'on' : ''} ${enrolled(g) ? '' : 'off'}" data-g="${g.id}">
+        <input type="checkbox" data-check="${g.id}" ${st.checked.has(g.id) ? 'checked' : ''} ${g.reserved ? 'disabled' : ''} title="勾选用于批量应用" />
+        <div style="min-width:0">
+          <div class="nm"><span class="t">${esc(g.name)}</span>${g.reserved ? '<span class="resv">降智接收组</span>' : ''}<span class="muted mono" style="margin-left:auto;font-size:10.5px;font-weight:500">#${g.id}</span></div>
+          <div class="sub">${g.plat} · ${g.rate} · ${g.acc} 个账号</div>
+          <div class="bdots">${BENCH.map((x) => dot(g, x)).join('')}</div>
+        </div>
+      </div>`).join('') || '<div class="xs muted" style="padding:24px;text-align:center">没有匹配的分组</div>';
+    const n = st.checked.size;
+    $('#batch').innerHTML = n ? `<div class="batch">
+      <div class="row1"><span>已勾选 ${n} 个分组</span><button class="btn btn-sm btn-ghost" data-clear>取消勾选</button></div>
+      <div class="row gap-6" style="flex-wrap:wrap">将「${esc(G(st.sel).name)}」的
+        <select id="batchBench"><option value="all">全部题型</option>${BENCH.map((x) => `<option value="${x.key}">${x.name}</option>`).join('')}</select>
+        设置应用到已勾选分组</div>
+      <div class="row gap-6"><button class="btn btn-sm btn-primary" data-apply>应用</button><span class="xs muted">平台不同的分组只同步启用 / 频率，不同步模型</span></div>
+    </div>` : '';
+  }
+
+  function modelPicker(g, key) {
+    const s = g.b[key]; const cat = CAT[g.plat]; const nf = NOT_FOUND[g.id] || [];
+    const chips = s.models.map((m) => `<span class="mchip ${nf.includes(m) ? 'warn' : ''}" title="${nf.includes(m) ? '部分账号对该模型返回 404，这些账号会被自动跳过' : ''}">${esc(m)}<button data-rm="${key}|${esc(m)}" aria-label="移除 ${esc(m)}">×</button></span>`).join('');
+    const open = st.pop === key;
+    const opts = cat.filter((m) => !st.popQ || m.includes(st.popQ)).map((m) => `<label><input type="checkbox" data-tg="${key}|${m}" ${s.models.includes(m) ? 'checked' : ''} style="accent-color:var(--p-500)" />${m}${nf.includes(m) ? '<em>部分 404</em>' : ''}</label>`).join('');
+    return `<div class="mpick">
+      <div class="mchips" data-openpop="${key}">${chips || `<span class="mph">平台默认（${cat[0]}）</span>`}<button class="madd" data-openpop="${key}">+ 选择模型</button></div>
+      ${open ? `<div class="mpop"><input type="text" id="popQ" placeholder="搜索该分组可用模型，回车添加自定义名称" value="${esc(st.popQ)}" />
+        <div class="opts">${opts || '<span class="xs muted" style="padding:6px">无匹配，回车添加为自定义模型</span>'}</div>
+        <div class="ft"><button class="btn btn-sm btn-ghost" data-all="${key}">全选</button><button class="btn btn-sm btn-ghost" data-none="${key}">清空（用平台默认）</button><span style="margin-left:auto">来自该组账号可用模型</span><button class="btn btn-sm btn-secondary" data-closepop>完成</button></div></div>` : ''}
+    </div>`;
+  }
+  function cost(g, key) {
+    const s = g.b[key]; const n = Math.max(1, s.models.length);
+    if (key === 'fp') return s.mode === 'patrol' ? `每次 ${n} 个模型 × ${g.acc} 个账号 × 3 题 ≈ ${n * g.acc * 3} 次请求` : `每次 ${n} 个模型 × 1 个账号 × 3 题 = ${n * 3} 次请求`;
+    if (key === 'candy') return `每次 ${n} 个模型 × ${s.rounds} 轮 = ${n * s.rounds} 次请求`;
+    return `每次 ${n} 个模型 × 1 轮，单次约 2k–6k tokens`;
+  }
+  function bcard(g, x) {
+    const s = g.b[x.key]; const on = g.enrolled && s.on;
+    const sum = on ? `${ivLong(s.iv)} · ${s.models.length || 1} 个模型` : '未启用';
+    let extra = '';
+    if (x.key === 'candy') extra = `<div class="lbl">每次轮数<small>换不同账号重复作答</small></div><div class="seg-s" data-rounds>${[1, 2, 3, 4, 5].map((n) => `<button class="${s.rounds === n ? 'on' : ''}" data-v="${n}">${n} 轮</button>`).join('')}</div>`;
+    if (x.key === 'fp') extra = `<div class="lbl">检测方式</div><div><div class="seg-s" data-mode><button class="${s.mode === 'patrol' ? 'on' : ''}" data-v="patrol">组内账号轮巡</button><button class="${s.mode === 'sample' ? 'on' : ''}" data-v="sample">分组调度抽检</button></div><div class="hint">${s.mode === 'patrol' ? '逐个检测组内可调度账号（对该模型 404 的账号自动跳过），可定位到具体账号。' : '按调度优先级抽 1 个账号检测，消耗最少。'}</div></div>`;
+    return `<div class="bcard ${on ? '' : 'off'}" data-bench="${x.key}">
+      <div class="bc-hd"><div class="bc-ic"><svg class="i i-16"><use href="#i-${x.icon}"/></svg></div>
+        <div><h4>${x.name}</h4><p>${x.desc}</p></div><span class="spacer"></span>
+        <span class="bc-sum">${sum}</span>
+        <button class="sw ${on ? 'on' : ''}" data-ben="${x.key}" ${g.enrolled ? '' : 'disabled'} aria-label="启用${x.name}"></button></div>
+      ${on ? `<div class="bc-bd">
+        <div class="lbl">探测模型<small>可多选，每个模型单独出结果</small></div>${modelPicker(g, x.key)}
+        <div class="lbl">检测频率</div><div><div class="seg-s" data-iv>${IV.map((m) => `<button class="${m === 0 ? 'man' : ''} ${s.iv === m ? 'on' : ''}" data-v="${m}">${m === 0 ? '仅手动' : ivShort(m).replace('m', ' 分').replace('h', ' 小时')}</button>`).join('')}</div>${s.iv === 0 ? '<div class="hint">不参与定时巡检，只在手动「按配置抽检」时运行。</div>' : ''}</div>
+        ${extra}
+      </div>
+      <div class="bc-ft"><svg class="i i-14"><use href="#i-info"/></svg><span>${cost(g, x.key)}</span><span class="spacer"></span><span>推理强度 ${st.efforts[x.key]}（全局参数）</span><button class="btn btn-sm btn-ghost" data-runone="${x.key}"><svg class="i i-14"><use href="#i-play"/></svg>只抽检此题型</button></div>` : ''}
+    </div>`;
+  }
+  function renderDetail() {
+    const g = G(st.sel);
+    $('#detail').innerHTML = `
+      <div class="card">
+        <div class="det-hd"><div><h3>${esc(g.name)} <span class="muted mono" style="font-size:12px;font-weight:500">#${g.id}</span></h3>
+          <div class="meta"><span class="pill pill-neutral">${g.plat}</span><span>倍率 ${g.rate}</span><span>·</span><span>${g.acc} 个可测账号</span>${g.reserved ? '<span class="resv">降智接收组，不能作为检测目标</span>' : ''}</div></div>
+          <span class="spacer"></span>
+          <div class="row gap-8"><span class="sm" style="font-weight:650">纳入检测</span><button class="sw ${g.enrolled ? 'on' : ''}" data-enroll ${g.reserved ? 'disabled' : ''}></button></div>
+        </div>
+        <div class="grp-opts">
+          <div class="grp-opt"><div><b>向用户公开</b><span class="h">在 /monitor 显示此组检测结果</span></div><button class="sw ${g.visible ? 'on' : ''}" data-visible></button></div>
+          <div class="grp-opt"><div><b>指定降智分组</b><span class="h">不达标账号移入的分组</span></div><select data-qg>${['继承全局', 'OpenAI 降智特惠', 'Claude 降智隔离池'].map((o) => `<option ${g.qg === o ? 'selected' : ''}>${o}</option>`).join('')}</select></div>
+          <div class="grp-opt"><div><b>最近结果</b><span class="h">摸糖 正常 · 指纹 正常 96% · 12:21</span></div><a class="btn btn-sm btn-ghost">查看 ›</a></div>
+        </div>
+      </div>
+      ${g.enrolled ? '' : '<div class="card" style="margin-top:12px"><div class="card-bd xs muted" style="text-align:center;padding:18px">此分组未纳入检测。打开右上角「纳入检测」后可分别设置三种题型。</div></div>'}
+      <div class="bcards">${BENCH.map((x) => bcard(g, x)).join('')}</div>`;
+    const pq = $('#popQ'); if (pq) { pq.focus(); pq.setSelectionRange(pq.value.length, pq.value.length); }
+  }
+  function renderEfforts() {
+    $('#efforts').innerHTML = BENCH.map((x) => `<div class="kv-row"><div><b>${x.name}</b><p>${x.key === 'fp' ? '指纹只看数字序列分布，low 即可' : x.key === 'pelican' ? '越高越慢，作品质量也越高' : '影响推理链长度与正确率'}</p></div>
+      <div class="seg-s" data-effort="${x.key}">${['low', 'medium', 'high', 'xhigh', 'max'].map((e) => `<button class="${st.efforts[x.key] === e ? 'on' : ''}" data-v="${e}">${e}</button>`).join('')}</div></div>`).join('');
+  }
+  const render = () => { renderDir(); renderDetail(); renderDirty(); };
+
+  document.addEventListener('click', (e) => {
+    const t = e.target;
+    const nav = t.closest('[data-view]'); if (nav) { $$('#subnav button').forEach((x) => x.classList.toggle('on', x === nav)); $$('.view').forEach((v) => v.classList.toggle('on', v.id === 'view-' + nav.dataset.view)); return; }
+    const pl = t.closest('[data-plat]'); if (pl) { st.plat = pl.dataset.plat; return renderDir(); }
+    const ck = t.closest('[data-check]'); if (ck) { const id = +ck.dataset.check; ck.checked ? st.checked.add(id) : st.checked.delete(id); return renderDir(); }
+    if (t.closest('[data-clear]')) { st.checked.clear(); return renderDir(); }
+    if (t.closest('[data-apply]')) {
+      const src = G(st.sel); const which = $('#batchBench').value; let skipped = 0;
+      st.checked.forEach((id) => { if (id === src.id) return; const g = G(id); g.enrolled = true;
+        BENCH.filter((x) => which === 'all' || x.key === which).forEach((x) => { const s = clone(src.b[x.key]); if (g.plat !== src.plat) { s.models = []; skipped++; } g.b[x.key] = s; }); });
+      toast(`已应用到 ${st.checked.size} 个分组${skipped ? '（平台不同的分组未同步模型）' : ''}`); st.checked.clear(); return render();
+    }
+    const row = t.closest('[data-g]'); if (row) { st.sel = +row.dataset.g; st.pop = null; return render(); }
+    const g = G(st.sel);
+    if (t.closest('[data-enroll]') && !g.reserved) { g.enrolled = !g.enrolled; if (g.enrolled && !BENCH.some((x) => g.b[x.key].on)) { g.b.fp.on = true; g.b.fp.iv = 30; } return render(); }
+    if (t.closest('[data-visible]')) { g.visible = !g.visible; return render(); }
+    const ben = t.closest('[data-ben]'); if (ben && g.enrolled) { const s = g.b[ben.dataset.ben]; s.on = !s.on; if (s.on && s.iv === 0 && ben.dataset.ben !== 'pelican') s.iv = 30; return render(); }
+    const btn = t.closest('.seg-s button');
+    if (btn) {
+      const seg = btn.parentElement; const card = btn.closest('[data-bench]'); const v = btn.dataset.v;
+      if (seg.hasAttribute('data-single')) { $$('button', seg).forEach((x) => x.classList.toggle('on', x === btn)); return; }
+      if (seg.dataset.effort) { st.efforts[seg.dataset.effort] = v; renderEfforts(); return renderDetail(); }
+      const s = g.b[card.dataset.bench];
+      if (seg.hasAttribute('data-iv')) s.iv = +v; if (seg.hasAttribute('data-rounds')) s.rounds = +v; if (seg.hasAttribute('data-mode')) s.mode = v;
+      return render();
+    }
+    const op = t.closest('[data-openpop]'); if (op && !t.closest('[data-rm]')) { st.pop = op.dataset.openpop; st.popQ = ''; return renderDetail(); }
+    const rm = t.closest('[data-rm]'); if (rm) { const [k, m] = rm.dataset.rm.split('|'); g.b[k].models = g.b[k].models.filter((x) => x !== m); return render(); }
+    const tg = t.closest('[data-tg]'); if (tg) { const [k, m] = tg.dataset.tg.split('|'); const ms = g.b[k].models; g.b[k].models = ms.includes(m) ? ms.filter((x) => x !== m) : [...ms, m]; return render(); }
+    const all = t.closest('[data-all]'); if (all) { g.b[all.dataset.all].models = [...CAT[g.plat]]; return render(); }
+    const none = t.closest('[data-none]'); if (none) { g.b[none.dataset.none].models = []; return render(); }
+    if (t.closest('[data-closepop]')) { st.pop = null; return renderDetail(); }
+    const one = t.closest('[data-runone]'); if (one) return toast(`已发起「${g.name}」${BENCH.find((x) => x.key === one.dataset.runone).name}抽检`);
+    if (st.pop && !t.closest('.mpick')) { st.pop = null; renderDetail(); }
+    if (t.closest('[data-sw]')) t.closest('[data-sw]').classList.toggle('on');
+  });
+  document.addEventListener('input', (e) => {
+    if (e.target.id === 'q') { st.q = e.target.value; renderDir(); }
+    if (e.target.id === 'onlyOn') { st.onlyOn = e.target.checked; renderDir(); }
+    if (e.target.id === 'popQ') { st.popQ = e.target.value.trim(); renderDetail(); }
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.target.id === 'popQ' && e.key === 'Enter' && st.popQ) { const s = G(st.sel).b[st.pop]; if (!s.models.includes(st.popQ)) s.models.push(st.popQ); st.popQ = ''; render(); }
+    if (e.key === 'Escape' && st.pop) { st.pop = null; renderDetail(); }
+  });
+  $('#save').onclick = () => { initial.splice(0, initial.length, ...clone(groups)); render(); toast('配置已保存'); };
+  $('#discard').onclick = () => { groups = clone(initial); render(); toast('已放弃未保存的更改'); };
+  $('#saveRun').onclick = () => { $('#save').click(); toast('已保存，并按配置对已纳入分组发起抽检'); };
+  renderEfforts(); render();
+  </script>
+</body>
+</html>

@@ -38,6 +38,9 @@ export async function listIQDetectionPublicRuns(
   if (params.benchmark_type) {
     cleanParams.benchmark_type = params.benchmark_type
   }
+  if (params.model?.trim()) {
+    cleanParams.model = params.model.trim()
+  }
   const { data } = await apiClient.get<PaginatedResponse<IQDetectionPublicRun>>('/iq-detection/runs', {
     params: cleanParams,
     signal

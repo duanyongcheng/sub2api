@@ -29,6 +29,7 @@ type handlerIQRepoStub struct {
 	quarantineLogs   []service.IQDetectionQuarantineLog
 	quarantineTotal  int64
 	quarantineErr    error
+	lastRunFilter    service.IQDetectionRunFilter
 }
 
 func (r *handlerIQRepoStub) CountQuarantinedAccounts(context.Context) (int64, error) {
@@ -74,8 +75,28 @@ func (r *handlerIQRepoStub) UpdateConfig(_ context.Context, cfg service.IQDetect
 	return &c, nil
 }
 
-func (r *handlerIQRepoStub) ClaimScheduledWindow(_ context.Context, _ time.Time) (*service.IQDetectionConfig, bool, error) {
-	return nil, false, nil
+func (r *handlerIQRepoStub) ClaimScheduledTasks(_ context.Context, _ time.Time) (*service.IQDetectionConfig, []service.IQScheduledTask, error) {
+	return nil, nil, nil
+}
+
+func (r *handlerIQRepoStub) GetLatestRunsByGroupBenchmarkModel(_ context.Context, _ []int64) (map[int64]map[string]map[string]*service.IQDetectionRun, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make(map[int64]map[string]map[string]*service.IQDetectionRun)
+	for i := range r.runs {
+		cp := r.runs[i]
+		bt := service.NormalizeIQBenchmarkType(cp.BenchmarkType)
+		if out[cp.GroupID] == nil {
+			out[cp.GroupID] = make(map[string]map[string]*service.IQDetectionRun)
+		}
+		if out[cp.GroupID][bt] == nil {
+			out[cp.GroupID][bt] = make(map[string]*service.IQDetectionRun)
+		}
+		if _, ok := out[cp.GroupID][bt][cp.RequestedModel]; !ok {
+			out[cp.GroupID][bt][cp.RequestedModel] = &cp
+		}
+	}
+	return out, nil
 }
 
 func (r *handlerIQRepoStub) CreateRun(_ context.Context, run *service.IQDetectionRun) error {
@@ -120,9 +141,10 @@ func (r *handlerIQRepoStub) GetLatestRunsByGroupAndBenchmark(_ context.Context, 
 	return out, nil
 }
 
-func (r *handlerIQRepoStub) ListRuns(_ context.Context, _ service.IQDetectionRunFilter) ([]service.IQDetectionRun, int64, error) {
+func (r *handlerIQRepoStub) ListRuns(_ context.Context, filter service.IQDetectionRunFilter) ([]service.IQDetectionRun, int64, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.lastRunFilter = filter
 	cp := append([]service.IQDetectionRun(nil), r.runs...)
 	return cp, int64(len(cp)), nil
 }
@@ -894,4 +916,98 @@ func TestIQDetectionHandlerGroupModelsAndMultiModelRun(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	router.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusBadRequest, rec.Code)
+}
+
+func TestIQDetectionHandler_BenchmarkSettingsRoundTripAndOmission(t *testing.T) {
+	router, repo := setupIQDetectionTestRouter()
+	const path = "/api/v1/admin/iq-detection/config"
+	put := func(payload map[string]any) (int, map[string]any) {
+		t.Helper()
+		rec := doJSON(t, router, http.MethodPut, path, payload)
+		var result struct {
+			Data map[string]any `json:"data"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &result)
+		return rec.Code, result.Data
+	}
+	setting := func(data map[string]any, gid, bt string) map[string]any {
+		t.Helper()
+		settings, ok := data["group_benchmark_settings"].(map[string]any)
+		require.True(t, ok)
+		group, ok := settings[gid].(map[string]any)
+		require.True(t, ok, gid)
+		s, ok := group[bt].(map[string]any)
+		require.True(t, ok, bt)
+		return s
+	}
+
+	code, data := put(map[string]any{
+		"version": 1, "group_ids": []int64{11, 22},
+		"group_benchmark_settings": map[string]any{
+			"11": map[string]any{
+				"candy_logic":        map[string]any{"enabled": true, "models": []string{"gpt-a", "gpt-b"}, "interval_minutes": 30, "tests_per_group": 2},
+				"dubias_fingerprint": map[string]any{"enabled": true, "models": []string{"gpt-a"}, "interval_minutes": 15, "run_mode": "group_sample"},
+			},
+			"22": map[string]any{"pelican_svg": map[string]any{"enabled": true, "models": []string{}, "interval_minutes": 0}},
+		},
+		"benchmark_efforts":      map[string]string{"candy_logic": "high"},
+		"fingerprint_pass_ratio": 70,
+	})
+	require.Equal(t, http.StatusOK, code, data)
+	require.Equal(t, []any{"gpt-a", "gpt-b"}, setting(data, "11", "candy_logic")["models"])
+	require.Equal(t, float64(2), setting(data, "11", "candy_logic")["tests_per_group"])
+	require.Equal(t, false, setting(data, "11", "pelican_svg")["enabled"])
+	require.NotContains(t, setting(data, "11", "pelican_svg"), "tests_per_group")
+	require.Equal(t, "group_sample", setting(data, "11", "dubias_fingerprint")["run_mode"])
+	require.Equal(t, true, setting(data, "22", "pelican_svg")["enabled"])
+	require.Equal(t, map[string]any{"11": []any{"candy_logic", "dubias_fingerprint"}, "22": []any{"pelican_svg"}}, data["group_benchmarks"])
+	require.Equal(t, map[string]any{"11": float64(15), "22": float64(0)}, data["group_intervals"])
+	groupModels, ok := data["group_models"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "gpt-a", groupModels["11"])
+	require.Equal(t, map[string]any{"candy_logic": "high", "pelican_svg": "medium", "dubias_fingerprint": "medium"}, data["benchmark_efforts"])
+	require.Equal(t, float64(70), data["fingerprint_pass_ratio"])
+	require.Equal(t, map[string]any{}, data["group_benchmark_last_scheduled_at"])
+
+	// 旧客户端省略新字段：保留多模型设置、题型强度与整组通过率。
+	code, data = put(map[string]any{"version": 2, "enabled": true, "group_ids": []int64{11, 22}})
+	require.Equal(t, http.StatusOK, code, data)
+	require.Equal(t, []any{"gpt-a", "gpt-b"}, setting(data, "11", "candy_logic")["models"])
+	require.Equal(t, float64(30), setting(data, "11", "candy_logic")["interval_minutes"])
+	benchmarkEfforts, ok := data["benchmark_efforts"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "high", benchmarkEfforts["candy_logic"])
+	require.Equal(t, float64(70), data["fingerprint_pass_ratio"])
+	require.Equal(t, 70, repo.cfg.FingerprintPassRatio)
+
+	for _, payload := range []map[string]any{
+		{"version": 3, "group_ids": []int64{11}, "group_benchmark_settings": map[string]any{"11": map[string]any{
+			"candy_logic": map[string]any{"enabled": false}, "pelican_svg": map[string]any{"enabled": false}, "dubias_fingerprint": map[string]any{"enabled": false},
+		}}},
+		{"version": 3, "group_ids": []int64{11}, "group_benchmark_settings": map[string]any{"11": map[string]any{"candy_logic": map[string]any{"enabled": true, "interval_minutes": 7}}}},
+		{"version": 3, "group_ids": []int64{11}, "fingerprint_pass_ratio": 101},
+		{"version": 3, "group_ids": []int64{11}, "fingerprint_pass_ratio": nil},
+		{"version": 3, "group_ids": []int64{11}, "benchmark_efforts": map[string]string{"candy_logic": "ultra"}},
+	} {
+		code, _ := put(payload)
+		require.Equal(t, http.StatusBadRequest, code, payload)
+	}
+
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/admin/iq-detection/runs?benchmark_type=dubias_fingerprint&model=%20gpt-a%20", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "gpt-a", repo.lastRunFilter.Model)
+	require.Equal(t, "dubias_fingerprint", repo.lastRunFilter.BenchmarkType)
+
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/admin/iq-detection/overview", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	var overview struct {
+		Data struct {
+			Groups []map[string]any `json:"groups"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &overview))
+	require.NotEmpty(t, overview.Data.Groups)
+	require.Contains(t, overview.Data.Groups[0], "latest_runs_by_benchmark_model")
 }

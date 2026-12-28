@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { reactive } from 'vue'
+import { defineComponent, h, reactive } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import en from '@/i18n/locales/en'
@@ -22,7 +22,15 @@ import {
 } from '../user/useIQDetectionVisibility'
 import { isIQDetectionNotPublicError } from '../user/publicApi'
 import GroupVerificationLayers from '../user/GroupVerificationLayers.vue'
-import { describePublicRunResult, resolvePublicBenchmarks, resolvePublicRunScore } from '../user/publicMeta'
+import GroupVerificationPublicDrawer from '../user/GroupVerificationPublicDrawer.vue'
+import { useGroupVerifications } from '../user/useGroupVerifications'
+import {
+  describePublicRunResult,
+  publicFingerprintRates,
+  resolvePublicBenchmarks,
+  resolvePublicFingerprintModels,
+  resolvePublicRunScore
+} from '../user/publicMeta'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const read = (path: string) => readFileSync(resolve(here, path), 'utf8')
@@ -562,7 +570,7 @@ describe('public view helpers', () => {
     const slots = wrapper.findAll('[data-testid="fingerprint-slot"]')
     expect(slots).toHaveLength(18)
     expect(slots.slice(0, 16).every(slot => slot.classes().includes('bg-surface-3'))).toBe(true)
-    expect(slots[16].classes()).toContain('bg-amber-400')
+    expect(slots[16].classes()).toContain('bg-rose-500')
     expect(slots[17].classes()).toContain('bg-emerald-500')
     expect(wrapper.text()).toContain('每格 5 分钟')
     expect(wrapper.find('[data-testid="verification-iq"]').exists()).toBe(false)
@@ -574,6 +582,16 @@ describe('public view helpers', () => {
   })
 
   it('derives scores per benchmark and orders benchmarks canonically', () => {
+    const fpRun = candyRun({ benchmark_type: 'dubias_fingerprint', verdict: 'normal', fingerprint_pass_rate: 0.95, fingerprint_probability: 0.875 })
+    expect(resolvePublicRunScore(fpRun)).toBe(95)
+    expect(publicFingerprintRates(fpRun)).toEqual({ passRate: 0.95, confidence: 0.875 })
+    expect(publicFingerprintRates({ ...fpRun, fingerprint_pass_rate: undefined })).toEqual({ passRate: 2 / 3, confidence: 0.875 })
+    expect(publicFingerprintRates({ ...fpRun, verdict: 'error' })).toEqual({ passRate: null, confidence: null })
+    expect(describePublicRunResult(fpRun)).toEqual({ key: 'matched', params: { passRate: 95, confidence: 87.5 } })
+    expect(resolvePublicFingerprintModels({
+      benchmark_models: { dubias_fingerprint: ['b', ' a '] },
+      latest_runs_by_benchmark_model: { dubias_fingerprint: { c: fpRun, b: fpRun } }
+    })).toEqual(['b', 'a', 'c'])
     expect(resolvePublicRunScore(candyRun({ graded_count: 4, correct_count: 3 }))).toBe(75)
     expect(resolvePublicRunScore(candyRun({ graded_count: 0 }))).toBeNull()
     expect(resolvePublicRunScore(pelicanRun({ avg_score: null }))).toBe(88)
@@ -583,6 +601,68 @@ describe('public view helpers', () => {
         groups: [{ ...sampleOverview().groups[0] }]
       })
     ).toEqual(['candy_logic', 'pelican_svg'])
+  })
+
+  it('fetches fingerprint history per probe model and renders one strip per model with rates', async () => {
+    resetAll()
+    setIQDetectionVisibility(true)
+    const fp = (id: number, model: string, verdict: IQDetectionPublicRun['verdict'], completedAt: string, extra: Partial<IQDetectionPublicRun> = {}) =>
+      candyRun({
+        id, benchmark_type: 'dubias_fingerprint', requested_model: model, verdict, completed_at: completedAt,
+        fingerprint_probability: 0.9, fingerprint_pass_rate: 0.95, fingerprint_matched: verdict === 'normal', ...extra
+      })
+    publicApiMocks.getIQDetectionPublicOverview.mockResolvedValue({
+      ...sampleOverview(),
+      groups: [{
+        group_id: 10, group_name: 'Pool', platform: 'openai', health: 'normal', benchmark_types: ['dubias_fingerprint'],
+        benchmark_models: { dubias_fingerprint: ['gpt-5.4', 'gpt-5.5'] }, benchmark_intervals: { dubias_fingerprint: 15 },
+        latest_runs_by_benchmark: {}, latest_runs_by_benchmark_model: {}
+      }]
+    })
+    publicApiMocks.listIQDetectionPublicRuns.mockImplementation(async (params: { model?: string }) => ({
+      items: params.model === 'gpt-5.4'
+        ? [fp(2, 'gpt-5.4', 'degraded', '2026-11-20T07:00:05Z'), fp(1, 'gpt-5.4', 'normal', '2026-11-20T08:00:05Z')]
+        : [fp(3, 'gpt-5.5', 'error', '2026-11-20T08:30:05Z', { fingerprint_probability: undefined, fingerprint_pass_rate: undefined })],
+      total: 2, page: 1, page_size: 18, pages: 1
+    }))
+    let state!: ReturnType<typeof useGroupVerifications>
+    mount(defineComponent({ setup() { state = useGroupVerifications(); return () => h('div') } }))
+    await flushPromises()
+    await flushPromises()
+
+    for (const model of ['gpt-5.4', 'gpt-5.5']) {
+      expect(publicApiMocks.listIQDetectionPublicRuns).toHaveBeenCalledWith(
+        { group_id: 10, benchmark_type: 'dubias_fingerprint', page_size: 18, model }, expect.anything()
+      )
+    }
+    const verification = state.verifications.value[10]
+    expect(verification.models?.map((item) => [item.model, item.runs.map((run) => run.id)])).toEqual([
+      ['gpt-5.4', [1, 2]], ['gpt-5.5', [3]]
+    ])
+    expect(verification.runs.map((run) => run.id)).toEqual([3, 1, 2])
+
+    const wrapper = mount(GroupVerificationLayers, { props: { verification } })
+    const strips = wrapper.findAll('[data-testid="fingerprint-strip"]')
+    expect(strips).toHaveLength(2)
+    expect(wrapper.findAll('[data-testid="fingerprint-slot"]')).toHaveLength(36)
+    expect(strips[0].get('[data-testid="fingerprint-strip-model"]').text()).toBe('gpt-5.4')
+    expect(strips[0].get('[data-testid="fingerprint-strip-rates"]').text()).toBe('通过率 95% · 平均置信度 90%')
+    const slotsA = strips[0].findAll('[data-testid="fingerprint-slot"]')
+    expect(slotsA[17].classes()).toContain('bg-emerald-500')
+    expect(slotsA[16].classes()).toContain('bg-rose-500')
+    expect(strips[1].findAll('[data-testid="fingerprint-slot"]')[17].classes()).toContain('border-dashed')
+    expect(wrapper.text()).toContain('每格 15 分钟')
+    await slotsA[17].trigger('mouseenter')
+    expect(wrapper.get('[role="tooltip"]').text()).toContain('gpt-5.4')
+    expect(wrapper.get('[role="tooltip"]').text()).toContain('通过率 95%')
+
+    const drawer = mount(GroupVerificationPublicDrawer, {
+      props: { verification },
+      global: { stubs: { BaseDialog: { props: ['show', 'title'], template: '<div><slot /></div>' } } }
+    })
+    expect(drawer.findAll('[data-testid="verification-model-section"]')).toHaveLength(2)
+    expect(drawer.findAll('[data-testid="verification-run-rates"]')[0].text()).toBe('通过率 95% · 平均置信度 90%')
+    expect(drawer.text()).toContain('gpt-5.5')
   })
 
   it('supports fingerprint-only presentation for an embedded public monitor card', () => {

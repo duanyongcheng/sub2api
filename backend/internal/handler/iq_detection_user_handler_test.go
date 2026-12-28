@@ -37,8 +37,32 @@ func (r *iqUserRepoStub) UpdateConfig(_ context.Context, _ service.IQDetectionCo
 	panic("user handler must never update iq detection config")
 }
 
-func (r *iqUserRepoStub) ClaimScheduledWindow(_ context.Context, _ time.Time) (*service.IQDetectionConfig, bool, error) {
-	return nil, false, nil
+func (r *iqUserRepoStub) ClaimScheduledTasks(_ context.Context, _ time.Time) (*service.IQDetectionConfig, []service.IQScheduledTask, error) {
+	return nil, nil, nil
+}
+
+func (r *iqUserRepoStub) GetLatestRunsByGroupBenchmarkModel(_ context.Context, groupIDs []int64) (map[int64]map[string]map[string]*service.IQDetectionRun, error) {
+	wanted := map[int64]bool{}
+	for _, id := range groupIDs {
+		wanted[id] = true
+	}
+	out := map[int64]map[string]map[string]*service.IQDetectionRun{}
+	for i := range r.runs {
+		run := r.runs[i]
+		if !wanted[run.GroupID] {
+			continue
+		}
+		if out[run.GroupID] == nil {
+			out[run.GroupID] = map[string]map[string]*service.IQDetectionRun{}
+		}
+		if out[run.GroupID][run.BenchmarkType] == nil {
+			out[run.GroupID][run.BenchmarkType] = map[string]*service.IQDetectionRun{}
+		}
+		if _, ok := out[run.GroupID][run.BenchmarkType][run.RequestedModel]; !ok {
+			out[run.GroupID][run.BenchmarkType][run.RequestedModel] = &run
+		}
+	}
+	return out, nil
 }
 
 func (r *iqUserRepoStub) CreateRun(_ context.Context, _ *service.IQDetectionRun) error {
@@ -86,6 +110,9 @@ func (r *iqUserRepoStub) ListRuns(_ context.Context, filter service.IQDetectionR
 			continue
 		}
 		if filter.BenchmarkType != "" && run.BenchmarkType != filter.BenchmarkType {
+			continue
+		}
+		if filter.Model != "" && run.RequestedModel != filter.Model {
 			continue
 		}
 		out = append(out, run)
@@ -273,5 +300,43 @@ func assertIQUserBodyHasNoHiddenFields(t *testing.T, body string) {
 		"LEAK_", "leak-model", "777",
 	} {
 		require.False(t, strings.Contains(body, forbidden), "response leaked %q: %s", forbidden, body)
+	}
+}
+
+func TestIQDetectionUserHandler_ModelFilterAndMultiModelOverview(t *testing.T) {
+	r, repo, _ := newIQUserTestRouter(t, true)
+	rec, _ := doIQUserRequest(r, "/api/v1/iq-detection/runs?group_id=10&model=gpt-5.4")
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "gpt-5.4", repo.lastFilter.Model)
+	require.Equal(t, []int64{10}, repo.lastFilter.GroupIDs)
+
+	rec, body := doIQUserRequest(r, "/api/v1/iq-detection/runs?group_id=10&model=other")
+	require.Equal(t, http.StatusOK, rec.Code)
+	data, ok := body["data"].(map[string]any)
+	require.True(t, ok)
+	require.Empty(t, data["items"])
+
+	rec, body = doIQUserRequest(r, "/api/v1/iq-detection/overview")
+	require.Equal(t, http.StatusOK, rec.Code)
+	data, ok = body["data"].(map[string]any)
+	require.True(t, ok)
+	groups, ok := data["groups"].([]any)
+	require.True(t, ok)
+	require.Len(t, groups, 1)
+	g, ok := groups[0].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, map[string]any{
+		service.IQBenchmarkCandyLogic: []any{"gpt-5.4"},
+		service.IQBenchmarkPelicanSVG: []any{"gpt-5.4"},
+	}, g["benchmark_models"])
+	require.Contains(t, g, "benchmark_intervals")
+	byModel, ok := g["latest_runs_by_benchmark_model"].(map[string]any)
+	require.True(t, ok)
+	candy, ok := byModel[service.IQBenchmarkCandyLogic].(map[string]any)
+	require.True(t, ok)
+	require.Contains(t, candy, "gpt-5.4")
+	raw := rec.Body.String()
+	for _, forbidden := range []string{"LEAK_", "account_id", "error_message", "samples"} {
+		require.NotContains(t, raw, forbidden)
 	}
 }

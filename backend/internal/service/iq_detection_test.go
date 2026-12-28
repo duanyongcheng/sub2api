@@ -65,11 +65,16 @@ func (r *iqDetectionRepoMemoryStub) UpdateConfig(_ context.Context, cfg IQDetect
 	return &copied, nil
 }
 
-func (r *iqDetectionRepoMemoryStub) ClaimScheduledWindow(_ context.Context, now time.Time) (*IQDetectionConfig, bool, error) {
+func (r *iqDetectionRepoMemoryStub) ClaimScheduledTasks(_ context.Context, now time.Time) (*IQDetectionConfig, []IQScheduledTask, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.cfg.Enabled || r.claimed {
-		return nil, false, nil
+	if !r.cfg.Enabled {
+		return nil, nil, nil
+	}
+	tasks, last, _ := ComputeDueIQScheduledTasks(&r.cfg, now)
+	r.cfg.GroupBenchmarkLastScheduledAt = last
+	if len(tasks) == 0 {
+		return nil, nil, nil
 	}
 	r.claimed = true
 	r.cfg.LastScheduledAt = &now
@@ -77,7 +82,30 @@ func (r *iqDetectionRepoMemoryStub) ClaimScheduledWindow(_ context.Context, now 
 	copied.GroupIDs = append([]int64(nil), r.cfg.GroupIDs...)
 	copied.GroupModels = cloneIQGroupModels(r.cfg.GroupModels)
 	copied.GroupBenchmarks = cloneIQGroupBenchmarks(r.cfg.GroupBenchmarks)
-	return &copied, true, nil
+	return &copied, tasks, nil
+}
+
+func (r *iqDetectionRepoMemoryStub) GetLatestRunsByGroupBenchmarkModel(_ context.Context, groupIDs []int64) (map[int64]map[string]map[string]*IQDetectionRun, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make(map[int64]map[string]map[string]*IQDetectionRun)
+	for i := range r.runs {
+		run := r.runs[i]
+		if !containsInt64(groupIDs, run.GroupID) {
+			continue
+		}
+		bt := NormalizeIQBenchmarkType(run.BenchmarkType)
+		if out[run.GroupID] == nil {
+			out[run.GroupID] = map[string]map[string]*IQDetectionRun{}
+		}
+		if out[run.GroupID][bt] == nil {
+			out[run.GroupID][bt] = map[string]*IQDetectionRun{}
+		}
+		if _, exists := out[run.GroupID][bt][run.RequestedModel]; !exists {
+			out[run.GroupID][bt][run.RequestedModel] = &run
+		}
+	}
+	return out, nil
 }
 
 func (r *iqDetectionRepoMemoryStub) CreateRun(_ context.Context, run *IQDetectionRun) error {
@@ -161,6 +189,9 @@ func (r *iqDetectionRepoMemoryStub) ListRuns(_ context.Context, filter IQDetecti
 			continue
 		}
 		if filter.BenchmarkType != "" && NormalizeIQBenchmarkType(run.BenchmarkType) != filter.BenchmarkType {
+			continue
+		}
+		if filter.Model != "" && run.RequestedModel != filter.Model {
 			continue
 		}
 		filtered = append(filtered, run)

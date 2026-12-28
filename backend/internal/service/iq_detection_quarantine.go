@@ -283,10 +283,10 @@ func (s *IQDetectionService) quarantineAction(ctx context.Context, id int64, rec
 		}
 		run = &IQDetectionRun{GroupID: log.QuarantineGroupID, GroupName: log.QuarantineGroupName, Platform: log.Platform,
 			TriggerType: IQDetectionTriggerQuarantineRecheck, BenchmarkType: IQBenchmarkDubiasFingerprint, RunMode: iqAccountPatrol,
-			RequestedModel: model, ReasoningEffort: cfg.ReasoningEffort, StartedAt: time.Now()}
-		sample, _ := s.probeDubiasAccount(ctx, account, model, cfg.ReasoningEffort, cfg.FingerprintConfidenceThreshold, cfg.FingerprintMatchMode)
+			RequestedModel: model, ReasoningEffort: ResolveIQBenchmarkEffort(cfg, IQBenchmarkDubiasFingerprint, ""), StartedAt: time.Now()}
+		sample, _ := s.probeDubiasAccount(ctx, account, model, run.ReasoningEffort, cfg.FingerprintConfidenceThreshold, cfg.FingerprintMatchMode)
 		run.Samples = []IQDetectionSample{sample}
-		finishFingerprintRun(run)
+		finishFingerprintRun(run, cfg.FingerprintPassRatio)
 	}
 	moved, err := repo.ApplyIQQuarantineAction(ctx, log, version, run, func(account *Account) error { return validateOllamaCloudAccountModelPricingGate(s.pricing, account) })
 	if err != nil {

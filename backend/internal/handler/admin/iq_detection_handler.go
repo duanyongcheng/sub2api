@@ -104,23 +104,26 @@ func (f *iqConfigScalar[T]) UnmarshalJSON(data []byte) error {
 func (h *IQDetectionHandler) UpdateConfig(c *gin.Context) {
 	var req struct {
 		service.IQDetectionConfig
-		IntervalMinutesPtr               *int                   `json:"interval_minutes"`
-		LegacyIntervalHours              *int                   `json:"interval_hours"`
-		UserVisiblePtr                   *bool                  `json:"user_visible"`
-		GroupModelsPtr                   map[int64]string       `json:"group_models"`
-		GroupBenchmarksPtr               map[int64][]string     `json:"group_benchmarks"`
-		FingerprintMatchMode             iqConfigScalar[string] `json:"fingerprint_match_mode"`
-		FingerprintConfidenceThreshold   iqConfigScalar[int]    `json:"fingerprint_confidence_threshold"`
-		FingerprintFailStreak            iqConfigScalar[int]    `json:"fingerprint_fail_streak"`
-		QuarantineKeepSchedulable        iqConfigScalar[bool]   `json:"quarantine_keep_schedulable"`
-		QuarantineRecheckEnabled         iqConfigScalar[bool]   `json:"quarantine_recheck_enabled"`
-		QuarantineRecheckIntervalMinutes iqConfigScalar[int]    `json:"quarantine_recheck_interval_minutes"`
-		QuarantineRecheckRequiredPasses  iqConfigScalar[int]    `json:"quarantine_recheck_required_passes"`
-		AutoQuarantineEnabled            iqConfigScalar[bool]   `json:"auto_quarantine_enabled"`
-		QuarantineGroupID                dto.NullableInt64Field `json:"quarantine_group_id"`
-		RecoveryGroupID                  dto.NullableInt64Field `json:"recovery_group_id"`
-		QuarantineDurationMinutes        iqConfigScalar[int]    `json:"quarantine_duration_minutes"`
-		QuarantineMinAvailable           iqConfigScalar[int]    `json:"quarantine_min_available"`
+		IntervalMinutesPtr               *int                                                 `json:"interval_minutes"`
+		LegacyIntervalHours              *int                                                 `json:"interval_hours"`
+		UserVisiblePtr                   *bool                                                `json:"user_visible"`
+		GroupModelsPtr                   map[int64]string                                     `json:"group_models"`
+		GroupBenchmarksPtr               map[int64][]string                                   `json:"group_benchmarks"`
+		FingerprintMatchMode             iqConfigScalar[string]                               `json:"fingerprint_match_mode"`
+		FingerprintConfidenceThreshold   iqConfigScalar[int]                                  `json:"fingerprint_confidence_threshold"`
+		FingerprintFailStreak            iqConfigScalar[int]                                  `json:"fingerprint_fail_streak"`
+		QuarantineKeepSchedulable        iqConfigScalar[bool]                                 `json:"quarantine_keep_schedulable"`
+		QuarantineRecheckEnabled         iqConfigScalar[bool]                                 `json:"quarantine_recheck_enabled"`
+		QuarantineRecheckIntervalMinutes iqConfigScalar[int]                                  `json:"quarantine_recheck_interval_minutes"`
+		QuarantineRecheckRequiredPasses  iqConfigScalar[int]                                  `json:"quarantine_recheck_required_passes"`
+		AutoQuarantineEnabled            iqConfigScalar[bool]                                 `json:"auto_quarantine_enabled"`
+		QuarantineGroupID                dto.NullableInt64Field                               `json:"quarantine_group_id"`
+		RecoveryGroupID                  dto.NullableInt64Field                               `json:"recovery_group_id"`
+		QuarantineDurationMinutes        iqConfigScalar[int]                                  `json:"quarantine_duration_minutes"`
+		QuarantineMinAvailable           iqConfigScalar[int]                                  `json:"quarantine_min_available"`
+		GroupBenchmarkSettingsPtr        map[int64]map[string]service.IQGroupBenchmarkSetting `json:"group_benchmark_settings"`
+		BenchmarkEffortsPtr              map[string]string                                    `json:"benchmark_efforts"`
+		FingerprintPassRatio             iqConfigScalar[int]                                  `json:"fingerprint_pass_ratio"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, "invalid iq detection config payload")
@@ -214,6 +217,19 @@ func (h *IQDetectionHandler) UpdateConfig(c *gin.Context) {
 	input.QuarantineRecheckEnabled = boolValueOrDefault(req.QuarantineRecheckEnabled.value, cur.QuarantineRecheckEnabled)
 	input.QuarantineRecheckIntervalMinutes = intValueOrDefault(req.QuarantineRecheckIntervalMinutes.value, cur.QuarantineRecheckIntervalMinutes)
 	input.QuarantineRecheckRequiredPasses = intValueOrDefault(req.QuarantineRecheckRequiredPasses.value, cur.QuarantineRecheckRequiredPasses)
+	input.FingerprintPassRatio = intValueOrDefault(req.FingerprintPassRatio.value, cur.FingerprintPassRatio)
+	if req.BenchmarkEffortsPtr != nil {
+		input.BenchmarkEfforts = req.BenchmarkEffortsPtr
+	} else {
+		// 旧客户端省略时保留显式设置的题型强度；与旧全局强度相同的项视为回退值，跟随新的 reasoning_effort。
+		input.BenchmarkEfforts = make(map[string]string, len(cur.BenchmarkEfforts))
+		for bt, effort := range cur.BenchmarkEfforts {
+			if effort != "" && effort != cur.ReasoningEffort {
+				input.BenchmarkEfforts[bt] = effort
+			}
+		}
+	}
+	input.GroupBenchmarkLastScheduledAt = nil
 	switch {
 	case req.IntervalMinutesPtr != nil:
 		if *req.IntervalMinutesPtr <= 0 {
@@ -232,6 +248,13 @@ func (h *IQDetectionHandler) UpdateConfig(c *gin.Context) {
 	var actorID int64
 	if subject, ok := middleware.GetAuthSubjectFromContext(c); ok && subject.UserID > 0 {
 		actorID = subject.UserID
+	}
+
+	if req.GroupBenchmarkSettingsPtr != nil {
+		input.GroupBenchmarkSettings = req.GroupBenchmarkSettingsPtr
+	} else {
+		// 旧客户端省略 group_benchmark_settings：旧字段未变化的 (分组, 题型) 保留现有设置，否则按旧字段重新推导。
+		input.GroupBenchmarkSettings = service.MergeLegacyIQGroupBenchmarkSettings(cur, &input)
 	}
 
 	updated, err := h.svc.UpdateConfig(c.Request.Context(), input, input.Version, actorID)
@@ -282,6 +305,7 @@ func (h *IQDetectionHandler) ListRuns(c *gin.Context) {
 		GroupID:       groupID,
 		Verdict:       verdict,
 		BenchmarkType: benchmarkType,
+		Model:         strings.TrimSpace(c.Query("model")),
 		Page:          page,
 		PageSize:      pageSize,
 	})

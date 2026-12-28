@@ -31,14 +31,17 @@ const iqDetectionConfigColumns = `version, enabled, interval_minutes,
 	quarantine_duration_minutes, quarantine_min_available,
 	group_intervals, group_last_scheduled_at, group_fingerprint_modes, group_user_visible, group_quarantine_groups,
 	fingerprint_match_mode, fingerprint_confidence_threshold, fingerprint_fail_streak, quarantine_keep_schedulable,
-	quarantine_recheck_enabled, quarantine_recheck_interval_minutes, quarantine_recheck_required_passes`
+	quarantine_recheck_enabled, quarantine_recheck_interval_minutes, quarantine_recheck_required_passes,
+	COALESCE(group_benchmark_settings, '{}'::jsonb), COALESCE(group_benchmark_last_scheduled_at, '{}'::jsonb),
+	COALESCE(benchmark_efforts, '{}'::jsonb), fingerprint_pass_ratio`
 
 func scanIQDetectionConfig(row *sql.Row) (*service.IQDetectionConfig, error) {
 	var (
-		cfg                                      service.IQDetectionConfig
-		rawGroupModels                           []byte
-		rawGroupBenchmarks                       []byte
-		intervals, last, modes, visible, targets []byte
+		cfg                                       service.IQDetectionConfig
+		rawGroupModels                            []byte
+		rawGroupBenchmarks                        []byte
+		intervals, last, modes, visible, targets  []byte
+		benchmarkSettings, benchmarkLast, efforts []byte
 	)
 	err := row.Scan(
 		&cfg.Version,
@@ -64,6 +67,7 @@ func scanIQDetectionConfig(row *sql.Row) (*service.IQDetectionConfig, error) {
 		&intervals, &last, &modes, &visible, &targets,
 		&cfg.FingerprintMatchMode, &cfg.FingerprintConfidenceThreshold, &cfg.FingerprintFailStreak, &cfg.QuarantineKeepSchedulable,
 		&cfg.QuarantineRecheckEnabled, &cfg.QuarantineRecheckIntervalMinutes, &cfg.QuarantineRecheckRequiredPasses,
+		&benchmarkSettings, &benchmarkLast, &efforts, &cfg.FingerprintPassRatio,
 	)
 	if err != nil {
 		return nil, err
@@ -80,7 +84,13 @@ func scanIQDetectionConfig(row *sql.Row) (*service.IQDetectionConfig, error) {
 		{modes, &cfg.GroupFingerprintModes},
 		{visible, &cfg.GroupUserVisible},
 		{targets, &cfg.GroupQuarantineGroups},
+		{benchmarkSettings, &cfg.GroupBenchmarkSettings},
+		{benchmarkLast, &cfg.GroupBenchmarkLastScheduledAt},
+		{efforts, &cfg.BenchmarkEfforts},
 	} {
+		if len(field.data) == 0 {
+			continue
+		}
 		if err := json.Unmarshal(field.data, field.dest); err != nil {
 			return nil, fmt.Errorf("decode iq group settings: %w", err)
 		}
@@ -125,6 +135,9 @@ func (r *iqDetectionRepository) UpdateConfig(
 		if cfg.FingerprintConfidenceThreshold == 0 {
 			cfg.FingerprintConfidenceThreshold = 75
 		}
+		if cfg.FingerprintPassRatio == 0 {
+			cfg.FingerprintPassRatio = service.IQDetectionDefaultFingerprintPassRatio
+		}
 	}
 	if cfg.FingerprintFailStreak == 0 {
 		cfg.FingerprintFailStreak = 1
@@ -134,6 +147,14 @@ func (r *iqDetectionRepository) UpdateConfig(
 	}
 	if cfg.QuarantineRecheckRequiredPasses == 0 {
 		cfg.QuarantineRecheckRequiredPasses = 2
+	}
+	benchmarkSettingsBytes, err := marshalIQJSONObject(cfg.GroupBenchmarkSettings)
+	if err != nil {
+		return nil, fmt.Errorf("marshal iq group benchmark settings: %w", err)
+	}
+	benchmarkEffortsBytes, err := marshalIQJSONObject(cfg.BenchmarkEfforts)
+	if err != nil {
+		return nil, fmt.Errorf("marshal iq benchmark efforts: %w", err)
 	}
 	groupModelsBytes := marshalIQMap(cfg.GroupModels)
 	groupBenchmarksBytes := marshalIQMap(cfg.GroupBenchmarks)
@@ -176,6 +197,9 @@ func (r *iqDetectionRepository) UpdateConfig(
 		    quarantine_recheck_enabled = $28,
 		    quarantine_recheck_interval_minutes = $29,
 		    quarantine_recheck_required_passes = $30,
+		    group_benchmark_settings = $31,
+		    benchmark_efforts = $32,
+		    fingerprint_pass_ratio = $33,
 		    group_last_scheduled_at = CASE
 		        WHEN benchmark_types IS DISTINCT FROM $5::text[]
 		          OR group_benchmarks IS DISTINCT FROM $14::jsonb
@@ -208,6 +232,7 @@ func (r *iqDetectionRepository) UpdateConfig(
 		marshalIQMap(cfg.GroupIntervals), marshalIQMap(cfg.GroupFingerprintModes), marshalIQMap(cfg.GroupUserVisible), marshalIQMap(cfg.GroupQuarantineGroups),
 		cfg.FingerprintMatchMode, cfg.FingerprintConfidenceThreshold, cfg.FingerprintFailStreak, cfg.QuarantineKeepSchedulable,
 		cfg.QuarantineRecheckEnabled, cfg.QuarantineRecheckIntervalMinutes, cfg.QuarantineRecheckRequiredPasses,
+		benchmarkSettingsBytes, benchmarkEffortsBytes, cfg.FingerprintPassRatio,
 	)
 	updated, err := scanIQDetectionConfig(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -219,91 +244,64 @@ func (r *iqDetectionRepository) UpdateConfig(
 	return updated, nil
 }
 
-func (r *iqDetectionRepository) ClaimScheduledWindow(
+// ClaimScheduledTasks 在事务 + FOR UPDATE 内计算本轮到期的 (分组, 题型)，写回各 key 的调度时间与 last_scheduled_at。
+// 无到期任务时返回 nil 配置（仍会冻结无记录 key 的回退时间）。
+func (r *iqDetectionRepository) ClaimScheduledTasks(
 	ctx context.Context,
 	now time.Time,
-) (*service.IQDetectionConfig, bool, error) {
-	row := r.db.QueryRowContext(ctx, `
-		UPDATE iq_detection_config
-		SET last_scheduled_at = $1
-		WHERE id = 1
-		  AND enabled = TRUE AND group_intervals = '{}'::jsonb
-		  AND COALESCE(array_length(group_ids, 1), 0) > 0
-		  AND (
-		      last_scheduled_at IS NULL
-		      OR last_scheduled_at + (interval_minutes * INTERVAL '1 minute') <= $1
-		  )
-		RETURNING `+iqDetectionConfigColumns,
-		now.UTC(),
-	)
-	cfg, err := scanIQDetectionConfig(row)
-	if errors.Is(err, sql.ErrNoRows) {
-		return r.claimDueScheduledGroups(ctx, now.UTC())
-	}
-	if err != nil {
-		return nil, false, fmt.Errorf("claim iq detection scheduled window: %w", err)
-	}
-	return cfg, true, nil
-}
-
-func (r *iqDetectionRepository) claimDueScheduledGroups(ctx context.Context, now time.Time) (*service.IQDetectionConfig, bool, error) {
+) (*service.IQDetectionConfig, []service.IQScheduledTask, error) {
+	now = now.UTC()
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, fmt.Errorf("begin iq detection schedule claim: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 	cfg, err := scanIQDetectionConfig(tx.QueryRowContext(ctx, `SELECT `+iqDetectionConfigColumns+` FROM iq_detection_config
-		WHERE id = 1 AND enabled AND group_intervals <> '{}'::jsonb FOR UPDATE`))
+		WHERE id = 1 AND enabled = TRUE FOR UPDATE`))
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, false, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, false, err
+		return nil, nil, fmt.Errorf("lock iq detection config: %w", err)
 	}
-	due := dueIQGroups(cfg, now)
-	if len(due) == 0 {
-		return nil, false, nil
+	tasks, last, changed := service.ComputeDueIQScheduledTasks(cfg, now)
+	if !changed {
+		return nil, nil, nil
 	}
-	data, err := json.Marshal(cfg.GroupLastScheduledAt)
+	data, err := json.Marshal(last)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, fmt.Errorf("marshal iq benchmark schedule: %w", err)
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE iq_detection_config SET group_last_scheduled_at = $1, last_scheduled_at = $2 WHERE id = 1`, data, now); err != nil {
-		return nil, false, err
+	var scheduledAt any
+	if len(tasks) > 0 {
+		scheduledAt = now
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE iq_detection_config
+		SET group_benchmark_last_scheduled_at = $1,
+		    last_scheduled_at = COALESCE($2::timestamptz, last_scheduled_at)
+		WHERE id = 1`, data, scheduledAt); err != nil {
+		return nil, nil, fmt.Errorf("claim iq detection scheduled tasks: %w", err)
 	}
 	if err = tx.Commit(); err != nil {
-		return nil, false, err
+		return nil, nil, fmt.Errorf("commit iq detection schedule claim: %w", err)
+	}
+	if len(tasks) == 0 {
+		return nil, nil, nil
 	}
 	cfg.LastScheduledAt = &now
-	cfg.GroupIDs = due
-	return cfg, true, nil
+	cfg.GroupBenchmarkLastScheduledAt = last
+	return cfg, tasks, nil
 }
 
-func dueIQGroups(cfg *service.IQDetectionConfig, now time.Time) []int64 {
-	var due []int64
-	if cfg.GroupLastScheduledAt == nil {
-		cfg.GroupLastScheduledAt = map[int64]time.Time{}
+func marshalIQJSONObject(value any) ([]byte, error) {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return nil, err
 	}
-	for _, gid := range cfg.GroupIDs {
-		interval, ok := cfg.GroupIntervals[gid]
-		if !ok {
-			interval = cfg.IntervalMinutes
-		}
-		if interval <= 0 {
-			continue
-		}
-		last, ok := cfg.GroupLastScheduledAt[gid]
-		if !ok && cfg.LastScheduledAt != nil {
-			// Freeze the old global fallback before advancing it for faster groups.
-			last = *cfg.LastScheduledAt
-			cfg.GroupLastScheduledAt[gid] = last
-		}
-		if last.IsZero() || !last.Add(time.Duration(interval)*time.Minute).After(now) {
-			due = append(due, gid)
-			cfg.GroupLastScheduledAt[gid] = now
-		}
+	if string(data) == "null" {
+		return []byte("{}"), nil
 	}
-	return due
+	return data, nil
 }
 
 func unmarshalIQGroupModels(raw []byte) map[int64]string {
@@ -500,6 +498,54 @@ func (r *iqDetectionRepository) GetLatestRunsByGroupAndBenchmark(
 	return result, nil
 }
 
+// GetLatestRunsByGroupBenchmarkModel 按 (group_id, benchmark_type, requested_model) 取最新一条记录。
+func (r *iqDetectionRepository) GetLatestRunsByGroupBenchmarkModel(
+	ctx context.Context,
+	groupIDs []int64,
+) (map[int64]map[string]map[string]*service.IQDetectionRun, error) {
+	result := make(map[int64]map[string]map[string]*service.IQDetectionRun, len(groupIDs))
+	if len(groupIDs) == 0 {
+		return result, nil
+	}
+
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT DISTINCT ON (group_id, COALESCE(benchmark_type, 'candy_logic'), requested_model)
+			id, group_id, group_name, platform, trigger_type, COALESCE(benchmark_type, 'candy_logic'),
+			requested_model, reasoning_effort,
+			tests_count, graded_count, correct_count, avg_score, verdict,
+			avg_input_tokens, avg_output_tokens, avg_reasoning_tokens,
+			avg_latency_ms, avg_tps, response_model,
+			answer_preview, error_message, COALESCE(samples, '[]'::jsonb),
+			started_at, completed_at, created_at, run_mode
+		FROM iq_detection_runs
+		WHERE group_id = ANY($1)
+		ORDER BY group_id, COALESCE(benchmark_type, 'candy_logic'), requested_model, created_at DESC, id DESC`,
+		pq.Array(groupIDs),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query latest iq detection runs by model: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	for rows.Next() {
+		run, scanErr := scanIQDetectionRunRow(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		if result[run.GroupID] == nil {
+			result[run.GroupID] = make(map[string]map[string]*service.IQDetectionRun, 3)
+		}
+		if result[run.GroupID][run.BenchmarkType] == nil {
+			result[run.GroupID][run.BenchmarkType] = make(map[string]*service.IQDetectionRun, 1)
+		}
+		result[run.GroupID][run.BenchmarkType][run.RequestedModel] = &run
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate latest iq detection runs by model: %w", err)
+	}
+	return result, nil
+}
+
 func (r *iqDetectionRepository) ListRuns(
 	ctx context.Context,
 	filter service.IQDetectionRunFilter,
@@ -531,11 +577,13 @@ func (r *iqDetectionRepository) ListRuns(
 		  AND ($2::text = '' OR verdict = $2)
 		  AND ($3::text = '' OR COALESCE(benchmark_type, 'candy_logic') = $3)
 		  AND ($4::bigint[] IS NULL OR trigger_type <> 'quarantine_recheck')
-		  AND ($4::bigint[] IS NULL OR group_id = ANY($4))`,
+		  AND ($4::bigint[] IS NULL OR group_id = ANY($4))
+		  AND ($5::text = '' OR requested_model = $5)`,
 		filter.GroupID,
 		filter.Verdict,
 		filter.BenchmarkType,
 		groupScope,
+		filter.Model,
 	).Scan(&total)
 	if err != nil {
 		return nil, 0, fmt.Errorf("count iq detection runs: %w", err)
@@ -559,12 +607,14 @@ func (r *iqDetectionRepository) ListRuns(
 		  AND ($3::text = '' OR COALESCE(benchmark_type, 'candy_logic') = $3)
 		  AND ($4::bigint[] IS NULL OR trigger_type <> 'quarantine_recheck')
 		  AND ($4::bigint[] IS NULL OR group_id = ANY($4))
+		  AND ($5::text = '' OR requested_model = $5)
 		ORDER BY created_at DESC, id DESC
-		LIMIT $5 OFFSET $6`,
+		LIMIT $6 OFFSET $7`,
 		filter.GroupID,
 		filter.Verdict,
 		filter.BenchmarkType,
 		groupScope,
+		filter.Model,
 		pageSize,
 		offset,
 	)
@@ -597,7 +647,7 @@ func (r *iqDetectionRepository) PruneGroupRuns(ctx context.Context, groupID int6
 		    SELECT id FROM (
 		        SELECT id,
 		               ROW_NUMBER() OVER (
-		                   PARTITION BY COALESCE(benchmark_type, 'candy_logic')
+		                   PARTITION BY COALESCE(benchmark_type, 'candy_logic'), requested_model
 		                   ORDER BY created_at DESC, id DESC
 		               ) AS rn
 		        FROM iq_detection_runs

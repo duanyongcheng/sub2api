@@ -55,16 +55,18 @@ func TestDubiasGrading(t *testing.T) {
 		verdict                     string
 		score                       int
 		ok                          bool
+		runVerdict                  string
 	}{
-		{"gpt-5", "gpt-4", "scored", &high, IQVerdictNormal, 90, true},
-		{"gpt-5", "gpt-5", "partial", nil, IQVerdictWarning, 60, true},
-		{"gpt-5", "gpt-5", "scored", &low, IQVerdictWarning, 50, true},
-		{"gpt-5", "claude", "partial", nil, IQVerdictWarning, 0, false},
-		{"gpt-5", "claude", "scored", &low, IQVerdictWarning, 0, false},
-		{"gpt-5", "claude", "scored", &high, IQVerdictDegraded, 10, false},
-		{"unknown", "claude", "scored", &high, IQVerdictWarning, 0, false},
-		{"unknown", "", "not_model", nil, IQVerdictDegraded, 0, false},
-		{"gpt-5", "", "unscorable", nil, IQVerdictError, 0, false},
+		{"gpt-5", "gpt-4", "scored", &high, IQVerdictNormal, 90, true, IQVerdictNormal},
+		// 匹配但置信度不足的样本仍计入匹配率：单样本 100% ≥ 80% 且无 degraded → run normal。
+		{"gpt-5", "gpt-5", "partial", nil, IQVerdictWarning, 60, true, IQVerdictNormal},
+		{"gpt-5", "gpt-5", "scored", &low, IQVerdictWarning, 50, true, IQVerdictNormal},
+		{"gpt-5", "claude", "partial", nil, IQVerdictWarning, 0, false, IQVerdictWarning},
+		{"gpt-5", "claude", "scored", &low, IQVerdictWarning, 0, false, IQVerdictWarning},
+		{"gpt-5", "claude", "scored", &high, IQVerdictDegraded, 10, false, IQVerdictDegraded},
+		{"unknown", "claude", "scored", &high, IQVerdictWarning, 0, false, IQVerdictWarning},
+		{"unknown", "", "not_model", nil, IQVerdictDegraded, 0, false, IQVerdictDegraded},
+		{"gpt-5", "", "unscorable", nil, IQVerdictError, 0, false, IQVerdictError},
 	} {
 		sample := IQDetectionSample{FingerprintEval: &IQDetectionFingerprintEval{ExpectedModel: tc.model, MatchMode: "family", ConfidenceThreshold: 75}}
 		gradeFingerprint(&sample, &lmfpd.Analysis{Decision: tc.decision, Probability: tc.probability, Prediction: tc.prediction})
@@ -72,8 +74,8 @@ func TestDubiasGrading(t *testing.T) {
 		require.Equal(t, tc.score, sample.Score)
 		require.Equal(t, tc.verdict, sample.Verdict)
 		run := IQDetectionRun{Samples: []IQDetectionSample{sample}}
-		finishFingerprintRun(&run)
-		require.Equal(t, tc.verdict, run.Verdict)
+		finishFingerprintRun(&run, IQDetectionDefaultFingerprintPassRatio)
+		require.Equal(t, tc.runVerdict, run.Verdict)
 	}
 
 	sample := IQDetectionSample{FingerprintEval: &IQDetectionFingerprintEval{
@@ -145,9 +147,12 @@ func TestDubiasPatrolStreaksAndPublicScope(t *testing.T) {
 	require.Equal(t, iqAccountPatrol, overview.Groups[0].FingerprintMode)
 	requireIQDetectionNoHiddenFields(t, overview)
 	public := ToIQDetectionPublicRun(&run)
+	// warning 的 run 不视为匹配；预测取已评分样本多数，置信度为平均值，通过率 = 19/21。
 	require.False(t, *public.FingerprintMatched)
-	require.Empty(t, public.FingerprintPrediction)
-	require.Nil(t, public.FingerprintProbability)
+	require.Equal(t, "gpt-5.4", public.FingerprintPrediction)
+	require.InDelta(t, 0.9, *public.FingerprintProbability, 1e-9)
+	require.InDelta(t, 19.0/21.0, *public.FingerprintPassRate, 1e-9)
+	require.Equal(t, "scored", public.FingerprintDecision)
 	data, err := json.Marshal(public)
 	require.NoError(t, err)
 	require.NotContains(t, string(data), "quarantine")

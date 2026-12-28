@@ -25,7 +25,10 @@ export interface IQDetectionPublicRun {
   fingerprint_matched?: boolean
   fingerprint_prediction?: string
   fingerprint_family?: string
+  /** Average match confidence (0..1) over graded samples. */
   fingerprint_probability?: number
+  /** Share (0..1) of graded samples whose fingerprint matched. */
+  fingerprint_pass_rate?: number
   requested_model: string
   reasoning_effort: string
   tests_count: number
@@ -54,12 +57,28 @@ export interface IQDetectionPublicGroup {
   /** Worst verdict across enabled benchmarks; null until the group has a run. */
   health: IQDetectionVerdict | null
   latest_runs_by_benchmark: Partial<Record<string, IQDetectionPublicRun>>
+  /** Latest run per benchmark and requested model. */
+  latest_runs_by_benchmark_model?: Partial<Record<string, Record<string, IQDetectionPublicRun>>>
+  /** Resolved probe models for each enabled benchmark. */
+  benchmark_models?: Partial<Record<string, string[]>>
+  /** Schedule cadence (minutes) for each enabled benchmark. */
+  benchmark_intervals?: Partial<Record<string, number>>
+}
+
+export interface PublicFingerprintModelRuns {
+  model: string
+  /** Newest first, at most 18. */
+  runs: IQDetectionPublicRun[]
+  historyFailed?: boolean
 }
 
 export interface PublicGroupVerificationData {
   group: IQDetectionPublicGroup
   benchmarks: IQDetectionBenchmarkType[]
+  /** Fingerprint runs across all models, newest first. */
   runs: IQDetectionPublicRun[]
+  /** Fingerprint runs per probe model; absent on legacy payloads. */
+  models?: PublicFingerprintModelRuns[]
   historyFailed?: boolean
 }
 
@@ -77,6 +96,8 @@ export interface IQDetectionPublicOverview {
 export interface IQDetectionPublicRunListParams {
   group_id?: number
   benchmark_type?: IQDetectionBenchmarkType
+  /** Exact match on `requested_model`. */
+  model?: string
   page?: number
   page_size?: number
 }

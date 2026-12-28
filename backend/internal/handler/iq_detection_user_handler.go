@@ -70,7 +70,7 @@ func (h *IQDetectionUserHandler) GetOverview(c *gin.Context) {
 	response.Success(c, overview)
 }
 
-// ListRuns GET /api/v1/iq-detection/runs?group_id=&benchmark_type=&page=1&page_size=20
+// ListRuns GET /api/v1/iq-detection/runs?group_id=&benchmark_type=&model=&page=1&page_size=20
 func (h *IQDetectionUserHandler) ListRuns(c *gin.Context) {
 	if h.svc == nil {
 		response.ErrorFrom(c, service.ErrIQDetectionNotPublic)
@@ -103,6 +103,7 @@ func (h *IQDetectionUserHandler) ListRuns(c *gin.Context) {
 	items, total, err := h.svc.ListPublicRuns(c.Request.Context(), groups, service.IQDetectionRunFilter{
 		GroupID:       groupID,
 		BenchmarkType: strings.TrimSpace(c.Query("benchmark_type")),
+		Model:         strings.TrimSpace(c.Query("model")),
 		Page:          page,
 		PageSize:      pageSize,
 	})

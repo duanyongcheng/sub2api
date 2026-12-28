@@ -4,6 +4,22 @@ export type IQDetectionIntervalMinutes = 5 | 15 | 30 | 60 | 360 | 720 | 1440
 export type IQDetectionTriggerType = 'manual' | 'scheduled' | 'quarantine_recheck'
 export type IQDetectionBenchmarkType = 'candy_logic' | 'pelican_svg' | 'dubias_fingerprint'
 export type IQDetectionRunMode = 'group_sample' | 'account_patrol'
+/** `0` means manual only (never scheduled). */
+export type IQDetectionScheduleMinutes = IQDetectionIntervalMinutes | 0
+
+/** Per-group, per-benchmark probe settings (C1 `group_benchmark_settings`). */
+export interface IQGroupBenchmarkSetting {
+  enabled: boolean
+  /** 0..20 models; empty = platform / group default model. */
+  models: string[]
+  interval_minutes: IQDetectionScheduleMinutes
+  /** candy_logic only, 1..5. */
+  tests_per_group?: number
+  /** dubias_fingerprint only. */
+  run_mode?: IQDetectionRunMode
+}
+
+export type IQGroupBenchmarkSettings = Partial<Record<IQDetectionBenchmarkType, IQGroupBenchmarkSetting>>
 
 export interface IQDetectionGroupAccount {
   id: number
@@ -52,6 +68,8 @@ export interface IQDetectionFingerprintEval {
   family_prediction?: string
   family_prediction_name?: string
   probability?: number
+  /** family mode: summed probability of same-family candidates; exact mode: Top-1 probability. */
+  match_probability?: number
   ranking_score?: number
   expected_model?: string
   match_mode: 'exact' | 'family'
@@ -114,6 +132,12 @@ export interface IQDetectionConfig extends IQDetectionQuarantineConfig {
   group_models?: Record<string, string>
   /** Per-group enabled benchmarks keyed by stringified group ID. */
   group_benchmarks?: Record<string, IQDetectionBenchmarkType[]>
+  /** Per-group × per-benchmark settings keyed by stringified group ID (authoritative when present). */
+  group_benchmark_settings?: Record<string, IQGroupBenchmarkSettings>
+  /** Per-benchmark reasoning effort; missing entries fall back to `reasoning_effort`. */
+  benchmark_efforts?: Partial<Record<IQDetectionBenchmarkType, IQDetectionEffort>>
+  /** Minimum share (0..100) of matching accounts for a fingerprint run to be normal. Defaults to 80. */
+  fingerprint_pass_ratio?: number
   model: string
   reasoning_effort: IQDetectionEffort
   tests_per_group: number
@@ -236,6 +260,8 @@ export interface IQDetectionGroupStatus {
   in_flight_benchmarks?: IQDetectionBenchmarkType[]
   latest_run: IQDetectionRun | null
   latest_runs_by_benchmark?: Partial<Record<IQDetectionBenchmarkType, IQDetectionRun>>
+  /** Latest run per benchmark and requested model. */
+  latest_runs_by_benchmark_model?: Partial<Record<IQDetectionBenchmarkType, Record<string, IQDetectionRun>>>
 }
 
 export interface IQDetectionOverviewSummary {
@@ -261,6 +287,8 @@ export interface IQDetectionRunListParams {
   group_id?: number
   verdict?: IQDetectionVerdict | ''
   benchmark_type?: IQDetectionBenchmarkType | ''
+  /** Exact match on `requested_model`. */
+  model?: string
 }
 
 export interface IQDetectionRunNowInput {

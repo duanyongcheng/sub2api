@@ -333,6 +333,12 @@
 
       <section v-if="benchmarkType === 'dubias_fingerprint'" class="space-y-3" data-testid="iq-fingerprint-detail">
         <p class="text-xs leading-relaxed text-ink-2">{{ t('iqDetection.fingerprint.closed') }}</p>
+        <p v-if="fingerprintRunSummary && fingerprintRunSummary.graded > 0" class="rounded-lg bg-surface-2 px-3 py-2 text-xs font-semibold tabular-nums text-ink" data-testid="iq-fingerprint-run-summary">
+          {{ t('iqDetection.fingerprint.rates', {
+            passRate: formatProbability(fingerprintRunSummary.passRate ?? undefined),
+            confidence: formatProbability(fingerprintRunSummary.avgConfidence ?? undefined)
+          }) }} · {{ fingerprintRunSummary.correct }}/{{ fingerprintRunSummary.graded }}
+        </p>
         <article v-for="sample in run.samples" :key="sample.run_index" class="space-y-3 rounded-card border border-edge p-4 text-xs text-ink-2">
           <h4 class="font-semibold text-ink">#{{ sample.run_index }} · {{ sample.account_name || sample.account_id }}</h4>
           <template v-if="sample.fingerprint_eval">
@@ -342,7 +348,7 @@
               </span>
               <span>{{ t('iqDetection.detail.metaRequestedModel') }} <b>{{ sample.fingerprint_eval.expected_model || run.requested_model }}</b></span>
               <span>{{ t('iqDetection.fingerprint.prediction') }} <b>{{ sample.fingerprint_eval.prediction_name || sample.fingerprint_eval.prediction || '—' }}</b></span>
-              <span>{{ t('iqDetection.fingerprint.confidence') }} <b>{{ formatProbability(sample.fingerprint_eval.probability) }}</b></span>
+              <span>{{ t('iqDetection.fingerprint.confidence') }} <b>{{ formatProbability(sample.fingerprint_eval.match_probability ?? sample.fingerprint_eval.probability) }}</b></span>
             </div>
             <div v-if="sample.fingerprint_eval.sequence" class="flex flex-wrap gap-x-5 gap-y-1 rounded-lg bg-surface-2 p-2 tabular-nums">
               <span>{{ t('iqDetection.fingerprint.correlation') }} {{ sample.fingerprint_eval.sequence.autocorrelation.toFixed(3) }}</span>
@@ -507,6 +513,7 @@ import Icon from '@/components/icons/Icon.vue'
 import { useAppStore } from '@/stores/app'
 import type { IQDetectionRun, IQDetectionSample } from './types'
 import IQDetectionPelicanStage from './IQDetectionPelicanStage.vue'
+import { summarizeFingerprintRun } from './fingerprintSummary'
 import {
   benchmarkBadgeClasses,
   formatDateTime,
@@ -548,6 +555,9 @@ watch(
 
 const benchmarkType = computed(() => normalizeBenchmarkType(props.run?.benchmark_type))
 const isPelican = computed(() => benchmarkType.value === 'pelican_svg')
+const fingerprintRunSummary = computed(() =>
+  props.run && benchmarkType.value === 'dubias_fingerprint' ? summarizeFingerprintRun(props.run) : null
+)
 
 const dialogTitle = computed(() =>
   t('iqDetection.detail.title', {
@@ -572,8 +582,9 @@ function fingerprintDecision(sample: IQDetectionSample) {
   const result = sample.fingerprint_eval
   if (!result || result.decision === 'unscorable') return t('iqDetection.fingerprint.unscorable')
   if (result.decision === 'not_model') return t('iqDetection.fingerprint.not_model')
-  if (sample.verdict === 'warning' || result.decision === 'partial' || result.probability == null ||
-    result.probability * 100 < result.confidence_threshold) return t('iqDetection.fingerprint.uncertain')
+  const confidence = result.matched ? result.match_probability ?? result.probability : result.probability
+  if (sample.verdict === 'warning' || result.decision === 'partial' || confidence == null ||
+    confidence * 100 < result.confidence_threshold) return t('iqDetection.fingerprint.uncertain')
   return t(result.matched ? 'iqDetection.fingerprint.matched' : 'iqDetection.fingerprint.mismatch')
 }
 

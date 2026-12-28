@@ -63,6 +63,9 @@ export function resolvePublicRunScore(run: IQDetectionPublicRun): number | null 
   if (run.benchmark_type === 'dubias_fingerprint') {
     if (run.verdict === 'error') return null
     if (run.avg_score != null) return clampScore(run.avg_score)
+    if (typeof run.fingerprint_pass_rate === 'number' && Number.isFinite(run.fingerprint_pass_rate)) {
+      return clampScore(run.fingerprint_pass_rate * 100)
+    }
     const probability = run.fingerprint_probability
     if (probability == null) return null
     return clampScore((run.fingerprint_matched === false ? 1 - probability : probability) * 100)
@@ -94,8 +97,12 @@ export interface PublicRunResult {
 export function describePublicRunResult(run: IQDetectionPublicRun): PublicRunResult {
   if (run.benchmark_type === 'dubias_fingerprint') {
     if (run.verdict === 'error') return { key: 'none', params: {} }
-    if (run.verdict === 'warning') return { key: 'uncertain', params: {} }
-    return { key: fingerprintPassed(run) ? 'matched' : 'unmatched', params: {} }
+    const rates = publicFingerprintRates(run)
+    const params: Record<string, number> = {}
+    if (rates.passRate != null) params.passRate = Math.round(rates.passRate * 1000) / 10
+    if (rates.confidence != null) params.confidence = Math.round(rates.confidence * 1000) / 10
+    if (run.verdict === 'warning') return { key: 'uncertain', params }
+    return { key: fingerprintPassed(run) ? 'matched' : 'unmatched', params }
   }
   if (run.benchmark_type === 'pelican_svg') {
     const score = resolvePublicRunScore(run)
@@ -114,8 +121,62 @@ export function pickPublicArtifactHtml(run: IQDetectionPublicRun | null | undefi
   return withHtml?.html.trim() ?? ''
 }
 
+/** A fingerprint run passes when the whole group was judged normal. */
 export function fingerprintPassed(run: IQDetectionPublicRun): boolean {
   return run.verdict === 'normal' && run.fingerprint_matched !== false
+}
+
+export interface PublicFingerprintRates {
+  /** Share (0..1) of graded checks that matched; null when unknown. */
+  passRate: number | null
+  /** Average match confidence (0..1); null when unknown. */
+  confidence: number | null
+}
+
+export function publicFingerprintRates(run: IQDetectionPublicRun | null | undefined): PublicFingerprintRates {
+  if (!run || run.verdict === 'error') return { passRate: null, confidence: null }
+  let passRate: number | null = null
+  if (typeof run.fingerprint_pass_rate === 'number' && Number.isFinite(run.fingerprint_pass_rate)) {
+    passRate = Math.max(0, Math.min(1, run.fingerprint_pass_rate))
+  } else if (run.graded_count > 0) {
+    passRate = Math.max(0, Math.min(1, run.correct_count / run.graded_count))
+  }
+  const confidence = typeof run.fingerprint_probability === 'number' && Number.isFinite(run.fingerprint_probability)
+    ? Math.max(0, Math.min(1, run.fingerprint_probability))
+    : null
+  return { passRate, confidence }
+}
+
+/** Probe models whose fingerprint history should be shown for a group, in display order. */
+export function resolvePublicFingerprintModels(
+  group: Pick<IQDetectionPublicGroup, 'benchmark_models' | 'latest_runs_by_benchmark_model'>
+): string[] {
+  const configured = (group.benchmark_models?.dubias_fingerprint ?? [])
+    .map((model) => (typeof model === 'string' ? model.trim() : ''))
+    .filter(Boolean)
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const model of [...configured, ...Object.keys(group.latest_runs_by_benchmark_model?.dubias_fingerprint ?? {})]) {
+    if (!model || seen.has(model)) continue
+    seen.add(model)
+    out.push(model)
+  }
+  return out
+}
+
+/** Strip slot colours: normal green, warning amber, degraded red, error grey dashed. */
+export function publicFingerprintSlotClass(run: IQDetectionPublicRun | null | undefined): string {
+  if (!run) return 'bg-surface-3'
+  switch (run.verdict) {
+    case 'normal':
+      return run.fingerprint_matched === false ? 'bg-amber-400' : 'bg-emerald-500'
+    case 'warning':
+      return 'bg-amber-400'
+    case 'degraded':
+      return 'bg-rose-500'
+    default:
+      return 'border border-dashed border-ink-3/60 bg-transparent'
+  }
 }
 
 export function runTimestamp(run: IQDetectionPublicRun): string {

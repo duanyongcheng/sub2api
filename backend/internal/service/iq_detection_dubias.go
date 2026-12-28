@@ -52,24 +52,26 @@ type IQFingerprintChallengeStat struct {
 }
 
 type IQDetectionFingerprintEval struct {
-	Quarantined          bool                         `json:"quarantined,omitempty"`
-	Decision             string                       `json:"decision"`
-	Prediction           string                       `json:"prediction,omitempty"`
-	PredictionName       string                       `json:"prediction_name,omitempty"`
-	FamilyPrediction     string                       `json:"family_prediction,omitempty"`
-	FamilyPredictionName string                       `json:"family_prediction_name,omitempty"`
-	Probability          *float64                     `json:"probability,omitempty"`
-	RankingScore         *float64                     `json:"ranking_score,omitempty"`
-	ExpectedModel        string                       `json:"expected_model,omitempty"`
-	MatchMode            string                       `json:"match_mode"`
-	ConfidenceThreshold  int                          `json:"confidence_threshold"`
-	Matched              bool                         `json:"matched"`
-	UsedOutputs          int                          `json:"used_outputs"`
-	DetectorBuiltAt      string                       `json:"detector_built_at,omitempty"`
-	DetectorSHA256       string                       `json:"detector_sha256,omitempty"`
-	Sequence             *IQFingerprintSequence       `json:"sequence,omitempty"`
-	Candidates           []IQFingerprintCandidate     `json:"candidates,omitempty"`
-	Challenges           []IQFingerprintChallengeStat `json:"challenges,omitempty"`
+	Quarantined          bool     `json:"quarantined,omitempty"`
+	Decision             string   `json:"decision"`
+	Prediction           string   `json:"prediction,omitempty"`
+	PredictionName       string   `json:"prediction_name,omitempty"`
+	FamilyPrediction     string   `json:"family_prediction,omitempty"`
+	FamilyPredictionName string   `json:"family_prediction_name,omitempty"`
+	Probability          *float64 `json:"probability,omitempty"`
+	// MatchProbability family 模式为与请求模型同家族候选概率之和（上限 1）；exact 模式为 Top-1 概率。
+	MatchProbability    *float64                     `json:"match_probability,omitempty"`
+	RankingScore        *float64                     `json:"ranking_score,omitempty"`
+	ExpectedModel       string                       `json:"expected_model,omitempty"`
+	MatchMode           string                       `json:"match_mode"`
+	ConfidenceThreshold int                          `json:"confidence_threshold"`
+	Matched             bool                         `json:"matched"`
+	UsedOutputs         int                          `json:"used_outputs"`
+	DetectorBuiltAt     string                       `json:"detector_built_at,omitempty"`
+	DetectorSHA256      string                       `json:"detector_sha256,omitempty"`
+	Sequence            *IQFingerprintSequence       `json:"sequence,omitempty"`
+	Candidates          []IQFingerprintCandidate     `json:"candidates,omitempty"`
+	Challenges          []IQFingerprintChallengeStat `json:"challenges,omitempty"`
 }
 
 const (
@@ -81,10 +83,7 @@ func fingerprintRunMode(cfg *IQDetectionConfig, gid int64, override string) stri
 	if override != "" {
 		return override
 	}
-	if cfg.GroupFingerprintModes[gid] == iqGroupSample {
-		return iqGroupSample
-	}
-	return iqAccountPatrol
+	return ResolveIQGroupBenchmarkSetting(cfg, gid, IQBenchmarkDubiasFingerprint).RunMode
 }
 
 func (s *IQDetectionService) SetDubiasDetector(d DubiasDetector) {
@@ -212,6 +211,40 @@ func fingerprintFamilyListed(model string, a *lmfpd.Analysis) bool {
 	return false
 }
 
+// fingerprintMatchProbability family 模式：Results 中与请求模型同家族候选的概率之和（上限 1）；
+// exact 模式或无法识别家族 / Results 无概率时回退 Top-1 概率。
+func fingerprintMatchProbability(expected, matchMode string, a *lmfpd.Analysis) *float64 {
+	if a == nil {
+		return nil
+	}
+	top1 := func() *float64 {
+		if a.Probability == nil {
+			return nil
+		}
+		p := *a.Probability
+		return &p
+	}
+	family := fingerprintFamily(expected)
+	if strings.EqualFold(matchMode, "exact") || family == "" {
+		return top1()
+	}
+	sum, anyProbability := 0.0, false
+	for _, item := range a.Results {
+		if item.Probability == nil {
+			continue
+		}
+		anyProbability = true
+		if fingerprintFamily(item.Family) == family || fingerprintFamily(item.Model) == family {
+			sum += *item.Probability
+		}
+	}
+	if !anyProbability {
+		return top1()
+	}
+	sum = math.Min(1, math.Max(0, sum))
+	return &sum
+}
+
 func gradeFingerprint(sample *IQDetectionSample, a *lmfpd.Analysis) {
 	e := sample.FingerprintEval
 	e.Decision = a.Decision
@@ -239,21 +272,21 @@ func gradeFingerprint(sample *IQDetectionSample, a *lmfpd.Analysis) {
 		return
 	}
 	e.Matched = MatchDubiasFingerprint(e.ExpectedModel, e.MatchMode, a)
+	e.MatchProbability = fingerprintMatchProbability(e.ExpectedModel, e.MatchMode, a)
 	sample.OK = e.Matched
 	sample.Verdict = IQVerdictWarning
-	confident := a.Decision == "scored" && e.Probability != nil && *e.Probability*100 >= float64(e.ConfidenceThreshold)
 	if e.Matched {
 		sample.Score = 60
-		if e.Probability != nil {
-			sample.Score = int(math.Round(*e.Probability * 100))
+		if e.MatchProbability != nil {
+			sample.Score = int(math.Round(*e.MatchProbability * 100))
 		}
-		if confident {
+		if a.Decision == "scored" && e.MatchProbability != nil && *e.MatchProbability*100 >= float64(e.ConfidenceThreshold) {
 			sample.Verdict = IQVerdictNormal
 		}
 	} else if !fingerprintFamilyListed(e.ExpectedModel, a) {
 		sample.AnswerText = "参考库未覆盖请求模型系列"
 		return
-	} else if confident {
+	} else if a.Decision == "scored" && e.Probability != nil && *e.Probability*100 >= float64(e.ConfidenceThreshold) {
 		sample.Score = int(math.Round((1 - *e.Probability) * 100))
 		sample.Verdict = IQVerdictDegraded
 	}
@@ -322,7 +355,8 @@ func (s *IQDetectionService) probeDubiasAccount(ctx context.Context, account *Ac
 	for i, r := range replies {
 		stat := r.stat
 		if r.err != nil {
-			if probeErr == nil || isIQProbeOverload(r.err) {
+			// 过载优先（触发隔离），其次是模型不可用（跳过账号），最后是第一个普通错误。
+			if probeErr == nil || isIQProbeOverload(r.err) || (!isIQProbeOverload(probeErr) && !isIQProbeModelUnavailable(probeErr) && isIQProbeModelUnavailable(r.err)) {
 				probeErr = r.err
 			}
 		} else {
@@ -378,9 +412,11 @@ func (s *IQDetectionService) probeDubiasAccount(ctx context.Context, account *Ac
 	return sample, nil
 }
 
-func finishFingerprintRun(run *IQDetectionRun) {
+// finishFingerprintRun 汇总指纹样本：n=0→error；无匹配且有 degraded→degraded；
+// 无 degraded 且匹配率 ≥ passRatio%→normal；否则 warning。
+func finishFingerprintRun(run *IQDetectionRun, passRatio int) {
 	run.TestsCount = len(run.Samples)
-	var warnings, failed int
+	var failed int
 	for _, sample := range run.Samples {
 		if !sample.Graded {
 			if run.ErrorMessage == "" {
@@ -393,8 +429,6 @@ func finishFingerprintRun(run *IQDetectionRun) {
 			run.CorrectCount++
 		}
 		switch sample.Verdict {
-		case IQVerdictWarning:
-			warnings++
 		case IQVerdictDegraded:
 			failed++
 		}
@@ -417,10 +451,10 @@ func finishFingerprintRun(run *IQDetectionRun) {
 		run.Verdict = IQVerdictError
 	case run.CorrectCount == 0 && failed > 0:
 		run.Verdict = IQVerdictDegraded
-	case failed+warnings > 0:
-		run.Verdict = IQVerdictWarning
-	default:
+	case failed == 0 && run.CorrectCount*100 >= passRatio*n:
 		run.Verdict = IQVerdictNormal
+	default:
+		run.Verdict = IQVerdictWarning
 	}
 	if n > 0 {
 		run.AvgScore = math.Round(run.AvgScore/float64(n)*10) / 10
@@ -439,7 +473,7 @@ func (s *IQDetectionService) fingerprintStreaks(ctx context.Context, run *IQDete
 	if !cfg.AutoQuarantineEnabled || cfg.FingerprintFailStreak <= 1 {
 		return nil
 	}
-	history, _, err := s.repo.ListRuns(ctx, IQDetectionRunFilter{GroupID: run.GroupID, BenchmarkType: run.BenchmarkType, Page: 1, PageSize: IQDetectionMaxRetentionPerGroup})
+	history, _, err := s.repo.ListRuns(ctx, IQDetectionRunFilter{GroupID: run.GroupID, BenchmarkType: run.BenchmarkType, Model: run.RequestedModel, Page: 1, PageSize: IQDetectionMaxRetentionPerGroup})
 	if err != nil {
 		logger.LegacyPrintf("service.iq_detection", "read fingerprint history: %v", err)
 		return nil
@@ -465,10 +499,16 @@ func (s *IQDetectionService) fingerprintStreaks(ctx context.Context, run *IQDete
 	return counts
 }
 
+// iqDubiasAccountResult 单个账号的指纹探测结果：attempted=false 表示复核后被排除（未发起探测）。
+type iqDubiasAccountResult struct {
+	sample           IQDetectionSample
+	err              error
+	attempted        bool
+	modelUnavailable bool
+}
+
 func (s *IQDetectionService) probeDubiasGroup(ctx context.Context, cfg *IQDetectionConfig, group *Group, eligible []Account, run IQDetectionRun, accountIDs []int64) IQDetectionRun {
-	if run.RunMode == iqGroupSample {
-		eligible = eligible[:1]
-	} else if len(accountIDs) > 0 {
+	if run.RunMode != iqGroupSample && len(accountIDs) > 0 {
 		selected := make(map[int64]bool, len(accountIDs))
 		for _, id := range accountIDs {
 			selected[id] = true
@@ -481,50 +521,89 @@ func (s *IQDetectionService) probeDubiasGroup(ctx context.Context, cfg *IQDetect
 	streaks := s.fingerprintStreaks(ctx, &run, cfg)
 	ctx = withOpenAIQuotaAutoPauseSettings(ctx, s.settings.GetOpenAIQuotaAutoPauseSettings(ctx))
 	thresholds := s.settings.GetAccountSchedulingThresholds(ctx)
-	samples := make([]IQDetectionSample, len(eligible))
 	var moves sync.Mutex
-	var eg errgroup.Group
-	eg.SetLimit(3)
-	for i, account := range eligible {
-		if ctx.Err() != nil {
-			break
+
+	probe := func(index int, account Account) iqDubiasAccountResult {
+		if cfg.AutoQuarantineEnabled {
+			current, err := s.accountRepo.GetByID(ctx, account.ID)
+			if err != nil {
+				return iqDubiasAccountResult{attempted: true, err: err,
+					sample: IQDetectionSample{RunIndex: index + 1, AccountID: account.ID, Verdict: IQVerdictError, ErrorMessage: err.Error()}}
+			}
+			if current == nil || current.Platform != group.Platform || !slices.Contains(current.GroupIDs, group.ID) ||
+				!IQDetectionAccountAvailable(ctx, current, group, thresholds) || !current.IsModelSupported(run.RequestedModel) {
+				return iqDubiasAccountResult{}
+			}
+			account = *current
 		}
-		eg.Go(func() error {
-			if ctx.Err() != nil {
-				return nil
-			}
-			if cfg.AutoQuarantineEnabled {
-				current, err := s.accountRepo.GetByID(ctx, account.ID)
-				if err != nil {
-					samples[i] = IQDetectionSample{RunIndex: i + 1, AccountID: account.ID, Verdict: IQVerdictError, ErrorMessage: err.Error()}
-					return nil
-				}
-				if current == nil || current.Platform != group.Platform || !slices.Contains(current.GroupIDs, group.ID) ||
-					!IQDetectionAccountAvailable(ctx, current, group, thresholds) || !current.IsModelSupported(run.RequestedModel) {
-					return nil
-				}
-				account = *current
-			}
-			sample, err := s.probeDubiasAccount(ctx, &account, run.RequestedModel, run.ReasoningEffort, cfg.FingerprintConfidenceThreshold, cfg.FingerprintMatchMode)
-			samples[i] = sample
-			if isIQProbeOverload(err) || (sample.Verdict == IQVerdictDegraded && streaks[account.ID]+1 >= cfg.FingerprintFailStreak) {
-				moves.Lock()
-				defer moves.Unlock()
-				sample.FingerprintEval.Quarantined = s.quarantineIQSample(ctx, cfg, &run, sample, err)
-			}
-			return nil
-		})
+		sample, err := s.probeDubiasAccount(ctx, &account, run.RequestedModel, run.ReasoningEffort, cfg.FingerprintConfidenceThreshold, cfg.FingerprintMatchMode)
+		if isIQProbeModelUnavailable(err) {
+			// 模型在该账号上不可用：丢弃样本，不计分母，不触发隔离。
+			return iqDubiasAccountResult{attempted: true, modelUnavailable: true}
+		}
+		if isIQProbeOverload(err) || (sample.Verdict == IQVerdictDegraded && streaks[account.ID]+1 >= cfg.FingerprintFailStreak) {
+			moves.Lock()
+			sample.FingerprintEval.Quarantined = s.quarantineIQSample(ctx, cfg, &run, sample, err)
+			moves.Unlock()
+		}
+		return iqDubiasAccountResult{sample: sample, err: err, attempted: true}
 	}
-	_ = eg.Wait()
-	for _, sample := range samples {
-		if sample.RunIndex > 0 {
+
+	results := make([]iqDubiasAccountResult, len(eligible))
+	if run.RunMode == iqGroupSample {
+		// 整组抽样：依次尝试候选账号，直到拿到一个有效样本（模型不可用 / 已被移出的账号跳过）。
+		for i, account := range eligible {
+			if ctx.Err() != nil {
+				break
+			}
+			results[i] = probe(i, account)
+			if results[i].attempted && !results[i].modelUnavailable {
+				break
+			}
+		}
+	} else {
+		var eg errgroup.Group
+		eg.SetLimit(3)
+		for i, account := range eligible {
+			if ctx.Err() != nil {
+				break
+			}
+			eg.Go(func() error {
+				if ctx.Err() != nil {
+					return nil
+				}
+				results[i] = probe(i, account)
+				return nil
+			})
+		}
+		_ = eg.Wait()
+	}
+
+	var modelUnavailable, otherDrops int
+	for i, result := range results {
+		switch {
+		case result.modelUnavailable:
+			modelUnavailable++
+		case result.attempted && result.sample.RunIndex > 0:
+			sample := result.sample
 			sample.RunIndex = len(run.Samples) + 1
 			run.Samples = append(run.Samples, sample)
+		case i < len(eligible) && !result.attempted && (run.RunMode != iqGroupSample || len(run.Samples) == 0):
+			otherDrops++
 		}
 	}
-	if len(run.Samples) == 0 && run.ErrorMessage == "" {
-		run.ErrorMessage = "候选账号已移组或暂停调度"
+	if len(run.Samples) == 0 {
+		if modelUnavailable > 0 && otherDrops == 0 && run.ErrorMessage == "" && ctx.Err() == nil {
+			run.Skipped = true
+			run.ErrorMessage = "模型 " + run.RequestedModel + " 在全部候选账号上不可用"
+		} else if run.ErrorMessage == "" {
+			if modelUnavailable > 0 {
+				run.ErrorMessage = "模型 " + run.RequestedModel + " 在部分候选账号上不可用，其余候选账号已移组或暂停调度"
+			} else {
+				run.ErrorMessage = "候选账号已移组或暂停调度"
+			}
+		}
 	}
-	finishFingerprintRun(&run)
+	finishFingerprintRun(&run, cfg.FingerprintPassRatio)
 	return run
 }
