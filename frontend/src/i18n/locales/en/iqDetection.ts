@@ -55,6 +55,7 @@ export default {
     step4: 'Restore after consecutive passes',
     summary: 'Fingerprint checks passed in {passed}/{total} groups',
     matched: 'Match',
+    mildMatched: 'Mostly matched',
     uncertain: 'Low confidence',
     mismatch: 'Model mismatch',
     not_model: 'Non-model sequence',
@@ -74,7 +75,15 @@ export default {
     slot: '{n} min per block',
     failed: 'Failed',
     warning: 'Variable',
-    legend: 'Green passed · Yellow variable · Red failed · Gray error',
+    errorLabel: 'Check error',
+    legend: 'Dark green both ≥90% · Light green ≥75% · Yellow <75% · Red 0% · Gray error',
+    tierSummary: {
+      strong: 'Strong match (≥90%)',
+      mild: 'Mild match (≥75%)',
+      warning: 'Low pass rate or confidence (<75%)',
+      failed: 'Failed or fingerprint mismatch',
+      error: 'Check request failed'
+    },
     latest: 'Last check {time}',
     logic: 'Logic {score}',
     pelican: 'Pelican {score}/100',
@@ -511,6 +520,7 @@ export default {
     },
     result: {
       matched: 'Match',
+      mildMatched: 'Mostly matched',
       unmatched: 'Failed',
       uncertain: 'Variable',
       correct: '{correct}/{total} correct',

@@ -55,6 +55,7 @@ export default {
     step4: '连续达标自动移回原分组',
     summary: '指纹匹配正常 {passed}/{total} 组',
     matched: '匹配',
+    mildMatched: '基本匹配',
     uncertain: '置信度不足',
     mismatch: '模型不符',
     not_model: '非语言模型序列',
@@ -74,7 +75,15 @@ export default {
     slot: '每格 {n} 分钟',
     failed: '未通过',
     warning: '波动',
-    legend: '绿色通过 · 黄色波动 · 红色未通过 · 灰色异常',
+    errorLabel: '请求异常',
+    legend: '深绿 双项≥90% · 浅绿 ≥75% · 黄 <75% · 红 0% · 灰 异常',
+    tierSummary: {
+      strong: '匹配达标（≥90%）',
+      mild: '基本匹配（≥75%）',
+      warning: '通过率或置信度偏低（<75%）',
+      failed: '未通过或指纹不符',
+      error: '检测请求失败，无法评估'
+    },
     latest: '上次检测 {time}',
     logic: '逻辑 {score}',
     pelican: '鹈鹕 {score}分',
@@ -511,6 +520,7 @@ export default {
     },
     result: {
       matched: '匹配',
+      mildMatched: '基本匹配',
       unmatched: '未通过',
       uncertain: '波动',
       correct: '答对 {correct}/{total}',

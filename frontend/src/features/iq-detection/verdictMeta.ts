@@ -116,7 +116,7 @@ export function benchmarkBadgeClasses(type: IQDetectionBenchmarkType): string {
 }
 
 export function formatProbability(value?: number): string {
-  return value == null ? '—' : Math.round(value * 1000) / 10 + '%'
+  return value == null || !Number.isFinite(value) ? '—' : Math.round(value * 1000) / 10 + '%'
 }
 
 export function scoreTextClasses(score: number): string {

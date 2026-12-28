@@ -13,7 +13,10 @@ import type {
   IQDetectionPublicRun
 } from '../user/publicTypes'
 import IQDetectionPublicView from '../user/IQDetectionPublicView.vue'
+import IQDetectionPublicGroupSheet from '../user/IQDetectionPublicGroupSheet.vue'
+import IQDetectionPublicTrend from '../user/IQDetectionPublicTrend.vue'
 import IQDetectionSettingsPanel from '../IQDetectionSettingsPanel.vue'
+import { formatProbability } from '../verdictMeta'
 import {
   __resetIQDetectionVisibilityForTests,
   refreshIQDetectionVisibility,
@@ -26,10 +29,19 @@ import GroupVerificationPublicDrawer from '../user/GroupVerificationPublicDrawer
 import { useGroupVerifications } from '../user/useGroupVerifications'
 import {
   describePublicRunResult,
+  fingerprintDotClasses,
+  fingerprintPassed,
+  fingerprintTextClasses,
+  fingerprintTierClasses,
+  formatFingerprintRate,
   publicFingerprintRates,
+  publicFingerprintSlotClass,
+  publicFingerprintTier,
   resolvePublicBenchmarks,
   resolvePublicFingerprintModels,
-  resolvePublicRunScore
+  resolvePublicGroupHealth,
+  resolvePublicRunScore,
+  toPublicRunDisplayVerdict
 } from '../user/publicMeta'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -552,11 +564,418 @@ describe('IQ detection visibility cache', () => {
   })
 })
 
+describe('public fingerprint tiers', () => {
+  const fingerprint = (
+    passRate?: number,
+    confidence?: number,
+    verdict: IQDetectionPublicRun['verdict'] = 'normal',
+    extra: Partial<IQDetectionPublicRun> = {}
+  ) =>
+    candyRun({
+      benchmark_type: 'dubias_fingerprint',
+      verdict,
+      avg_score: 60,
+      graded_count: 10,
+      correct_count: 10,
+      fingerprint_matched: verdict === 'normal',
+      fingerprint_pass_rate: passRate,
+      fingerprint_probability: confidence,
+      ...extra
+    })
+  const legacyFingerprint = (
+    confidence?: number,
+    verdict: IQDetectionPublicRun['verdict'] = 'normal',
+    extra: Partial<IQDetectionPublicRun> = {}
+  ) =>
+    fingerprint(undefined, confidence, verdict, {
+      graded_count: 0,
+      correct_count: 0,
+      ...extra
+    })
+  const slotClasses = fingerprintTierClasses
+  const dotClasses = fingerprintDotClasses
+  const textClasses = fingerprintTextClasses
+
+  it.each<[IQDetectionPublicRun | null | undefined, keyof typeof slotClasses]>([
+    [null, 'empty'],
+    [undefined, 'empty'],
+    [fingerprint(0, 0.95, 'error'), 'error'],
+    [fingerprint(0, 0.95, 'degraded'), 'failed'],
+    [fingerprint(0, 0.95, 'warning'), 'failed'],
+    [fingerprint(1, 1, 'degraded'), 'failed'],
+    [fingerprint(1e-9, 1), 'failed'],
+    [fingerprint(2e-9, 1), 'warning'],
+    [fingerprint(0.9, 0.9), 'strong'],
+    [fingerprint(1, 0.995), 'strong'],
+    [fingerprint(0.8999999999999999, 0.8999999999999999), 'strong'],
+    [fingerprint(1, 0.8996), 'mild'],
+    [fingerprint(1, 0.899), 'mild'],
+    [fingerprint(1, 0.75), 'mild'],
+    [fingerprint(0.899, 0.95), 'mild'],
+    [fingerprint(0.75, 0.95), 'mild'],
+    [fingerprint(0.75, 0.75), 'mild'],
+    [fingerprint(0.75, 0.75, 'warning'), 'mild'],
+    [fingerprint(0.7499999999999999, 0.7499999999999999), 'mild'],
+    [fingerprint(1, 0.7496), 'warning'],
+    [fingerprint(1, 0.517), 'warning'],
+    [fingerprint(1, 0.749), 'warning'],
+    [fingerprint(0.749, 0.95), 'warning'],
+    [fingerprint(0.5, 0.5), 'warning'],
+    [fingerprint(1, 0), 'warning'],
+    [fingerprint(0.0004, 0.95), 'warning'],
+    // Uncalibrated Dubias "partial" runs (confidence omitted) must never be green.
+    [fingerprint(1, undefined, 'normal', { fingerprint_decision: 'partial' }), 'warning'],
+    [fingerprint(0.9, undefined, 'normal', { fingerprint_decision: 'partial' }), 'warning'],
+    [fingerprint(0.75, undefined, 'warning', { fingerprint_decision: 'partial' }), 'warning'],
+    [fingerprint(0.749, undefined), 'warning'],
+    [fingerprint(0, undefined), 'failed'],
+    // Fallback to correct_count / graded_count when fingerprint_pass_rate is omitted.
+    [fingerprint(undefined, 0.95, 'normal', { graded_count: 4, correct_count: 3 }), 'mild'],
+    [fingerprint(undefined, 0.95, 'normal', { graded_count: 4, correct_count: 4 }), 'strong'],
+    [fingerprint(undefined, 0.95, 'warning', { graded_count: 4, correct_count: 0 }), 'failed'],
+    // Legacy probability-only payloads (no passRate / graded_count === 0).
+    [legacyFingerprint(0.95, 'normal', { fingerprint_matched: true }), 'strong'],
+    [legacyFingerprint(0.9, 'normal', { fingerprint_matched: true }), 'strong'],
+    [legacyFingerprint(0.75, 'normal', { fingerprint_matched: true }), 'mild'],
+    [legacyFingerprint(0.95, 'normal', { fingerprint_matched: false }), 'warning'],
+    [legacyFingerprint(0.95, 'warning'), 'warning'],
+    [legacyFingerprint(0, 'normal'), 'warning'],
+    // Legacy verdict-only payloads (neither metric present).
+    [legacyFingerprint(undefined, 'normal'), 'strong'],
+    [legacyFingerprint(undefined, 'normal', { fingerprint_matched: false }), 'warning'],
+    [legacyFingerprint(undefined, 'warning'), 'warning'],
+    [legacyFingerprint(undefined, 'degraded'), 'failed'],
+    [legacyFingerprint(undefined, 'error', { fingerprint_matched: undefined }), 'error'],
+    [legacyFingerprint(undefined, 'unknown' as IQDetectionPublicRun['verdict'], { fingerprint_matched: undefined }), 'error']
+  ])('classifies fingerprint case %# from the weakest available metric', (run, tier) => {
+    expect(publicFingerprintTier(run)).toBe(tier)
+    expect(publicFingerprintSlotClass(run)).toBe(slotClasses[tier])
+    if (run) expect(fingerprintPassed(run)).toBe(tier === 'strong' || tier === 'mild')
+  })
+
+  it('aligns formatFingerprintRate with tier boundaries and guards non-finite inputs', () => {
+    expect(formatFingerprintRate(0.8996)).toBe('89.9%')
+    expect(publicFingerprintTier(fingerprint(1, 0.8996))).toBe('mild')
+    expect(formatFingerprintRate(0.8999999999999999)).toBe('90%')
+    expect(publicFingerprintTier(fingerprint(1, 0.8999999999999999))).toBe('strong')
+
+    expect(formatFingerprintRate(0.7496)).toBe('74.9%')
+    expect(publicFingerprintTier(fingerprint(1, 0.7496))).toBe('warning')
+    expect(formatFingerprintRate(0.7499999999999999)).toBe('75%')
+    expect(publicFingerprintTier(fingerprint(1, 0.7499999999999999))).toBe('mild')
+
+    expect(formatFingerprintRate(0.0004)).toBe('<0.1%')
+    expect(publicFingerprintTier(fingerprint(0.0004, 0.95))).toBe('warning')
+    expect(formatFingerprintRate(2e-9)).toBe('<0.1%')
+    expect(formatFingerprintRate(1e-9)).toBe('0%')
+    expect(formatFingerprintRate(0)).toBe('0%')
+    expect(publicFingerprintTier(fingerprint(0, 0.95))).toBe('failed')
+
+    expect(formatFingerprintRate(undefined)).toBe('—')
+    expect(formatFingerprintRate(null)).toBe('—')
+    expect(formatFingerprintRate(Number.NaN)).toBe('—')
+    expect(formatFingerprintRate(Number.POSITIVE_INFINITY)).toBe('—')
+    expect(formatProbability(Number.NaN)).toBe('—')
+    expect(formatProbability(Number.POSITIVE_INFINITY)).toBe('—')
+    expect(formatProbability(0.875)).toBe('87.5%')
+
+    const nanRun = fingerprint(Number.NaN, Number.POSITIVE_INFINITY, 'normal', {
+      avg_score: Number.NaN,
+      graded_count: Number.POSITIVE_INFINITY,
+      correct_count: Number.NaN
+    })
+    expect(publicFingerprintRates(nanRun)).toEqual({ passRate: null, confidence: null })
+    expect(resolvePublicRunScore(nanRun)).toBeNull()
+    expect(resolvePublicRunScore(candyRun({ graded_count: Number.POSITIVE_INFINITY, correct_count: 1 }))).toBeNull()
+    expect(resolvePublicRunScore(candyRun({ graded_count: 3, correct_count: Number.NaN }))).toBeNull()
+    expect(resolvePublicRunScore(pelicanRun({ avg_score: Number.NaN, artifacts: [{ html: '<svg/>', score: Number.NaN, offline_compliant: true }] }))).toBeNull()
+  })
+
+  const strong = fingerprint(1, 0.995)
+  const mild = fingerprint(0.75, 0.95, 'warning')
+  const warning = fingerprint(1, 0.517)
+  const failed = fingerprint(0, 0.95, 'warning')
+  const error = fingerprint(1, 1, 'error')
+  const tierSummary = zh.iqDetection.fingerprint.tierSummary
+
+  it.each([
+    { tier: 'strong', run: strong, status: '匹配', text: 'text-ink-2', summary: tierSummary.strong },
+    { tier: 'mild', run: mild, status: '基本匹配', text: 'text-ink-2', summary: tierSummary.mild },
+    { tier: 'warning', run: warning, status: '波动', text: 'text-amber-700 dark:text-amber-400', summary: tierSummary.warning },
+    { tier: 'failed', run: failed, status: '未通过', text: 'text-rose-600 dark:text-rose-400', summary: tierSummary.failed },
+    { tier: 'error', run: error, status: '请求异常', text: 'text-ink-3', summary: tierSummary.error }
+  ] as const)('aligns the $tier strip, header and tooltip', async ({ tier, run, status, text, summary }) => {
+    const wrapper = mount(GroupVerificationLayers, {
+      props: { verification: { group: sampleOverview().groups[0], benchmarks: ['dubias_fingerprint'], runs: [run] } }
+    })
+    const header = wrapper.get('[data-testid="fingerprint-status"]')
+    expect(header.text()).toBe(status)
+    expect(header.classes()).toEqual(expect.arrayContaining(text.split(' ')))
+    expect(header.get('span').classes()).toEqual(expect.arrayContaining(dotClasses[tier].split(' ')))
+    expect(wrapper.text()).toContain('深绿 双项≥90% · 浅绿 ≥75% · 黄 <75% · 红 0% · 灰 异常')
+    const slot = wrapper.get('[data-testid="fingerprint-slot"][aria-label]')
+    expect(slot.attributes('role')).toBe('img')
+    expect(slot.classes()).toEqual(expect.arrayContaining(slotClasses[tier].split(' ')))
+    const emptySlot = wrapper.findAll('[data-testid="fingerprint-slot"]')[0]
+    expect(emptySlot.attributes('role')).toBeUndefined()
+    await slot.trigger('mouseenter')
+    const tip = wrapper.get('[role="tooltip"]')
+    expect(tip.classes()).toContain('z-20')
+    expect(tip.text().split(' · ')[1]).toBe(summary)
+  })
+
+  it.each([
+    { runs: [], status: '尚未检测', dot: 'bg-ink-3' },
+    { runs: [strong, mild], status: '基本匹配', dot: 'bg-emerald-400' },
+    { runs: [mild, error, strong], status: '请求异常', dot: 'bg-ink-3' },
+    { runs: [error, warning, mild], status: '波动', dot: 'bg-amber-400' },
+    { runs: [warning, failed, error], status: '未通过', dot: 'bg-rose-500' }
+  ])('uses the worst latest tier across strips for $status ($dot)', ({ runs, status, dot }) => {
+    const models = runs.map((run, index) => ({ model: String(index), runs: [run, { ...failed, id: 500 }] }))
+    const wrapper = mount(GroupVerificationLayers, {
+      props: { verification: { group: sampleOverview().groups[0], benchmarks: ['dubias_fingerprint'], runs, models } }
+    })
+    const header = wrapper.get('[data-testid="fingerprint-status"]')
+    expect(header.text()).toBe(status)
+    expect(header.get('span').classes()).toContain(dot)
+    if (!runs.length) expect(header.classes()).toContain('text-ink-3')
+  })
+
+  it.each([
+    { verdict: 'degraded' as const, tone: 'bg-rose-500' },
+    { verdict: 'warning' as const, tone: 'bg-amber-400' },
+    { verdict: 'error' as const, tone: 'bg-ink-3' },
+    { verdict: 'normal' as const, tone: 'bg-emerald-500' }
+  ])('maps GroupVerificationLayers iqTone for $verdict to $tone', ({ verdict, tone }) => {
+    const group = {
+      ...sampleOverview().groups[0],
+      latest_runs_by_benchmark: {
+        candy_logic: candyRun({ verdict })
+      }
+    }
+    const wrapper = mount(GroupVerificationLayers, {
+      props: { verification: { group, benchmarks: ['dubias_fingerprint', 'candy_logic'], runs: [strong] } }
+    })
+    expect(wrapper.get('[data-testid="verification-iq"] > span:first-child').classes()).toContain(tone)
+  })
+
+  it.each([
+    { tier: 'strong', run: strong, result: '匹配', color: textClasses.strong },
+    { tier: 'mild', run: mild, result: '基本匹配', color: textClasses.mild },
+    { tier: 'warning', run: warning, result: '波动', color: textClasses.warning },
+    { tier: 'failed', run: failed, result: '未通过', color: textClasses.failed },
+    { tier: 'error', run: error, result: '请求异常', color: textClasses.error }
+  ] as const)('shows $result in non-inverted AA classes ($color) in the drawer', ({ run, result, color }) => {
+    const drawer = mount(GroupVerificationPublicDrawer, {
+      props: { verification: { group: sampleOverview().groups[0], benchmarks: ['dubias_fingerprint'], runs: [run] } },
+      global: { stubs: { BaseDialog: { template: '<div><slot /></div>' } } }
+    })
+    const label = drawer.get('li .text-right > div:first-child')
+    expect(label.text()).toBe(result)
+    expect(label.classes()).toContain('font-semibold')
+    expect(label.classes()).toEqual(expect.arrayContaining(color.split(' ')))
+  })
+
+  it('shows non-fingerprint verdict tone and safely handles unknown verdicts in the drawer', () => {
+    const unknownFp = legacyFingerprint(undefined, 'bogus_verdict' as IQDetectionPublicRun['verdict'], {
+      fingerprint_matched: undefined
+    })
+    const unknownCandy = candyRun({ verdict: 'bogus_verdict' as IQDetectionPublicRun['verdict'], graded_count: 0, correct_count: 0 })
+    const group = {
+      ...sampleOverview().groups[0],
+      latest_runs_by_benchmark: {
+        candy_logic: unknownCandy,
+        pelican_svg: pelicanRun({ verdict: 'degraded', avg_score: 20 })
+      }
+    }
+    const drawer = mount(GroupVerificationPublicDrawer, {
+      props: {
+        verification: {
+          group,
+          benchmarks: ['dubias_fingerprint', 'candy_logic', 'pelican_svg'],
+          runs: [unknownFp]
+        }
+      },
+      global: { stubs: { BaseDialog: { template: '<div><slot /></div>' } } }
+    })
+
+    // Fingerprint unknown verdict falls back to errorLabel without leaking i18n keys.
+    const fpLabel = drawer.get('li .text-right > div:first-child')
+    expect(fpLabel.text()).toBe('请求异常')
+    expect(drawer.text()).not.toContain('bogus_verdict')
+
+    // Non-fingerprint cards display verdict dot + label alongside score/result.
+    const pelicanVerdict = drawer.get('[data-testid="verification-iq-verdict-pelican_svg"]')
+    expect(pelicanVerdict.text()).toContain('疑似降智')
+    expect(pelicanVerdict.classes()).toEqual(expect.arrayContaining(['text-rose-600', 'dark:text-rose-400']))
+    expect(pelicanVerdict.get('span').classes()).toContain('bg-rose-500')
+    expect(drawer.get('[data-testid="verification-iq-card-pelican_svg"]').text()).toContain('20 分')
+
+    const candyVerdict = drawer.get('[data-testid="verification-iq-verdict-candy_logic"]')
+    expect(candyVerdict.text()).toContain('尚未检测')
+    expect(drawer.get('[data-testid="verification-iq-card-candy_logic"]').text()).toContain(zh.iqDetection.public.legend.error)
+  })
+
+  it('aligns IQDetectionPublicTrend classes, heights, titles, and aria-label for all 5 fingerprint tiers', () => {
+    const fpRuns = [strong, mild, warning, failed, error].map((run, id) => ({ ...run, id }))
+    const trend = mount(IQDetectionPublicTrend, {
+      props: { runs: fpRuns, benchmarkLabel: '模型指纹', testKey: 'fp-tiers' }
+    })
+    const bars = trend.findAll('[data-testid="iq-public-trend-bar"]').reverse()
+    expect(bars).toHaveLength(5)
+
+    const expected = [
+      { cls: slotClasses.strong, height: '99.5%', summary: tierSummary.strong, result: '匹配' },
+      { cls: slotClasses.mild, height: '75%', summary: tierSummary.mild, result: '基本匹配' },
+      { cls: slotClasses.warning, height: '51.7%', summary: tierSummary.warning, result: '波动' },
+      { cls: slotClasses.failed, height: '14%', summary: tierSummary.failed, result: '未通过' },
+      { cls: slotClasses.error, height: '100%', summary: tierSummary.error, result: '—' }
+    ]
+    expected.forEach((item, index) => {
+      expect(bars[index].classes()).toEqual(expect.arrayContaining(item.cls.split(' ')))
+      expect(bars[index].attributes('style')).toContain(`height: ${item.height}`)
+      expect(bars[index].attributes('title')).toContain(`· ${item.summary} · ${item.result}`)
+      expect(bars[index].attributes('title')).not.toContain('智商正常')
+    })
+
+    const aria = trend.get('[role="img"]').attributes('aria-label') ?? ''
+    expect(aria).toContain('匹配 1')
+    expect(aria).toContain('基本匹配 1')
+    expect(aria).toContain('波动 1')
+    expect(aria).toContain('未通过 1')
+    expect(aria).toContain('请求异常 1')
+    expect(aria).not.toContain('智商正常')
+  })
+
+  it('preserves candy_logic and pelican_svg trend styling while using unified display verdicts', () => {
+    const runs = [strong, mild, warning, failed, error, candyRun(), pelicanRun()].map((run, id) => ({ ...run, id }))
+    const trend = mount(IQDetectionPublicTrend, { props: { runs, benchmarkLabel: 'Test', testKey: 'tiers' } })
+    const bars = trend.findAll('[data-testid="iq-public-trend-bar"]').reverse()
+    const colors = [slotClasses.strong, slotClasses.mild, slotClasses.warning, slotClasses.failed,
+      slotClasses.error, 'bg-amber-500', 'bg-emerald-500']
+    expect(bars).toHaveLength(colors.length)
+    colors.forEach((color, index) => expect(bars[index].classes()).toEqual(expect.arrayContaining(color.split(' '))))
+
+    // Candy & pelican titles stay on standard IQ verdicts.
+    expect(bars[5].attributes('title')).toContain('部分波动 · 答对 2/3')
+    expect(bars[6].attributes('title')).toContain('智商正常 · 88 分')
+
+    // Mixed-benchmark aria-label counts by display verdict (strong+mild+pelican=3 normal, warning+candy=2 warning, failed=1 degraded, error=1 error).
+    const aria = trend.get('[role="img"]').attributes('aria-label') ?? ''
+    expect(aria).toContain('智商正常 3')
+    expect(aria).toContain('部分波动 2')
+    expect(aria).toContain('疑似降智 1')
+    expect(aria).toContain('请求异常 1')
+  })
+
+  it('aligns IQDetectionPublicGroupSheet health, row status, rates, and trend for dubias_fingerprint', () => {
+    // Backend says health='normal' / verdict='normal', but 5-tier classifies confidence=0.517 as 'warning'.
+    const group = {
+      group_id: 42,
+      group_name: 'Fingerprint Pool',
+      platform: 'openai',
+      configured_model: 'gpt-5.4',
+      benchmark_types: ['dubias_fingerprint', 'candy_logic'],
+      health: 'normal' as const,
+      latest_runs_by_benchmark: {
+        dubias_fingerprint: warning,
+        candy_logic: candyRun({ verdict: 'normal', correct_count: 3, graded_count: 3 })
+      }
+    }
+    expect(toPublicRunDisplayVerdict(warning)).toBe('warning')
+    expect(toPublicRunDisplayVerdict(mild)).toBe('normal')
+    expect(toPublicRunDisplayVerdict(failed)).toBe('degraded')
+    expect(resolvePublicGroupHealth(group, ['dubias_fingerprint', 'candy_logic'])).toBe('warning')
+
+    const sheet = mount(IQDetectionPublicGroupSheet, {
+      props: {
+        group,
+        benchmarks: ['dubias_fingerprint', 'candy_logic'],
+        trends: {
+          dubias_fingerprint: { runs: [warning, mild, strong], state: 'ready' },
+          candy_logic: { runs: [candyRun({ verdict: 'normal', correct_count: 3 })], state: 'ready' }
+        }
+      }
+    })
+
+    // Header health derives from worst public display verdict (warning from fingerprint).
+    expect(sheet.get('[data-testid="iq-public-health-42"]').text()).toContain('部分波动')
+
+    // Fingerprint row uses tier dot, tier text class, tier label, and formatted rates (never duplicated "波动 波动").
+    const fpStatus = sheet.get('[data-testid="iq-public-status-42-dubias_fingerprint"]')
+    expect(fpStatus.text()).toBe('波动')
+    expect(fpStatus.classes()).toEqual(expect.arrayContaining(textClasses.warning.split(' ')))
+    expect(fpStatus.get('span').classes()).toEqual(expect.arrayContaining(dotClasses.warning.split(' ')))
+    expect(sheet.get('[data-testid="iq-public-result-42-dubias_fingerprint"]').text()).toBe('通过率 100% · 平均置信度 51.7%')
+
+    // Trend bars align with 5-tier colors (oldest → newest: strong, mild, warning).
+    const trendBars = sheet
+      .get('[data-testid="iq-public-trend-42-dubias_fingerprint"]')
+      .findAll('[data-testid="iq-public-trend-bar"]')
+    expect(trendBars).toHaveLength(3)
+    expect(trendBars[0].classes()).toEqual(expect.arrayContaining(slotClasses.strong.split(' ')))
+    expect(trendBars[1].classes()).toEqual(expect.arrayContaining(slotClasses.mild.split(' ')))
+    expect(trendBars[2].classes()).toEqual(expect.arrayContaining(slotClasses.warning.split(' ')))
+
+    // Mild tier with backend verdict='warning' upgrades header health to 'normal' and shows '基本匹配'.
+    const mildGroup = {
+      ...group,
+      health: 'warning' as const,
+      latest_runs_by_benchmark: { dubias_fingerprint: mild }
+    }
+    expect(resolvePublicGroupHealth(mildGroup, ['dubias_fingerprint'])).toBe('normal')
+    const mildSheet = mount(IQDetectionPublicGroupSheet, {
+      props: {
+        group: mildGroup,
+        benchmarks: ['dubias_fingerprint'],
+        trends: { dubias_fingerprint: { runs: [mild], state: 'ready' } }
+      }
+    })
+    expect(mildSheet.get('[data-testid="iq-public-health-42"]').text()).toContain('智商正常')
+    const mildStatus = mildSheet.get('[data-testid="iq-public-status-42-dubias_fingerprint"]')
+    expect(mildStatus.text()).toBe('基本匹配')
+    expect(mildStatus.classes()).toEqual(expect.arrayContaining(textClasses.mild.split(' ')))
+    expect(mildStatus.get('span').classes()).toEqual(expect.arrayContaining(dotClasses.mild.split(' ')))
+    expect(mildSheet.get('[data-testid="iq-public-result-42-dubias_fingerprint"]').text()).toBe('通过率 75% · 平均置信度 95%')
+  })
+
+  it('shows the fingerprint legend in standalone IQDetectionPublicView when dubias_fingerprint is enabled', async () => {
+    resetAll()
+    publicApiMocks.getIQDetectionPublicOverview.mockResolvedValue({
+      ...sampleOverview(),
+      benchmark_types: ['dubias_fingerprint', 'candy_logic'],
+      groups: [
+        {
+          group_id: 10,
+          group_name: 'FP Pool',
+          platform: 'openai',
+          health: 'normal',
+          benchmark_types: ['dubias_fingerprint'],
+          latest_runs_by_benchmark: { dubias_fingerprint: strong }
+        }
+      ]
+    })
+    publicApiMocks.listIQDetectionPublicRuns.mockResolvedValue({
+      items: [strong],
+      total: 1,
+      page: 1,
+      page_size: 24,
+      pages: 1
+    })
+    const wrapper = mountView()
+    await flushPromises()
+
+    const fpLegend = wrapper.get('[data-testid="iq-public-fingerprint-legend"]')
+    expect(fpLegend.text()).toContain('模型指纹')
+    expect(fpLegend.text()).toContain('深绿 双项≥90% · 浅绿 ≥75% · 黄 <75% · 红 0% · 灰 异常')
+  })
+})
+
 describe('public view helpers', () => {
   it('renders only public fingerprint evidence, with older runs left and the latest on the right', async () => {
     const run = candyRun({
       benchmark_type: 'dubias_fingerprint', fingerprint_prediction: '<img src=x>', fingerprint_family: 'openai',
-      fingerprint_probability: 0.925, fingerprint_matched: true, fingerprint_decision: 'scored', verdict: 'normal'
+      correct_count: 3, fingerprint_probability: 0.925, fingerprint_matched: true, fingerprint_decision: 'scored', verdict: 'normal'
     })
     const group = { ...sampleOverview().groups[0], interval_minutes: 5, fingerprint_mode: 'account_patrol' as const,
       benchmark_types: ['dubias_fingerprint'], latest_runs_by_benchmark: { dubias_fingerprint: run } }
@@ -571,7 +990,7 @@ describe('public view helpers', () => {
     expect(slots).toHaveLength(18)
     expect(slots.slice(0, 16).every(slot => slot.classes().includes('bg-surface-3'))).toBe(true)
     expect(slots[16].classes()).toContain('bg-rose-500')
-    expect(slots[17].classes()).toContain('bg-emerald-500')
+    expect(slots[17].classes()).toContain('bg-emerald-700')
     expect(wrapper.text()).toContain('每格 5 分钟')
     expect(wrapper.find('[data-testid="verification-iq"]').exists()).toBe(false)
     await slots[17].trigger('mouseenter')
@@ -583,11 +1002,11 @@ describe('public view helpers', () => {
 
   it('derives scores per benchmark and orders benchmarks canonically', () => {
     const fpRun = candyRun({ benchmark_type: 'dubias_fingerprint', verdict: 'normal', fingerprint_pass_rate: 0.95, fingerprint_probability: 0.875 })
-    expect(resolvePublicRunScore(fpRun)).toBe(95)
+    expect(resolvePublicRunScore(fpRun)).toBe(87.5)
     expect(publicFingerprintRates(fpRun)).toEqual({ passRate: 0.95, confidence: 0.875 })
     expect(publicFingerprintRates({ ...fpRun, fingerprint_pass_rate: undefined })).toEqual({ passRate: 2 / 3, confidence: 0.875 })
     expect(publicFingerprintRates({ ...fpRun, verdict: 'error' })).toEqual({ passRate: null, confidence: null })
-    expect(describePublicRunResult(fpRun)).toEqual({ key: 'matched', params: { passRate: 95, confidence: 87.5 } })
+    expect(describePublicRunResult(fpRun)).toEqual({ key: 'mildMatched', params: { passRate: 95, confidence: 87.5 } })
     expect(resolvePublicFingerprintModels({
       benchmark_models: { dubias_fingerprint: ['b', ' a '] },
       latest_runs_by_benchmark_model: { dubias_fingerprint: { c: fpRun, b: fpRun } }
@@ -648,7 +1067,7 @@ describe('public view helpers', () => {
     expect(strips[0].get('[data-testid="fingerprint-strip-model"]').text()).toBe('gpt-5.4')
     expect(strips[0].get('[data-testid="fingerprint-strip-rates"]').text()).toBe('通过率 95% · 平均置信度 90%')
     const slotsA = strips[0].findAll('[data-testid="fingerprint-slot"]')
-    expect(slotsA[17].classes()).toContain('bg-emerald-500')
+    expect(slotsA[17].classes()).toContain('bg-emerald-700')
     expect(slotsA[16].classes()).toContain('bg-rose-500')
     expect(strips[1].findAll('[data-testid="fingerprint-slot"]')[17].classes()).toContain('border-dashed')
     expect(wrapper.text()).toContain('每格 15 分钟')
@@ -674,7 +1093,7 @@ describe('public view helpers', () => {
         verification: {
           group,
           benchmarks: ['dubias_fingerprint', 'candy_logic'],
-          runs: [candyRun({ benchmark_type: 'dubias_fingerprint', fingerprint_matched: true })],
+          runs: [candyRun({ benchmark_type: 'dubias_fingerprint', correct_count: 3, fingerprint_matched: true, verdict: 'normal' })],
         },
       },
     })
@@ -773,6 +1192,14 @@ describe('public i18n parity', () => {
     const enPublic = flatten((en as any).iqDetection.public).sort()
     expect(zhPublic.length).toBeGreaterThan(30)
     expect(enPublic).toEqual(zhPublic)
+    expect(flatten(en.iqDetection.fingerprint).sort()).toEqual(flatten(zh.iqDetection.fingerprint).sort())
+    expect(en.iqDetection.fingerprint.legend).toBe('Dark green both ≥90% · Light green ≥75% · Yellow <75% · Red 0% · Gray error')
+    expect(en.iqDetection.fingerprint.mildMatched).toBe('Mostly matched')
+    expect(en.iqDetection.fingerprint.errorLabel).toBe('Check error')
+    expect(en.iqDetection.fingerprint.tierSummary.mild).toBe('Mild match (≥75%)')
+    expect(en.iqDetection.public.result.mildMatched).toBe('Mostly matched')
+    expect('mildSummary' in en.iqDetection.fingerprint).toBe(false)
+    expect('mildSummary' in zh.iqDetection.fingerprint).toBe(false)
     for (const key of [
       'userVisibleSectionTitle',
       'userVisibleSectionHint',

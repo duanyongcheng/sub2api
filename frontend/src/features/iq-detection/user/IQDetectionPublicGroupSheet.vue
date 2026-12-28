@@ -44,7 +44,7 @@
       <li
         v-for="row in rows"
         :key="row.benchmark"
-        class="grid grid-cols-1 gap-x-5 gap-y-2.5 px-4 py-3 sm:px-5 md:grid-cols-[minmax(132px,176px)_minmax(150px,220px)_minmax(0,1fr)] md:items-center"
+        class="grid grid-cols-1 gap-x-5 gap-y-2.5 px-4 py-3 sm:px-5 md:grid-cols-[minmax(132px,176px)_minmax(150px,260px)_minmax(0,1fr)] md:items-center"
         :data-testid="`iq-public-row-${group.group_id}-${row.benchmark}`"
       >
         <div class="flex min-w-0 items-baseline justify-between gap-3 md:block">
@@ -63,14 +63,16 @@
         <div class="flex min-w-0 items-center gap-2.5">
           <span
             class="inline-flex shrink-0 items-center gap-1.5 text-[12.5px] font-semibold"
-            :class="verdictTextClass(row.verdict)"
+            :class="row.textClass"
+            :data-testid="`iq-public-status-${group.group_id}-${row.benchmark}`"
           >
-            <span class="h-1.5 w-1.5 rounded-full" :class="verdictDotClasses(row.verdict)" aria-hidden="true" />
-            {{ t(`iqDetection.verdict.${row.verdict}`) }}
+            <span class="h-1.5 w-1.5 rounded-full" :class="row.dotClass" aria-hidden="true" />
+            {{ row.statusLabel }}
           </span>
           <span
             v-if="row.resultText"
             class="truncate text-[12.5px] tabular-nums text-ink-2"
+            :title="row.resultText"
             :data-testid="`iq-public-result-${group.group_id}-${row.benchmark}`"
           >
             {{ row.resultText }}
@@ -98,7 +100,18 @@ import type { IQDetectionBenchmarkType } from '../types'
 import type { DisplayVerdict } from '../verdictMeta'
 import { formatDateTime, verdictBadgeClasses, verdictDotClasses } from '../verdictMeta'
 import type { IQDetectionPublicGroup, IQDetectionPublicRun } from './publicTypes'
-import { describePublicRunResult, runTimestamp, toDisplayVerdict } from './publicMeta'
+import {
+  describePublicRunResult,
+  fingerprintDotClasses,
+  fingerprintTextClasses,
+  formatFingerprintRate,
+  publicFingerprintLabelKey,
+  publicFingerprintRates,
+  publicFingerprintTier,
+  resolvePublicGroupHealth,
+  runTimestamp,
+  toDisplayVerdict
+} from './publicMeta'
 import IQDetectionPublicTrend from './IQDetectionPublicTrend.vue'
 
 export interface PublicTrendSlice {
@@ -114,7 +127,9 @@ const props = defineProps<{
 
 const { t } = useI18n()
 
-const health = computed<DisplayVerdict>(() => toDisplayVerdict(props.group.health))
+const health = computed<DisplayVerdict>(() =>
+  resolvePublicGroupHealth(props.group, props.benchmarks)
+)
 
 const hasAnyRun = computed(() =>
   props.benchmarks.some((b) => !!props.group.latest_runs_by_benchmark?.[b])
@@ -127,18 +142,47 @@ const rows = computed(() =>
       return {
         benchmark,
         hasRun: false,
-        verdict: 'untested' as DisplayVerdict,
+        dotClass: verdictDotClasses('untested'),
+        textClass: verdictTextClass('untested'),
+        statusLabel: t('iqDetection.verdict.untested'),
         resultText: '',
         checkedAgo: '',
         checkedAtFull: ''
       }
     }
-    const result = describePublicRunResult(run)
     const ts = runTimestamp(run)
+    if (benchmark === 'dubias_fingerprint') {
+      const tier = publicFingerprintTier(run)
+      const rates = publicFingerprintRates(run)
+      const hasRates = rates.passRate != null || rates.confidence != null
+      const fallbackResult = describePublicRunResult(run)
+      const resultText = hasRates
+        ? t('iqDetection.fingerprint.rates', {
+            passRate: formatFingerprintRate(rates.passRate),
+            confidence: formatFingerprintRate(rates.confidence)
+          })
+        : fallbackResult.key === 'none'
+          ? ''
+          : t(`iqDetection.public.result.${fallbackResult.key}`, fallbackResult.params)
+      return {
+        benchmark,
+        hasRun: true,
+        dotClass: fingerprintDotClasses[tier],
+        textClass: fingerprintTextClasses[tier],
+        statusLabel: t(publicFingerprintLabelKey(tier)),
+        resultText,
+        checkedAgo: formatRelativeTime(ts),
+        checkedAtFull: formatDateTime(ts)
+      }
+    }
+    const verdict = toDisplayVerdict(run.verdict)
+    const result = describePublicRunResult(run)
     return {
       benchmark,
       hasRun: true,
-      verdict: toDisplayVerdict(run.verdict),
+      dotClass: verdictDotClasses(verdict),
+      textClass: verdictTextClass(verdict),
+      statusLabel: t(`iqDetection.verdict.${verdict}`),
       resultText: result.key === 'none' ? '' : t(`iqDetection.public.result.${result.key}`, result.params),
       checkedAgo: formatRelativeTime(ts),
       checkedAtFull: formatDateTime(ts)

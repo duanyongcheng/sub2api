@@ -61,9 +61,14 @@ import { formatDateTime, verdictDotClasses } from '../verdictMeta'
 import type { DisplayVerdict } from '../verdictMeta'
 import {
   describePublicRunResult,
+  publicFingerprintLabelKey,
+  publicFingerprintSlotClass,
+  publicFingerprintSummaryKey,
+  publicFingerprintTier,
   resolvePublicRunScore,
   runTimestamp,
-  toDisplayVerdict
+  toPublicRunDisplayVerdict,
+  type PublicFingerprintTier
 } from './publicMeta'
 
 const props = withDefaults(
@@ -88,23 +93,32 @@ const MIN_BAR_PCT = 14
 const bars = computed(() => {
   const ordered = props.runs.slice(0, props.slots).reverse()
   return ordered.map((run) => {
-    const verdict = toDisplayVerdict(run.verdict)
+    const isFingerprint = run.benchmark_type === 'dubias_fingerprint'
+    const tier = isFingerprint ? publicFingerprintTier(run) : null
+    const verdict = toPublicRunDisplayVerdict(run)
     const score = resolvePublicRunScore(run)
     // Failed checks have no score: draw a full-height hollow column so an
     // outage reads as "no measurement" rather than as a high or tiny score.
-    const height = verdict === 'error' ? 100 : Math.max(MIN_BAR_PCT, score ?? MIN_BAR_PCT)
+    const isError = isFingerprint ? tier === 'error' || tier === 'empty' : verdict === 'error'
+    const height = isError ? 100 : Math.max(MIN_BAR_PCT, score ?? MIN_BAR_PCT)
     const result = describePublicRunResult(run)
     const resultText =
       result.key === 'none' ? '—' : t(`iqDetection.public.result.${result.key}`, result.params)
+    const summaryLabel =
+      isFingerprint && tier
+        ? t(publicFingerprintSummaryKey(tier))
+        : t(`iqDetection.verdict.${verdict}`)
     return {
       id: run.id,
       height,
-      colorClass:
-        verdict === 'error'
+      colorClass: isFingerprint
+        ? publicFingerprintSlotClass(run)
+        : verdict === 'error'
           ? 'border border-dashed border-red-500 bg-red-500/10 dark:border-red-400'
           : verdictDotClasses(verdict),
-      title: `${formatDateTime(runTimestamp(run))} · ${t(`iqDetection.verdict.${verdict}`)} · ${resultText}`,
-      verdict
+      title: `${formatDateTime(runTimestamp(run))} · ${summaryLabel} · ${resultText}`,
+      verdict,
+      fingerprintTier: tier
     }
   })
 })
@@ -112,13 +126,28 @@ const bars = computed(() => {
 const padCount = computed(() => Math.max(0, props.slots - bars.value.length))
 
 const ariaLabel = computed(() => {
-  const counts = new Map<DisplayVerdict, number>()
-  for (const bar of bars.value) {
-    counts.set(bar.verdict, (counts.get(bar.verdict) ?? 0) + 1)
+  const isPureFingerprint =
+    bars.value.length > 0 && bars.value.every((bar) => bar.fingerprintTier != null)
+  let parts: string[]
+  if (isPureFingerprint) {
+    const counts = new Map<PublicFingerprintTier, number>()
+    for (const bar of bars.value) {
+      if (bar.fingerprintTier) {
+        counts.set(bar.fingerprintTier, (counts.get(bar.fingerprintTier) ?? 0) + 1)
+      }
+    }
+    parts = (['strong', 'mild', 'warning', 'failed', 'error'] as const)
+      .filter((tier) => (counts.get(tier) ?? 0) > 0)
+      .map((tier) => `${t(publicFingerprintLabelKey(tier))} ${counts.get(tier)}`)
+  } else {
+    const counts = new Map<DisplayVerdict, number>()
+    for (const bar of bars.value) {
+      counts.set(bar.verdict, (counts.get(bar.verdict) ?? 0) + 1)
+    }
+    parts = (['normal', 'warning', 'degraded', 'error'] as const)
+      .filter((v) => (counts.get(v) ?? 0) > 0)
+      .map((v) => `${t(`iqDetection.verdict.${v}`)} ${counts.get(v)}`)
   }
-  const parts = (['normal', 'warning', 'degraded', 'error'] as const)
-    .filter((v) => (counts.get(v) ?? 0) > 0)
-    .map((v) => `${t(`iqDetection.verdict.${v}`)} ${counts.get(v)}`)
   return t('iqDetection.public.trend.aria', {
     benchmark: props.benchmarkLabel,
     n: bars.value.length,
