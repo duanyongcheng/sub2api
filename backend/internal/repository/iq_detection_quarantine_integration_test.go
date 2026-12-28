@@ -99,17 +99,23 @@ func TestDubiasIndependentSchedule(t *testing.T) {
 		minutes int
 		ids     []int64
 	}{{4, nil}, {5, []int64{1}}, {5, nil}, {15, []int64{1, 4}}, {60, []int64{1, 2, 4}}} {
-		window, claimed, err := repo.ClaimScheduledWindow(ctx, start.Add(time.Duration(tc.minutes)*time.Minute))
+		window, tasks, err := repo.ClaimScheduledTasks(ctx, start.Add(time.Duration(tc.minutes)*time.Minute))
 		require.NoError(t, err)
-		require.Equal(t, len(tc.ids) > 0, claimed)
-		if claimed {
-			require.Equal(t, tc.ids, window.GroupIDs)
-			require.NotContains(t, window.GroupLastScheduledAt, int64(3))
+		require.Equal(t, len(tc.ids) > 0, window != nil)
+		ids := make([]int64, 0, len(tasks))
+		for _, task := range tasks {
+			require.Equal(t, service.IQBenchmarkDubiasFingerprint, task.BenchmarkType)
+			ids = append(ids, task.GroupID)
+		}
+		if len(tc.ids) > 0 {
+			require.Equal(t, tc.ids, ids)
+			require.NotContains(t, window.GroupBenchmarkLastScheduledAt, "3:dubias_fingerprint")
 		}
 	}
+	// 修改配置不重置 (分组, 题型) 计时。
 	saved, err = repo.UpdateConfig(ctx, *saved, saved.Version)
 	require.NoError(t, err)
-	require.Equal(t, start.Add(time.Hour), saved.GroupLastScheduledAt[2])
+	require.Equal(t, start.Add(time.Hour), saved.GroupBenchmarkLastScheduledAt["2:dubias_fingerprint"])
 	require.Equal(t, cfg.GroupIDs, saved.GroupIDs)
 }
 
@@ -475,9 +481,9 @@ func TestIQDetectionQuarantineAsyncRunAndSnapshot(t *testing.T) {
 	cfg.Enabled = true
 	saved, err := svc.UpdateConfig(ctx, *cfg, cfg.Version, 1)
 	require.NoError(t, err)
-	claimed, ok, err := repo.ClaimScheduledWindow(ctx, time.Now())
+	claimed, tasks, err := repo.ClaimScheduledTasks(ctx, time.Now())
 	require.NoError(t, err)
-	require.True(t, ok)
+	require.NotEmpty(t, tasks)
 	require.Equal(t, saved.QuarantineDurationMinutes, claimed.QuarantineDurationMinutes)
 	require.Equal(t, saved.QuarantineGroupID, claimed.QuarantineGroupID)
 	require.Equal(t, saved.RecoveryGroupID, claimed.RecoveryGroupID)

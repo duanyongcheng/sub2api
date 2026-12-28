@@ -61,6 +61,8 @@ type IQDetectionPublicRun struct {
 	FingerprintPrediction  string                      `json:"fingerprint_prediction,omitempty"`
 	FingerprintFamily      string                      `json:"fingerprint_family,omitempty"`
 	FingerprintProbability *float64                    `json:"fingerprint_probability,omitempty"`
+	// FingerprintPassRate 已评分样本中匹配请求模型的比例（0..1，仅 dubias_fingerprint）。
+	FingerprintPassRate *float64 `json:"fingerprint_pass_rate,omitempty"`
 }
 
 // IQDetectionPublicGroup 用户侧概览中的单个分组。
@@ -75,6 +77,12 @@ type IQDetectionPublicGroup struct {
 	Health          *string  `json:"health"`
 	// LatestRunsByBenchmark 每个有记录的题型对应的最新一条记录（恒为非 nil 对象）。
 	LatestRunsByBenchmark map[string]*IQDetectionPublicRun `json:"latest_runs_by_benchmark"`
+	// LatestRunsByBenchmarkModel 启用题型 × 已配置模型的最新一条记录（恒为非 nil 对象）。
+	LatestRunsByBenchmarkModel map[string]map[string]*IQDetectionPublicRun `json:"latest_runs_by_benchmark_model"`
+	// BenchmarkModels 启用题型的已解析探测模型列表（Setting.models 为空时为分组默认模型）。
+	BenchmarkModels map[string][]string `json:"benchmark_models"`
+	// BenchmarkIntervals 启用题型的定时检测间隔（分钟，0 = 仅手动）。
+	BenchmarkIntervals map[string]int `json:"benchmark_intervals"`
 }
 
 // IQDetectionPublicOverview GET /api/v1/iq-detection/overview 返回结构。
@@ -129,39 +137,99 @@ func ToIQDetectionPublicRun(run *IQDetectionRun) *IQDetectionPublicRun {
 		}
 	}
 	if benchmarkType == IQBenchmarkDubiasFingerprint {
-		// Only expose a consensus prediction. The probability is the weakest reported confidence.
-		var matched bool
-		for _, sample := range run.Samples {
-			e := sample.FingerprintEval
-			if e == nil {
-				continue
-			}
-			if out.FingerprintMatched == nil {
-				out.FingerprintDecision = e.Decision
-				matched = e.Matched
-				out.FingerprintMatched = &matched
-				out.FingerprintPrediction = e.Prediction
-				out.FingerprintFamily = e.FamilyPrediction
-				out.FingerprintProbability = e.Probability
-				continue
-			}
-			matched = matched && e.Matched
-			if out.FingerprintDecision != e.Decision {
-				out.FingerprintDecision = "partial"
-			}
-			if out.FingerprintPrediction != e.Prediction {
-				out.FingerprintPrediction = ""
-				out.FingerprintProbability = nil
-			}
-			if out.FingerprintFamily != e.FamilyPrediction {
-				out.FingerprintFamily = ""
-			}
-			if e.Probability == nil || (out.FingerprintProbability != nil && *e.Probability < *out.FingerprintProbability) {
-				out.FingerprintProbability = e.Probability
-			}
-		}
+		applyIQPublicFingerprintSummary(out, run)
 	}
 	return out
+}
+
+// applyIQPublicFingerprintSummary 基于全部已评分样本汇总指纹结果：平均置信度、通过率与多数预测。
+func applyIQPublicFingerprintSummary(out *IQDetectionPublicRun, run *IQDetectionRun) {
+	var (
+		hasEval              bool
+		graded, correct      int
+		probSum              float64
+		probCount            int
+		predictions          = newIQMajorityCounter()
+		families             = newIQMajorityCounter()
+		decisions            = newIQMajorityCounter()
+		ungradedDecisionVote = newIQMajorityCounter()
+	)
+	for i := range run.Samples {
+		sample := &run.Samples[i]
+		e := sample.FingerprintEval
+		if e == nil {
+			continue
+		}
+		hasEval = true
+		if !sample.Graded {
+			ungradedDecisionVote.add(e.Decision)
+			continue
+		}
+		graded++
+		if sample.OK {
+			correct++
+		}
+		p := e.MatchProbability
+		if p == nil {
+			p = e.Probability
+		}
+		if p != nil {
+			probSum += *p
+			probCount++
+		}
+		predictions.add(e.Prediction)
+		families.add(e.FamilyPrediction)
+		decisions.add(e.Decision)
+	}
+	if !hasEval {
+		return
+	}
+	matched := run.Verdict == IQVerdictNormal
+	out.FingerprintMatched = &matched
+	out.FingerprintPrediction = predictions.top()
+	out.FingerprintFamily = families.top()
+	out.FingerprintDecision = decisions.top()
+	if out.FingerprintDecision == "" {
+		out.FingerprintDecision = ungradedDecisionVote.top()
+	}
+	if probCount > 0 {
+		avg := probSum / float64(probCount)
+		out.FingerprintProbability = &avg
+	}
+	if graded > 0 {
+		rate := float64(correct) / float64(graded)
+		out.FingerprintPassRate = &rate
+	}
+}
+
+// iqMajorityCounter 统计出现次数最多的非空值（并列时取最先出现者）。
+type iqMajorityCounter struct {
+	counts map[string]int
+	order  []string
+}
+
+func newIQMajorityCounter() *iqMajorityCounter {
+	return &iqMajorityCounter{counts: map[string]int{}}
+}
+
+func (c *iqMajorityCounter) add(value string) {
+	if value == "" {
+		return
+	}
+	if _, ok := c.counts[value]; !ok {
+		c.order = append(c.order, value)
+	}
+	c.counts[value]++
+}
+
+func (c *iqMajorityCounter) top() string {
+	best, bestCount := "", 0
+	for _, value := range c.order {
+		if c.counts[value] > bestCount {
+			best, bestCount = value, c.counts[value]
+		}
+	}
+	return best
 }
 
 // GetUserVisibility 返回用户侧入口是否开放（GET /iq-detection/visibility）。
@@ -238,6 +306,10 @@ func (s *IQDetectionService) GetPublicOverview(ctx context.Context, allowedGroup
 	if err != nil {
 		return nil, err
 	}
+	latestByModel, err := s.repo.GetLatestRunsByGroupBenchmarkModel(ctx, groupIDs)
+	if err != nil {
+		return nil, err
+	}
 
 	visibleBenchmarkSet := make(map[string]struct{}, 2)
 	for _, gid := range groupIDs {
@@ -247,12 +319,15 @@ func (s *IQDetectionService) GetPublicOverview(ctx context.Context, allowedGroup
 			visibleBenchmarkSet[bt] = struct{}{}
 		}
 		item := IQDetectionPublicGroup{
-			GroupID:               gid,
-			GroupName:             g.Name,
-			Platform:              g.Platform,
-			ConfiguredModel:       ResolveIQDetectionGroupModel(cfg, gid, g.Platform, ""),
-			BenchmarkTypes:        append([]string(nil), groupBenchmarks...),
-			LatestRunsByBenchmark: map[string]*IQDetectionPublicRun{},
+			GroupID:                    gid,
+			GroupName:                  g.Name,
+			Platform:                   g.Platform,
+			ConfiguredModel:            ResolveIQDetectionGroupModel(cfg, gid, g.Platform, ""),
+			BenchmarkTypes:             append([]string(nil), groupBenchmarks...),
+			LatestRunsByBenchmark:      map[string]*IQDetectionPublicRun{},
+			LatestRunsByBenchmarkModel: map[string]map[string]*IQDetectionPublicRun{},
+			BenchmarkModels:            map[string][]string{},
+			BenchmarkIntervals:         map[string]int{},
 		}
 		if interval, exists := cfg.GroupIntervals[gid]; exists {
 			item.IntervalMinutes = interval
@@ -260,7 +335,16 @@ func (s *IQDetectionService) GetPublicOverview(ctx context.Context, allowedGroup
 			item.IntervalMinutes = cfg.IntervalMinutes
 		}
 		if slices.Contains(groupBenchmarks, IQBenchmarkDubiasFingerprint) {
-			item.FingerprintMode = fingerprintRunMode(cfg, gid, "")
+			fingerprint := ResolveIQGroupBenchmarkSetting(cfg, gid, IQBenchmarkDubiasFingerprint)
+			item.FingerprintMode = fingerprint.RunMode
+			item.IntervalMinutes = fingerprint.IntervalMinutes
+			if len(fingerprint.Models) > 0 {
+				item.ConfiguredModel = fingerprint.Models[0]
+			}
+		}
+		for _, bt := range groupBenchmarks {
+			item.BenchmarkModels[bt] = ResolveIQGroupBenchmarkModels(cfg, gid, g.Platform, bt)
+			item.BenchmarkIntervals[bt] = ResolveIQGroupBenchmarkSetting(cfg, gid, bt).IntervalMinutes
 		}
 		if item.GroupName == "" {
 			item.GroupName = fmt.Sprintf("#%d", gid)
@@ -276,6 +360,19 @@ func (s *IQDetectionService) GetPublicOverview(ctx context.Context, allowedGroup
 			item.LatestRunsByBenchmark[bt] = ToIQDetectionPublicRun(r)
 			if primaryRun == nil || r.CompletedAt.After(primaryRun.CompletedAt) || (r.CompletedAt.Equal(primaryRun.CompletedAt) && r.ID > primaryRun.ID) {
 				primaryRun = r
+			}
+		}
+		for bt, models := range item.BenchmarkModels {
+			byModel := latestByModel[gid][bt]
+			for _, model := range models {
+				r := byModel[model]
+				if r == nil || r.GroupID != gid || r.TriggerType == IQDetectionTriggerQuarantineRecheck {
+					continue
+				}
+				if item.LatestRunsByBenchmarkModel[bt] == nil {
+					item.LatestRunsByBenchmarkModel[bt] = map[string]*IQDetectionPublicRun{}
+				}
+				item.LatestRunsByBenchmarkModel[bt][model] = ToIQDetectionPublicRun(r)
 			}
 		}
 

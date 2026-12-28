@@ -222,16 +222,20 @@ func NormalizeIQGroupBenchmarks(raw map[int64][]string) (map[int64][]string, err
 }
 
 // ResolveIQDetectionGroupBenchmarks 解析单个分组实际启用的题型列表。
-// 优先级：group_benchmarks[groupID] > 全局 benchmark_types / benchmark_type 兼容回退。
+// 优先级：group_benchmark_settings[groupID] 中 enabled 的题型 > group_benchmarks[groupID] > 全局 benchmark_types / benchmark_type 兼容回退。
 func ResolveIQDetectionGroupBenchmarks(cfg *IQDetectionConfig, groupID int64) []string {
-	if cfg != nil && len(cfg.GroupBenchmarks) > 0 {
-		if raw, ok := cfg.GroupBenchmarks[groupID]; ok && len(raw) > 0 {
-			if norm, err := NormalizeAndValidateIQBenchmarkTypes(raw, ""); err == nil && len(norm) > 0 {
-				return norm
+	if cfg != nil && len(cfg.GroupBenchmarkSettings[groupID]) > 0 {
+		enabled := make([]string, 0, len(iqCanonicalBenchmarks))
+		for _, bt := range iqCanonicalBenchmarks {
+			if ResolveIQGroupBenchmarkSetting(cfg, groupID, bt).Enabled {
+				enabled = append(enabled, bt)
 			}
 		}
+		if len(enabled) > 0 {
+			return enabled
+		}
 	}
-	return EffectiveIQBenchmarkTypes(cfg)
+	return legacyIQGroupBenchmarks(cfg, groupID)
 }
 
 // UnionIQGroupBenchmarks 计算当前已选分组实际启用的所有题型并集（按规范顺序）。

@@ -51,6 +51,43 @@ func isIQProbeOverload(err error) bool {
 		iqProbeOverloadMessage.MatchString(probeErr.message)
 }
 
+// isIQProbeModelUnavailable 判断探针错误是否为“模型在该账号上不可用”：HTTP 404；
+// 400/404 且 code/type 为 model_not_found 等；或 Codex ChatGPT 账号的 plan-gated 400。
+// 此类账号样本应被丢弃（不计分母、不触发隔离），换下一个候选账号。
+func isIQProbeModelUnavailable(err error) bool {
+	var probeErr *iqProbeError
+	if !errors.As(err, &probeErr) || probeErr == nil {
+		return false
+	}
+	if probeErr.httpStatus == http.StatusNotFound {
+		return true
+	}
+	clientStatus := false
+	for _, status := range []int{probeErr.httpStatus, probeErr.status} {
+		if status == http.StatusBadRequest || status == http.StatusNotFound {
+			clientStatus = true
+		}
+	}
+	if !clientStatus {
+		return false
+	}
+	if iqProbeModelUnavailableCode(probeErr.code) || iqProbeModelUnavailableCode(probeErr.errorType) {
+		return true
+	}
+	if probeErr.httpStatus == http.StatusBadRequest || probeErr.status == http.StatusBadRequest {
+		return strings.Contains(normalizeModelNotFoundBody([]byte(probeErr.message)), openAICodexPlanGatedModelPhrase)
+	}
+	return false
+}
+
+func iqProbeModelUnavailableCode(value string) bool {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "model_not_found", "model_not_available", "unsupported_model", "invalid_model":
+		return true
+	}
+	return false
+}
+
 func iqProbeOverloadCode(value string) bool {
 	switch strings.ToLower(value) {
 	case "server_is_overloaded", "slow_down", "overloaded", "overloaded_error":

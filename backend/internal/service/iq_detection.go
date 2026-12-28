@@ -97,6 +97,15 @@ type IQDetectionConfig struct {
 	QuarantineRecheckEnabled         bool                `json:"quarantine_recheck_enabled"`
 	QuarantineRecheckIntervalMinutes int                 `json:"quarantine_recheck_interval_minutes"`
 	QuarantineRecheckRequiredPasses  int                 `json:"quarantine_recheck_required_passes"`
+
+	// GroupBenchmarkSettings 分组 × 题型独立设置（GET 恒为完整视图；缺省时由旧字段推导）。
+	GroupBenchmarkSettings map[int64]map[string]IQGroupBenchmarkSetting `json:"group_benchmark_settings"`
+	// GroupBenchmarkLastScheduledAt 调度器内部状态（key "<gid>:<benchmark>"），只读暴露，PUT 时忽略。
+	GroupBenchmarkLastScheduledAt map[string]time.Time `json:"group_benchmark_last_scheduled_at"`
+	// BenchmarkEfforts 按题型的推理强度（GET 恒三项齐全，缺省回退 reasoning_effort）。
+	BenchmarkEfforts map[string]string `json:"benchmark_efforts"`
+	// FingerprintPassRatio 指纹多账号判定 normal 所需匹配率（0..100，默认 80）。
+	FingerprintPassRatio int `json:"fingerprint_pass_ratio"`
 }
 
 // IQDetectionSample 单次抽检请求样本明细。
@@ -149,9 +158,11 @@ type IQDetectionRun struct {
 	ErrorMessage       string              `json:"error_message"`
 	Samples            []IQDetectionSample `json:"samples"`
 	QuarantineLogIDs   []int64             `json:"-"`
-	StartedAt          time.Time           `json:"started_at"`
-	CompletedAt        time.Time           `json:"completed_at"`
-	CreatedAt          time.Time           `json:"created_at"`
+	// Skipped 表示本次探测因模型在全部候选账号上不可用而无任何样本，不应落库。
+	Skipped     bool      `json:"-"`
+	StartedAt   time.Time `json:"started_at"`
+	CompletedAt time.Time `json:"completed_at"`
+	CreatedAt   time.Time `json:"created_at"`
 }
 
 // IQDetectionGroupStatus 已配置分组的实时抽检状态视图。
@@ -167,6 +178,8 @@ type IQDetectionGroupStatus struct {
 	InFlightBenchmarks      []string                   `json:"in_flight_benchmarks,omitempty"`
 	LatestRun               *IQDetectionRun            `json:"latest_run"`
 	LatestRunsByBenchmark   map[string]*IQDetectionRun `json:"latest_runs_by_benchmark,omitempty"`
+	// LatestRunsByBenchmarkModel 每个题型下每个请求模型的最新一条记录（恒为非 nil 对象）。
+	LatestRunsByBenchmarkModel map[string]map[string]*IQDetectionRun `json:"latest_runs_by_benchmark_model"`
 }
 
 // IQDetectionOverviewSummary 管理端概览指标卡片汇总。
@@ -195,8 +208,10 @@ type IQDetectionRunFilter struct {
 	GroupIDs      []int64
 	Verdict       string
 	BenchmarkType string
-	Page          int
-	PageSize      int
+	// Model 非空时精确匹配 requested_model。
+	Model    string
+	Page     int
+	PageSize int
 }
 
 // IQDetectionRunNowInput 手动立即触发抽检入参（空字段回退当前已保存配置）。
@@ -226,10 +241,12 @@ type IQDetectionRepository interface {
 	IQDetectionQuarantineRepository
 	GetConfig(ctx context.Context) (*IQDetectionConfig, error)
 	UpdateConfig(ctx context.Context, cfg IQDetectionConfig, expectedVersion int64) (*IQDetectionConfig, error)
-	ClaimScheduledWindow(ctx context.Context, now time.Time) (*IQDetectionConfig, bool, error)
+	// ClaimScheduledTasks 在事务 + FOR UPDATE 内计算并抢占本轮到期的 (分组, 题型)；无到期任务时返回 nil 配置。
+	ClaimScheduledTasks(ctx context.Context, now time.Time) (*IQDetectionConfig, []IQScheduledTask, error)
 	CreateRun(ctx context.Context, run *IQDetectionRun) error
 	GetLatestRunsByGroupIDs(ctx context.Context, groupIDs []int64) (map[int64]*IQDetectionRun, error)
 	GetLatestRunsByGroupAndBenchmark(ctx context.Context, groupIDs []int64) (map[int64]map[string]*IQDetectionRun, error)
+	GetLatestRunsByGroupBenchmarkModel(ctx context.Context, groupIDs []int64) (map[int64]map[string]map[string]*IQDetectionRun, error)
 	ListRuns(ctx context.Context, filter IQDetectionRunFilter) ([]IQDetectionRun, int64, error)
 	PruneGroupRuns(ctx context.Context, groupID int64, keepLatest int) error
 }
@@ -278,6 +295,10 @@ func DefaultIQDetectionConfig() IQDetectionConfig {
 		FingerprintFailStreak:            1,
 		QuarantineRecheckIntervalMinutes: 15,
 		QuarantineRecheckRequiredPasses:  2,
+		GroupBenchmarkSettings:           map[int64]map[string]IQGroupBenchmarkSetting{},
+		GroupBenchmarkLastScheduledAt:    map[string]time.Time{},
+		BenchmarkEfforts:                 map[string]string{},
+		FingerprintPassRatio:             IQDetectionDefaultFingerprintPassRatio,
 	}
 }
 
@@ -360,11 +381,28 @@ func NormalizeAndValidateIQDetectionConfig(input IQDetectionConfig) (IQDetection
 		cfg.GroupFingerprintModes[gid] = mode
 	}
 
+	efforts, err := normalizeIQBenchmarkEfforts(cfg.BenchmarkEfforts)
+	if err != nil {
+		return cfg, err
+	}
+	cfg.BenchmarkEfforts = efforts
+	if cfg.GroupBenchmarkSettings != nil {
+		if err := normalizeIQGroupBenchmarkSettings(&cfg); err != nil {
+			return cfg, err
+		}
+	}
+
 	if cfg.FingerprintMatchMode == "" && cfg.FingerprintFailStreak == 0 {
 		cfg.FingerprintFailStreak = 1
 		if cfg.FingerprintConfidenceThreshold == 0 {
 			cfg.FingerprintConfidenceThreshold = 75
 		}
+		if cfg.FingerprintPassRatio == 0 {
+			cfg.FingerprintPassRatio = IQDetectionDefaultFingerprintPassRatio
+		}
+	}
+	if cfg.FingerprintPassRatio < 0 || cfg.FingerprintPassRatio > 100 {
+		return cfg, fmt.Errorf("%w: fingerprint_pass_ratio must be between 0 and 100", ErrIQDetectionInvalidConfig)
 	}
 	if cfg.FingerprintMatchMode == "" {
 		cfg.FingerprintMatchMode = "family"
@@ -596,7 +634,20 @@ func (s *IQDetectionService) GetConfig(ctx context.Context) (*IQDetectionConfig,
 	cfg.BenchmarkType = cfg.BenchmarkTypes[0]
 	cfg.BuiltinPrompt = IQDetectionPromptForBenchmark(cfg.BenchmarkType)
 	cfg.BuiltinPrompts = BuiltinIQDetectionPrompts()
+	applyIQConfigFullView(cfg)
 	return cfg, nil
+}
+
+// applyIQConfigFullView 填充 GET 所需的完整视图：每个分组三个题型的 Setting 与三项推理强度。
+func applyIQConfigFullView(cfg *IQDetectionConfig) {
+	if cfg == nil {
+		return
+	}
+	cfg.GroupBenchmarkSettings = EffectiveIQGroupBenchmarkSettings(cfg)
+	cfg.BenchmarkEfforts = EffectiveIQBenchmarkEfforts(cfg)
+	if cfg.GroupBenchmarkLastScheduledAt == nil {
+		cfg.GroupBenchmarkLastScheduledAt = map[string]time.Time{}
+	}
 }
 
 // UpdateConfig 校验并持久化配置（带乐观锁 version 校验 + 目标分组平台合法性校验与分组模型/题型归一化）。
@@ -664,10 +715,17 @@ func (s *IQDetectionService) UpdateConfig(
 	if updated.GroupBenchmarks == nil {
 		updated.GroupBenchmarks = map[int64][]string{}
 	}
+	if updated.GroupIntervals == nil {
+		updated.GroupIntervals = map[int64]int{}
+	}
+	if updated.GroupFingerprintModes == nil {
+		updated.GroupFingerprintModes = map[int64]string{}
+	}
 	updated.BenchmarkTypes = EffectiveIQBenchmarkTypes(updated)
 	updated.BenchmarkType = updated.BenchmarkTypes[0]
 	updated.BuiltinPrompt = IQDetectionPromptForBenchmark(updated.BenchmarkType)
 	updated.BuiltinPrompts = BuiltinIQDetectionPrompts()
+	applyIQConfigFullView(updated)
 	return updated, nil
 }
 
@@ -699,6 +757,10 @@ func (s *IQDetectionService) GetOverview(ctx context.Context) (*IQDetectionOverv
 		inFlight[gid] = s.groupInFlightBenchmarks(gid)
 	}
 	latestByBench, err := s.repo.GetLatestRunsByGroupAndBenchmark(ctx, cfg.GroupIDs)
+	if err != nil {
+		return nil, err
+	}
+	latestByModel, err := s.repo.GetLatestRunsByGroupBenchmarkModel(ctx, cfg.GroupIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -757,6 +819,8 @@ func (s *IQDetectionService) GetOverview(ctx context.Context) (*IQDetectionOverv
 			InFlightBenchmarks:    inFlightBenchmarks,
 			LatestRun:             primaryRun,
 			LatestRunsByBenchmark: benchMap,
+
+			LatestRunsByBenchmarkModel: normalizeIQRunsByBenchmarkModel(latestByModel[gid], gid),
 		}
 		if primaryRun != nil && item.Platform == "" {
 			item.Platform = primaryRun.Platform
@@ -835,6 +899,10 @@ func (s *IQDetectionService) ListRuns(ctx context.Context, filter IQDetectionRun
 	if filter.BenchmarkType != "" && !IsValidIQBenchmarkType(filter.BenchmarkType) {
 		return nil, 0, fmt.Errorf("%w: invalid benchmark_type filter %q", ErrIQDetectionInvalidConfig, filter.BenchmarkType)
 	}
+	filter.Model = strings.TrimSpace(filter.Model)
+	if len(filter.Model) > 128 {
+		return nil, 0, fmt.Errorf("%w: model filter exceeds 128 characters", ErrIQDetectionInvalidConfig)
+	}
 
 	items, total, err := s.repo.ListRuns(ctx, filter)
 	if err != nil {
@@ -906,21 +974,13 @@ func (s *IQDetectionService) prepareManualRun(ctx context.Context, input IQDetec
 	}
 
 	effort := strings.ToLower(strings.TrimSpace(input.ReasoningEffort))
-	if effort == "" {
-		effort = cfg.ReasoningEffort
-	}
-	if effort == "" {
-		effort = IQDetectionDefaultEffort
-	}
-	if !isValidIQDetectionEffort(effort) {
+	if effort != "" && !isValidIQDetectionEffort(effort) {
 		return nil, fmt.Errorf("%w: reasoning_effort must be one of low, medium, high, xhigh, max", ErrIQDetectionInvalidConfig)
 	}
 
+	// 0 表示使用各题型 Setting.tests_per_group（缺省全局 tests_per_group）。
 	testsPerGroup := input.TestsPerGroup
-	if testsPerGroup == 0 {
-		testsPerGroup = cfg.TestsPerGroup
-	}
-	if testsPerGroup < 1 || testsPerGroup > IQDetectionMaxTestsPerGroup {
+	if testsPerGroup != 0 && (testsPerGroup < 1 || testsPerGroup > IQDetectionMaxTestsPerGroup) {
 		return nil, fmt.Errorf("%w: tests_per_group must be between 1 and %d", ErrIQDetectionInvalidConfig, IQDetectionMaxTestsPerGroup)
 	}
 	runMode := strings.ToLower(strings.TrimSpace(input.RunMode))
@@ -990,7 +1050,18 @@ func (s *IQDetectionService) RunNow(ctx context.Context, input IQDetectionRunNow
 	batchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), IQDetectionBatchExecutionTimeout)
 	defer cancel()
 
-	return s.executeGroupBatch(batchCtx, prep.cfg, prep.targetGroupIDs, prep.overrideBenchmarks, prep.overrideModels, prep.effort, prep.testsPerGroup, IQDetectionTriggerManual, prep.runMode, prep.accountIDs)
+	return s.executeGroupBatch(batchCtx, prep.cfg, prep.targetGroupIDs, prep.overrideBenchmarks, prep.runOptions(IQDetectionTriggerManual))
+}
+
+func (p *preparedManualIQBatch) runOptions(triggerType string) iqRunOptions {
+	return iqRunOptions{
+		overrideModels: p.overrideModels,
+		effort:         p.effort,
+		testsPerGroup:  p.testsPerGroup,
+		triggerType:    triggerType,
+		runMode:        p.runMode,
+		accountIDs:     p.accountIDs,
+	}
 }
 
 // StartManualRun 同步完成配置校验与分组 in_flight 原子抢占后立即返回，将耗时上游探测放到后台协程执行，
@@ -1024,7 +1095,7 @@ func (s *IQDetectionService) StartManualRun(ctx context.Context, input IQDetecti
 		defer s.releaseBackgroundSlot()
 		batchCtx, cancel := context.WithTimeout(parentCtx, IQDetectionBatchExecutionTimeout)
 		defer cancel()
-		_ = s.runClaimedTasks(batchCtx, prep.cfg, claimedTasks, prep.overrideModels, prep.effort, prep.testsPerGroup, IQDetectionTriggerManual, prep.runMode, prep.accountIDs)
+		_ = s.runClaimedTasks(batchCtx, prep.cfg, claimedTasks, prep.runOptions(IQDetectionTriggerManual))
 	}()
 
 	return &IQDetectionRunBatchResult{
@@ -1110,21 +1181,41 @@ func (s *IQDetectionService) releaseBackgroundSlot() {
 	}
 }
 
-// RunScheduledPatrol 由后台定时巡检调用：原子抢占巡检窗口后并发执行配置内各分组及其各自配置的题型。
+// RunScheduledPatrol 由后台定时巡检调用：在事务内抢占本轮到期的 (分组, 题型) 后并发执行，
+// 每个任务按其 Setting 的模型列表 / 题型推理强度 / 轮数 / 指纹模式依次探测。
 func (s *IQDetectionService) RunScheduledPatrol(ctx context.Context, now time.Time) (*IQDetectionRunBatchResult, bool, error) {
-	cfg, claimed, err := s.repo.ClaimScheduledWindow(ctx, now)
-	if err != nil || !claimed || cfg == nil {
-		return nil, claimed, err
+	cfg, tasks, err := s.repo.ClaimScheduledTasks(ctx, now)
+	if err != nil || cfg == nil || len(tasks) == 0 {
+		return nil, false, err
 	}
-	targetGroupIDs := deduplicatePositiveInt64s(cfg.GroupIDs)
-	if len(targetGroupIDs) == 0 {
-		return &IQDetectionRunBatchResult{
-			SkippedInFlightGroups: []int64{},
-			Runs:                  []IQDetectionRun{},
-		}, true, nil
+
+	groupSet := make(map[int64]struct{}, len(tasks))
+	claimedGroups := make(map[int64]struct{}, len(tasks))
+	claimedTasks := make([]iqInFlightKey, 0, len(tasks))
+	for _, task := range tasks {
+		groupSet[task.GroupID] = struct{}{}
+		key := iqInFlightKey{groupID: task.GroupID, benchmarkType: NormalizeIQBenchmarkType(task.BenchmarkType)}
+		if s.tryAcquireInFlight(key) {
+			claimedTasks = append(claimedTasks, key)
+			claimedGroups[task.GroupID] = struct{}{}
+		}
 	}
-	res, runErr := s.executeGroupBatch(ctx, cfg, targetGroupIDs, nil, nil, cfg.ReasoningEffort, cfg.TestsPerGroup, IQDetectionTriggerScheduled, "", nil)
-	return res, true, runErr
+	skipped := make([]int64, 0)
+	for _, task := range tasks {
+		if _, ok := claimedGroups[task.GroupID]; !ok && !containsInt64(skipped, task.GroupID) {
+			skipped = append(skipped, task.GroupID)
+		}
+	}
+	results := []IQDetectionRun{}
+	if len(claimedTasks) > 0 {
+		results = s.runClaimedTasks(ctx, cfg, claimedTasks, iqRunOptions{triggerType: IQDetectionTriggerScheduled})
+	}
+	return &IQDetectionRunBatchResult{
+		RequestedGroups:       len(groupSet),
+		ExecutedGroups:        len(claimedGroups),
+		SkippedInFlightGroups: skipped,
+		Runs:                  results,
+	}, true, nil
 }
 
 func (s *IQDetectionService) claimBatchTasks(
@@ -1164,22 +1255,23 @@ func (s *IQDetectionService) claimBatchTasks(
 	return claimedTasks, len(executedGroupSet), skippedIDs
 }
 
+// iqRunOptions 一批任务的覆写参数；空值表示使用各 (分组, 题型) Setting 与题型推理强度。
+type iqRunOptions struct {
+	overrideModels []string
+	effort         string
+	testsPerGroup  int
+	triggerType    string
+	runMode        string
+	accountIDs     []int64
+}
+
 func (s *IQDetectionService) runClaimedTasks(
 	ctx context.Context,
 	cfg *IQDetectionConfig,
 	claimedTasks []iqInFlightKey,
-	overrideModels []string,
-	effort string,
-	testsPerGroup int,
-	triggerType string,
-	runMode string,
-	accountIDs []int64,
+	opts iqRunOptions,
 ) []IQDetectionRun {
 	resultsByTask := make([][]IQDetectionRun, len(claimedTasks))
-	models := overrideModels
-	if len(models) == 0 {
-		models = []string{""}
-	}
 	var eg errgroup.Group
 	eg.SetLimit(IQDetectionMaxConcurrentGroups)
 
@@ -1192,10 +1284,34 @@ func (s *IQDetectionService) runClaimedTasks(
 					logger.LegacyPrintf("service.iq_detection", "[IQDetectionService] panic probing group=%d benchmark=%s: %v", tk.groupID, tk.benchmarkType, r)
 				}
 			}()
+			setting := ResolveIQGroupBenchmarkSetting(cfg, tk.groupID, tk.benchmarkType)
+			models := opts.overrideModels
+			if len(models) == 0 {
+				models = setting.Models
+			}
+			if len(models) == 0 {
+				models = []string{""}
+			}
+			effort := ResolveIQBenchmarkEffort(cfg, tk.benchmarkType, opts.effort)
+			tests := opts.testsPerGroup
+			if tests <= 0 {
+				tests = setting.TestsPerGroup
+			}
+			if tests <= 0 {
+				tests = iqGlobalTestsPerGroup(cfg)
+			}
+			runMode := opts.runMode
+			if runMode == "" && tk.benchmarkType == IQBenchmarkDubiasFingerprint {
+				runMode = setting.RunMode
+			}
 			taskResults := make([]IQDetectionRun, 0, len(models))
 			for _, overrideModel := range models {
-				effectiveRounds := EffectiveTestsPerGroupForBenchmark(tk.benchmarkType, testsPerGroup)
-				run := s.probeSingleGroup(ctx, cfg, tk.groupID, tk.benchmarkType, overrideModel, effort, effectiveRounds, triggerType, runMode, accountIDs)
+				effectiveRounds := EffectiveTestsPerGroupForBenchmark(tk.benchmarkType, tests)
+				run := s.probeSingleGroup(ctx, cfg, tk.groupID, tk.benchmarkType, overrideModel, effort, effectiveRounds, opts.triggerType, runMode, opts.accountIDs)
+				if run.Skipped {
+					logger.LegacyPrintf("service.iq_detection", "skip run group=%d benchmark=%s model=%s: %s", tk.groupID, tk.benchmarkType, run.RequestedModel, run.ErrorMessage)
+					continue
+				}
 				if s.repo != nil && (!s.isShuttingDown() || len(run.QuarantineLogIDs) > 0) {
 					persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 					if createErr := s.repo.CreateRun(persistCtx, &run); createErr == nil {
@@ -1231,12 +1347,7 @@ func (s *IQDetectionService) executeGroupBatch(
 	cfg *IQDetectionConfig,
 	groupIDs []int64,
 	overrideBenchmarks []string,
-	overrideModels []string,
-	effort string,
-	testsPerGroup int,
-	triggerType string,
-	runMode string,
-	accountIDs []int64,
+	opts iqRunOptions,
 ) (*IQDetectionRunBatchResult, error) {
 	claimedTasks, executedGroups, skippedIDs := s.claimBatchTasks(cfg, groupIDs, overrideBenchmarks)
 	if len(claimedTasks) == 0 {
@@ -1248,7 +1359,7 @@ func (s *IQDetectionService) executeGroupBatch(
 		}, nil
 	}
 
-	results := s.runClaimedTasks(ctx, cfg, claimedTasks, overrideModels, effort, testsPerGroup, triggerType, runMode, accountIDs)
+	results := s.runClaimedTasks(ctx, cfg, claimedTasks, opts)
 
 	return &IQDetectionRunBatchResult{
 		RequestedGroups:       len(groupIDs),
@@ -1327,7 +1438,7 @@ func (s *IQDetectionService) probeSingleGroup(
 		return run
 	}
 
-	eligible, err := s.listEligibleGroupAccounts(ctx, group, model)
+	eligible, modelBlocked, err := s.listEligibleGroupAccountsDetailed(ctx, group, model)
 	if err != nil {
 		run.ErrorMessage = fmt.Sprintf("查询分组可调度账号失败: %v", err)
 		run.CompletedAt = time.Now()
@@ -1336,6 +1447,8 @@ func (s *IQDetectionService) probeSingleGroup(
 	}
 	if len(eligible) == 0 {
 		run.ErrorMessage = fmt.Sprintf("分组 %q 下暂无支持模型 %s 的可调度账号", group.Name, model)
+		// 全部候选账号都处于该模型的模型级冷却（404 / plan-gated 等）时不写 run。
+		run.Skipped = modelBlocked > 0
 		run.CompletedAt = time.Now()
 		run.CreatedAt = run.CompletedAt
 		return run
@@ -1374,6 +1487,7 @@ func (s *IQDetectionService) probeSingleGroup(
 	ctx = withOpenAIQuotaAutoPauseSettings(ctx, s.settings.GetOpenAIQuotaAutoPauseSettings(ctx))
 	thresholds := s.settings.GetAccountSchedulingThresholds(ctx)
 	next := 0
+	var modelUnavailable, otherDrops int
 	for len(samples) < testsPerGroup && len(eligible) > 0 {
 		if ctx.Err() != nil {
 			break
@@ -1390,6 +1504,7 @@ func (s *IQDetectionService) probeSingleGroup(
 			if current == nil || current.Platform != group.Platform || !containsInt64(current.GroupIDs, groupID) ||
 				!IQDetectionAccountAvailable(ctx, current, group, thresholds) {
 				eligible = append(eligible[:next], eligible[next+1:]...)
+				otherDrops++
 				continue
 			}
 			account = *current
@@ -1398,6 +1513,12 @@ func (s *IQDetectionService) probeSingleGroup(
 		probeCtx, cancel := context.WithTimeout(ctx, probeTimeout)
 		probeRes, probeErr := s.prober.ProbeAccount(probeCtx, &account, model, effort, prompt)
 		cancel()
+		if isIQProbeModelUnavailable(probeErr) {
+			// 模型在该账号上不可用：丢弃样本、不计分母、不触发隔离，换下一个候选账号。
+			modelUnavailable++
+			eligible = append(eligible[:next], eligible[next+1:]...)
+			continue
+		}
 		latencyMs := int(time.Since(sampleStart).Milliseconds())
 		if latencyMs < 1 {
 			latencyMs = 1
@@ -1486,6 +1607,13 @@ func (s *IQDetectionService) probeSingleGroup(
 
 	run.TestsCount = len(samples)
 	run.Samples = samples
+	if len(samples) == 0 && modelUnavailable > 0 && otherDrops == 0 && run.ErrorMessage == "" && ctx.Err() == nil {
+		run.Skipped = true
+		run.ErrorMessage = fmt.Sprintf("模型 %s 在全部 %d 个候选账号上不可用", model, modelUnavailable)
+		run.CompletedAt = time.Now()
+		run.CreatedAt = run.CompletedAt
+		return run
+	}
 	run.GradedCount = gradedCount
 	run.CorrectCount = correctCount
 	run.ResponseModel = firstResponseModel
@@ -1503,7 +1631,11 @@ func (s *IQDetectionService) probeSingleGroup(
 			run.ErrorMessage = firstErrorMsg
 		}
 		if run.ErrorMessage == "" && len(samples) == 0 {
-			run.ErrorMessage = "候选账号已移组或暂停调度"
+			if modelUnavailable > 0 {
+				run.ErrorMessage = fmt.Sprintf("模型 %s 在 %d 个候选账号上不可用，其余候选账号已移组或暂停调度", model, modelUnavailable)
+			} else {
+				run.ErrorMessage = "候选账号已移组或暂停调度"
+			}
 		}
 	}
 
@@ -1542,17 +1674,25 @@ func formatPelicanAnswerSummary(eval IQDetectionPelicanEval) string {
 // listEligibleGroupAccounts 筛选分组下满足平台、OAuth-only、Privacy 与模型映射约束的可调度账号，
 // 同优先级内部随机打散以保证多轮抽检覆盖池内不同账号。
 func (s *IQDetectionService) listEligibleGroupAccounts(ctx context.Context, group *Group, model string) ([]Account, error) {
+	eligible, _, err := s.listEligibleGroupAccountsDetailed(ctx, group, model)
+	return eligible, err
+}
+
+// listEligibleGroupAccountsDetailed 同 listEligibleGroupAccounts，额外返回仅因该模型的模型级冷却
+// （IsSchedulableForModelWithContext，如 404 / plan-gated）而被排除的账号数。
+func (s *IQDetectionService) listEligibleGroupAccountsDetailed(ctx context.Context, group *Group, model string) ([]Account, int, error) {
 	if s.accountRepo == nil || group == nil {
-		return nil, nil
+		return nil, 0, nil
 	}
 	accounts, err := s.accountRepo.ListSchedulableByGroupIDAndPlatform(ctx, group.ID, group.Platform)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	trimmedModel := strings.TrimSpace(model)
 	ctx = withOpenAIQuotaAutoPauseSettings(ctx, s.settings.GetOpenAIQuotaAutoPauseSettings(ctx))
 	thresholds := s.settings.GetAccountSchedulingThresholds(ctx)
 	eligible := make([]Account, 0, len(accounts))
+	modelBlocked := 0
 	for _, acc := range accounts {
 		if !IQDetectionAccountAvailable(ctx, &acc, group, thresholds) {
 			continue
@@ -1561,11 +1701,15 @@ func (s *IQDetectionService) listEligibleGroupAccounts(ctx context.Context, grou
 			if !iqDetectionAccountSupportsModel(&acc, trimmedModel) {
 				continue
 			}
+			if !acc.IsSchedulableForModelWithContext(ctx, trimmedModel) {
+				modelBlocked++
+				continue
+			}
 		}
 		eligible = append(eligible, acc)
 	}
 	if len(eligible) <= 1 {
-		return eligible, nil
+		return eligible, modelBlocked, nil
 	}
 
 	// 先整体洗牌，再按 Priority 稳定升序排列：高优先级优先，同优先级均匀随机抽样。
@@ -1575,7 +1719,7 @@ func (s *IQDetectionService) listEligibleGroupAccounts(ctx context.Context, grou
 	sort.SliceStable(eligible, func(i, j int) bool {
 		return eligible[i].Priority < eligible[j].Priority
 	})
-	return eligible, nil
+	return eligible, modelBlocked, nil
 }
 
 func iqDetectionAccountSupportsModel(account *Account, model string) bool {
