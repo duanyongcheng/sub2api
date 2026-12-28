@@ -204,6 +204,21 @@
               <span class="font-semibold text-ink">{{ t(`iqDetection.verdict.${v}`) }}</span>
               <span>{{ t(`iqDetection.public.legend.${v}`) }}</span>
             </li>
+            <li
+              v-if="benchmarks.includes('dubias_fingerprint')"
+              class="inline-flex flex-wrap items-center gap-1.5"
+              data-testid="iq-public-fingerprint-legend"
+            >
+              <span class="inline-flex items-center gap-0.5" aria-hidden="true">
+                <span class="h-1.5 w-1.5 rounded-[2px]" :class="fingerprintTierClasses.strong" />
+                <span class="h-1.5 w-1.5 rounded-[2px]" :class="fingerprintTierClasses.mild" />
+                <span class="h-1.5 w-1.5 rounded-[2px]" :class="fingerprintTierClasses.warning" />
+                <span class="h-1.5 w-1.5 rounded-[2px]" :class="fingerprintTierClasses.failed" />
+                <span class="h-1.5 w-1.5 rounded-[2px]" :class="fingerprintTierClasses.error" />
+              </span>
+              <span class="font-semibold text-ink">{{ t('iqDetection.benchmark.dubias_fingerprint') }}</span>
+              <span>{{ t('iqDetection.fingerprint.legend') }}</span>
+            </li>
           </ul>
         </section>
 
@@ -267,7 +282,11 @@ import {
   listIQDetectionPublicRuns
 } from './publicApi'
 import type { IQDetectionPublicGroup, IQDetectionPublicOverview, IQDetectionPublicRun } from './publicTypes'
-import { resolvePublicBenchmarks, resolvePublicGroupBenchmarks } from './publicMeta'
+import {
+  fingerprintTierClasses,
+  resolvePublicBenchmarks,
+  resolvePublicGroupBenchmarks
+} from './publicMeta'
 import { useIQDetectionVisibility } from './useIQDetectionVisibility'
 import IQDetectionPublicGroupSheet, { type PublicTrendSlice } from './IQDetectionPublicGroupSheet.vue'
 import IQDetectionPublicGallery from './IQDetectionPublicGallery.vue'

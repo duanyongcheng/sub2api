@@ -17,16 +17,25 @@
       </span>
       <span class="relative mt-1 grid gap-[3px]" style="grid-template-columns: repeat(18, minmax(0, 1fr))">
         <span v-for="(run, index) in strip.slots" :key="index" class="h-5 rounded-[4px]" data-testid="fingerprint-slot"
-          :class="publicFingerprintSlotClass(run)"
+          :class="publicFingerprintSlotClass(run)" :role="run ? 'img' : undefined"
           :aria-label="run ? tooltip(run) : undefined" @mouseenter="hovered = run" @mouseleave="hovered = null" />
       </span>
     </span>
-    <span v-if="hovered" role="tooltip" class="pointer-events-none absolute inset-x-0 bottom-full mb-1 break-words rounded-lg bg-gray-900 px-2 py-1.5 text-center text-[11px] text-white shadow-md">
+    <span v-if="hovered" role="tooltip" class="pointer-events-none absolute inset-x-0 bottom-full z-20 mb-1 break-words rounded-lg bg-gray-900 px-2 py-1.5 text-center text-[11px] text-white shadow-md">
       {{ tooltip(hovered) }}
     </span>
-    <span class="mt-1.5 flex flex-wrap justify-between gap-x-1 text-[10.5px] tabular-nums text-ink-2">
-      <span>{{ t('iqDetection.fingerprint.legend') }}</span>
-      <span v-if="latest">{{ t('iqDetection.fingerprint.latest', { time: timestamp(latest) }) }}</span>
+    <span class="mt-1.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[10.5px] tabular-nums text-ink-2">
+      <span class="inline-flex flex-wrap items-center gap-1.5">
+        <span class="inline-flex items-center gap-0.5" aria-hidden="true">
+          <span class="h-1.5 w-1.5 rounded-[2px]" :class="fingerprintTierClasses.strong" />
+          <span class="h-1.5 w-1.5 rounded-[2px]" :class="fingerprintTierClasses.mild" />
+          <span class="h-1.5 w-1.5 rounded-[2px]" :class="fingerprintTierClasses.warning" />
+          <span class="h-1.5 w-1.5 rounded-[2px]" :class="fingerprintTierClasses.failed" />
+          <span class="h-1.5 w-1.5 rounded-[2px]" :class="fingerprintTierClasses.error" />
+        </span>
+        <span>{{ t('iqDetection.fingerprint.legend') }}</span>
+      </span>
+      <span v-if="latest" class="ml-auto">{{ t('iqDetection.fingerprint.latest', { time: timestamp(latest) }) }}</span>
     </span>
   </button>
   <button v-if="iq.length && !fingerprintOnly" type="button" data-testid="verification-iq"
@@ -42,13 +51,19 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { formatProbability } from '../verdictMeta'
+import type { DisplayVerdict } from '../verdictMeta'
 import {
-  fingerprintPassed,
+  fingerprintDotClasses,
+  fingerprintTierClasses,
+  formatFingerprintRate,
+  publicFingerprintLabelKey,
   publicFingerprintRates,
   publicFingerprintSlotClass,
+  publicFingerprintSummaryKey,
+  publicFingerprintTier,
   resolvePublicRunScore,
-  runTimestamp
+  runTimestamp,
+  toDisplayVerdict
 } from './publicMeta'
 import type { IQDetectionPublicRun, PublicGroupVerificationData } from './publicTypes'
 
@@ -73,8 +88,8 @@ function ratesText(run: IQDetectionPublicRun | undefined): string {
   const rates = publicFingerprintRates(run)
   if (rates.passRate == null && rates.confidence == null) return ''
   return t('iqDetection.fingerprint.rates', {
-    passRate: formatProbability(rates.passRate ?? undefined),
-    confidence: formatProbability(rates.confidence ?? undefined)
+    passRate: formatFingerprintRate(rates.passRate),
+    confidence: formatFingerprintRate(rates.confidence)
   })
 }
 
@@ -93,38 +108,28 @@ const strips = computed(() => {
 
 /** Latest run of every strip; the header reflects the worst of them. */
 const latestPerStrip = computed(() => strips.value.map((strip) => strip.latest).filter((run): run is IQDetectionPublicRun => !!run))
-const headerVerdict = computed(() => {
-  const runs = latestPerStrip.value
-  if (runs.length === 0) return null
-  if (runs.some((run) => run.verdict === 'degraded')) return 'degraded'
-  if (runs.some((run) => run.verdict === 'warning' || (run.verdict === 'normal' && !fingerprintPassed(run)))) return 'warning'
-  if (runs.some((run) => run.verdict === 'error')) return 'error'
-  return 'normal'
+const headerTier = computed(() => {
+  const tiers = latestPerStrip.value.map(publicFingerprintTier)
+  if (!tiers.length) return null
+  if (tiers.includes('failed')) return 'failed'
+  if (tiers.includes('warning')) return 'warning'
+  if (tiers.includes('error')) return 'error'
+  if (tiers.includes('mild')) return 'mild'
+  return 'strong'
 })
-const status = computed(() => {
-  switch (headerVerdict.value) {
-    case null: return t('iqDetection.verdict.untested')
-    case 'normal': return t('iqDetection.fingerprint.matched')
-    case 'warning': return t('iqDetection.fingerprint.warning')
-    case 'degraded': return t('iqDetection.fingerprint.failed')
-    default: return t('iqDetection.public.legend.error')
-  }
-})
+const status = computed(() => t(publicFingerprintLabelKey(headerTier.value)))
 const statusTextClass = computed(() => {
-  switch (headerVerdict.value) {
-    case 'normal': return 'text-ink-2'
-    case 'warning': return 'text-amber-600'
-    case 'degraded': return 'text-rose-600'
+  switch (headerTier.value) {
+    case 'strong':
+    case 'mild': return 'text-ink-2'
+    case 'warning': return 'text-amber-700 dark:text-amber-400'
+    case 'failed': return 'text-rose-600 dark:text-rose-400'
     default: return 'text-ink-3'
   }
 })
 const statusDotClass = computed(() => {
-  switch (headerVerdict.value) {
-    case 'normal': return 'bg-emerald-500'
-    case 'warning': return 'bg-amber-400'
-    case 'degraded': return 'bg-rose-500'
-    default: return 'bg-ink-3'
-  }
+  const tier = headerTier.value
+  return tier == null ? 'bg-ink-3' : fingerprintDotClasses[tier]
 })
 const subtitle = computed(() => {
   const model = strips.value.length > 1 ? '' : strips.value[0]?.model || group.value.configured_model
@@ -144,8 +149,15 @@ const iq = computed(() => props.verification.benchmarks.filter(key => key !== 'd
   return { run, label }
 }))
 const iqTone = computed(() => {
-  if (iq.value.some(item => item.run && item.run.verdict !== 'normal')) return 'bg-amber-400'
-  return iq.value.every(item => item.run) ? 'bg-emerald-500' : 'bg-ink-3'
+  const verdicts = iq.value
+    .map((item) => (item.run ? toDisplayVerdict(item.run.verdict) : null))
+    .filter((v): v is DisplayVerdict => v != null && v !== 'untested')
+  if (verdicts.includes('degraded')) return 'bg-rose-500'
+  if (verdicts.includes('warning')) return 'bg-amber-400'
+  if (verdicts.includes('error')) return 'bg-ink-3'
+  return iq.value.length > 0 && iq.value.every((item) => item.run && toDisplayVerdict(item.run.verdict) === 'normal')
+    ? 'bg-emerald-500'
+    : 'bg-ink-3'
 })
 
 function timestamp(run: IQDetectionPublicRun) {
@@ -155,7 +167,7 @@ function timestamp(run: IQDetectionPublicRun) {
   return pad(date.getMonth() + 1) + '/' + pad(date.getDate()) + ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes())
 }
 function tooltip(run: IQDetectionPublicRun) {
-  return [timestamp(run), strips.value.length > 1 ? run.requested_model : '', t('iqDetection.public.legend.' + run.verdict),
+  return [timestamp(run), strips.value.length > 1 ? run.requested_model : '', t(publicFingerprintSummaryKey(publicFingerprintTier(run))),
     run.fingerprint_prediction || run.fingerprint_family, ratesText(run)].filter(Boolean).join(' · ')
 }
 function open() {
