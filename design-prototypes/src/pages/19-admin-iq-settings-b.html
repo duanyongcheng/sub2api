@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<!--META {"active":"monitor","role":"admin","title":"智商检测","sub":"检测配置 · 方案 B 矩阵总览（行：分组 / 列：三题型，点单元格编辑）"} -->
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8" />
+<title>Sub2API Admin · 智商检测配置 · 方案 B</title>
+<link rel="stylesheet" href="assets/proto.css" />
+<link rel="stylesheet" href="assets/shell.css" />
+<style>
+  .demo-strip { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:9px 12px; background:var(--surface-2); border:1px solid var(--border); border-radius:var(--r-lg); }
+  .demo-strip .label { font-size:11px; color:var(--text-3); font-weight:700; letter-spacing:.04em; }
+  .demo-strip .spacer { flex:1; }
+  .page-tabs { display:flex; gap:22px; border-bottom:1px solid var(--border); }
+  .page-tabs button { position:relative; padding:0 0 11px; font-size:13.5px; font-weight:650; color:var(--text-3); }
+  .page-tabs button.on { color:var(--p-700); }
+  .page-tabs button.on::after { content:""; position:absolute; left:0; right:0; bottom:-1px; height:2px; border-radius:2px; background:var(--p-500); }
+  [data-theme="dark"] .page-tabs button.on { color:var(--p-300); }
+  .savebar { position:sticky; top:64px; z-index:20; display:flex; align-items:center; gap:12px; flex-wrap:wrap; padding:10px 14px; border:1px solid var(--border); border-radius:var(--r-lg); background:color-mix(in srgb, var(--surface) 92%, transparent); backdrop-filter:blur(8px); box-shadow:var(--sh-xs); }
+  .savebar .ttl { font-size:13.5px; font-weight:700; } .savebar .spacer { flex:1; }
+  .dirty { display:inline-flex; align-items:center; gap:6px; height:22px; padding:0 9px; border-radius:999px; background:var(--warn-50); color:var(--warn-600); font-size:11.5px; font-weight:700; }
+  .dirty::before { content:""; width:6px; height:6px; border-radius:50%; background:var(--warn-500); }
+  .subnav { display:inline-flex; gap:2px; padding:3px; border:1px solid var(--border); border-radius:10px; background:var(--surface-3); }
+  .subnav button { height:28px; padding:0 12px; border-radius:7px; font-size:12.5px; font-weight:650; color:var(--text-2); }
+  .subnav button.on { background:var(--surface); color:var(--text); box-shadow:var(--sh-xs); }
+  .view { display:none; } .view.on { display:block; }
+
+  .mx-tools { display:flex; align-items:center; gap:10px; flex-wrap:wrap; padding:12px 14px; border-bottom:1px solid var(--border); }
+  .mx-tools .search { width:240px; height:34px; }
+  .plats { display:flex; gap:5px; flex-wrap:wrap; }
+  .plats button { height:26px; padding:0 9px; border-radius:7px; border:1px solid var(--border); background:var(--surface); color:var(--text-2); font-size:11.5px; font-weight:650; }
+  .plats button.on { background:var(--p-50); border-color:rgba(20,184,166,.4); color:var(--p-700); }
+  .mx-tools .spacer { flex:1; }
+  .mx-tools label { display:inline-flex; align-items:center; gap:6px; font-size:12px; color:var(--text-2); font-weight:600; cursor:pointer; }
+  .batchbar { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:9px 14px; border-bottom:1px solid rgba(20,184,166,.35); background:var(--p-50); font-size:12px; color:var(--p-700); font-weight:700; }
+  [data-theme="dark"] .batchbar { background:rgba(20,184,166,.10); }
+  .mx { width:100%; border-collapse:separate; border-spacing:0; font-size:12px; }
+  .mx th { position:sticky; top:0; background:var(--surface-2); text-align:left; padding:10px 12px; font-size:11.5px; font-weight:700; color:var(--text-3); border-bottom:1px solid var(--border); white-space:nowrap; }
+  .mx th .bh { display:flex; align-items:center; gap:6px; color:var(--text-2); }
+  .mx td { padding:8px 12px; border-bottom:1px solid var(--border); vertical-align:middle; }
+  .mx tr:last-child td { border-bottom:0; }
+  .mx tr.off td.gcell .nm { color:var(--text-2); font-weight:600; }
+  .mx tr:hover td { background:var(--surface-2); }
+  .mx input[type=checkbox] { accent-color:var(--p-500); }
+  .gcell .nm { font-size:12.5px; font-weight:700; color:var(--text); display:flex; gap:6px; align-items:center; }
+  .gcell .sub { margin-top:2px; font-size:11px; color:var(--text-3); }
+  .resv { font-size:10px; font-weight:700; color:var(--warn-600); background:var(--warn-50); padding:1px 5px; border-radius:5px; }
+  .bcell { display:block; width:100%; min-width:176px; text-align:left; padding:8px 10px; border-radius:9px; border:1px solid var(--border); background:var(--surface); transition:border-color .12s, box-shadow .12s; }
+  .bcell:hover { border-color:var(--p-500); box-shadow:0 0 0 3px rgba(20,184,166,.12); }
+  .bcell.off { border-style:dashed; background:transparent; color:var(--text-3); }
+  .bcell.na { border-color:transparent; background:transparent; color:var(--text-3); cursor:not-allowed; box-shadow:none; }
+  .bcell .l1 { display:flex; align-items:center; gap:6px; font-weight:700; color:var(--text); font-variant-numeric:tabular-nums; }
+  .bcell .l1 i { width:7px; height:7px; border-radius:50%; background:var(--p-500); }
+  .bcell .l1 i.man { background:var(--info-500); }
+  .bcell .l2 { margin-top:3px; font-family:ui-monospace, Menlo, monospace; font-size:11px; color:var(--text-2); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:200px; }
+  .bcell .l2 .w { color:var(--warn-600); }
+  .bcell.off .l1 { color:var(--text-3); font-weight:600; }
+  .vis { font-size:11.5px; } .vis.on { color:var(--ok-600); font-weight:650; } .vis.no { color:var(--text-3); }
+  .tbl-scroll { overflow:auto; }
+
+  .drawer-x { width:560px; max-width:96vw; }
+  .dtabs { display:flex; gap:4px; padding:10px 18px 0; border-bottom:1px solid var(--border); }
+  .dtabs button { position:relative; display:inline-flex; align-items:center; gap:6px; height:34px; padding:0 10px; font-size:12.5px; font-weight:650; color:var(--text-3); }
+  .dtabs button.on { color:var(--p-700); }
+  .dtabs button.on::after { content:""; position:absolute; left:6px; right:6px; bottom:-1px; height:2px; border-radius:2px; background:var(--p-500); }
+  .dtabs button .st { width:6px; height:6px; border-radius:50%; background:var(--border-strong); }
+  .dtabs button .st.on { background:var(--p-500); } .dtabs button .st.man { background:var(--info-500); }
+  .fld { display:grid; gap:7px; padding:14px 0; border-bottom:1px solid var(--border); }
+  .fld:last-child { border-bottom:0; }
+  .fld > b { font-size:12.5px; color:var(--text); } .fld > b small { font-weight:500; color:var(--text-3); margin-left:6px; font-size:11px; }
+  .swrow { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px; border:1px solid var(--border); border-radius:var(--r-md); background:var(--surface-2); }
+  .swrow b { font-size:12.5px; } .swrow p { margin-top:2px; font-size:11px; color:var(--text-3); }
+  .sw { width:38px; height:22px; border-radius:999px; background:var(--border-strong); position:relative; flex:0 0 auto; }
+  .sw::after { content:""; position:absolute; width:18px; height:18px; top:2px; left:2px; border-radius:50%; background:#fff; box-shadow:var(--sh-xs); transition:transform .16s; }
+  .sw.on { background:var(--p-500); } .sw.on::after { transform:translateX(16px); }
+  .seg-s { display:inline-flex; flex-wrap:wrap; gap:4px; }
+  .seg-s button { height:28px; min-width:44px; padding:0 9px; border-radius:7px; border:1px solid var(--border); background:var(--surface); color:var(--text-2); font-size:12px; font-weight:650; font-variant-numeric:tabular-nums; }
+  .seg-s button.on { border-color:var(--p-500); background:var(--p-50); color:var(--p-700); }
+  .seg-s button.man.on { border-color:var(--info-500); background:var(--info-50); color:var(--info-600); }
+  .mlist { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px; max-height:200px; overflow:auto; padding:6px; border:1px solid var(--border-strong); border-radius:var(--r-md); }
+  .mlist label { display:flex; align-items:center; gap:7px; padding:6px 7px; border-radius:6px; font-family:ui-monospace, Menlo, monospace; font-size:11.5px; cursor:pointer; }
+  .mlist label:hover { background:var(--surface-2); }
+  .mlist label.sel { background:var(--p-50); color:var(--p-700); }
+  .mlist label em { margin-left:auto; font-style:normal; font-size:10px; color:var(--warn-600); font-family:inherit; }
+  .mlist input { accent-color:var(--p-500); }
+  .custom { display:flex; gap:6px; }
+  .custom input { flex:1; height:32px; border:1px solid var(--border-strong); border-radius:8px; padding:0 9px; background:var(--surface); color:var(--text); font:inherit; font-size:12px; }
+  .hint { font-size:11px; color:var(--text-3); line-height:1.45; }
+  .costline { display:flex; gap:8px; align-items:center; padding:10px 12px; border-radius:var(--r-md); background:var(--surface-3); font-size:11.5px; color:var(--text-2); }
+  .toast { position:fixed; right:22px; bottom:22px; z-index:130; padding:10px 13px; border:1px solid var(--border); border-radius:10px; box-shadow:var(--sh-lg); background:var(--surface); color:var(--text); font-size:12px; }
+</style>
+</head>
+<body class="app">
+<!--#INCLUDE icons#-->
+<!--#SHELL#-->
+  <main class="page">
+    <div class="demo-strip">
+      <span class="label">原型 · 方案 B 矩阵总览 + 抽屉编辑</span>
+      <button class="btn btn-sm btn-secondary" data-toggle-theme><svg class="i i-14"><use href="#i-moon"/></svg><span>切换深色</span></button>
+      <a class="btn btn-sm btn-secondary" href="18-admin-iq-settings-a.html">← 看方案 A 主从布局</a>
+      <span class="spacer"></span><span class="xs muted">演示数据，改动不会保存</span>
+    </div>
+
+    <div class="page-tabs"><button>检测概览</button><button>降智隔离记录</button><button class="on">检测配置</button></div>
+
+    <div class="savebar">
+      <span class="ttl">检测配置</span>
+      <span class="dirty hide" id="dirty"></span>
+      <div class="subnav" id="subnav"><button class="on" data-view="groups">分组策略</button><button data-view="global">全局参数</button><button data-view="other">降智隔离</button><button data-view="other">用户公开</button><button data-view="other">题目说明</button></div>
+      <span class="spacer"></span>
+      <button class="btn btn-sm btn-secondary" id="discard" disabled>放弃更改</button>
+      <button class="btn btn-sm btn-secondary" id="saveRun"><svg class="i i-14"><use href="#i-play"/></svg>保存并抽检</button>
+      <button class="btn btn-sm btn-primary" id="save" disabled><svg class="i i-14"><use href="#i-check"/></svg>保存配置</button>
+    </div>
+
+    <section class="view on" id="view-groups">
+      <div class="card" style="overflow:hidden">
+        <div class="mx-tools">
+          <div class="field search"><svg class="i i-14"><use href="#i-search"/></svg><input id="q" placeholder="搜索分组名称 / ID" /></div>
+          <div class="plats" id="plats"></div>
+          <span class="spacer"></span>
+          <label><input type="checkbox" id="onlyOn" style="accent-color:var(--p-500)" />仅显示已纳入</label>
+          <span class="xs muted" id="count"></span>
+        </div>
+        <div id="batchbar"></div>
+        <div class="tbl-scroll"><table class="mx"><thead><tr>
+          <th style="width:34px"><input type="checkbox" id="checkAll" /></th>
+          <th>分组</th>
+          <th><span class="bh"><svg class="i i-14"><use href="#i-brain"/></svg>黑袋摸糖</span></th>
+          <th><span class="bh"><svg class="i i-14"><use href="#i-sparkles"/></svg>鹈鹕 SVG 动画</span></th>
+          <th><span class="bh"><svg class="i i-14"><use href="#i-cpu"/></svg>模型指纹</span></th>
+          <th>向用户公开</th><th>降智分组</th><th></th>
+        </tr></thead><tbody id="rows"></tbody></table></div>
+        <div style="padding:10px 14px;border-top:1px solid var(--border);font-size:11.5px;color:var(--text-3)">点击任意题型单元格编辑该分组的此项检测；蓝点表示「仅手动」，虚线框表示未启用。</div>
+      </div>
+    </section>
+
+    <section class="view" id="view-global"><div class="card"><div class="card-bd xs muted" style="padding:28px;text-align:center">全局参数与方案 A 相同：定时巡检总开关、各题型推理强度、指纹匹配方式 / 置信度阈值 / 整组通过率 / 连续不匹配次数。</div></div></section>
+    <section class="view" id="view-other"><div class="card"><div class="card-bd xs muted" style="padding:28px;text-align:center">与方案 A 相同，沿用现有字段，仅拆分为独立子页。</div></div></section>
+  </main>
+
+  <aside class="drawer drawer-x hide" id="drawer">
+    <div class="drawer-hd"><div style="flex:1;min-width:0"><h3 id="dTitle"></h3><div class="xs muted" id="dSub" style="margin-top:3px"></div></div><button class="btn btn-icon btn-sm btn-ghost" data-close-d>×</button></div>
+    <div class="dtabs" id="dTabs"></div>
+    <div class="drawer-bd" id="dBody" style="padding:4px 18px 18px"></div>
+    <div class="drawer-ft" style="display:flex;gap:8px;justify-content:flex-end"><button class="btn btn-sm btn-secondary" data-close-d>取消</button><button class="btn btn-sm btn-primary" id="dApply">完成</button></div>
+  </aside>
+  <div class="scrim hide" id="scrim" data-close-d></div>
+  <div class="toast hide" id="toast"></div>
+  <!--#INCLUDE runtime#-->
+  <script>
+  const $ = (s, r = document) => r.querySelector(s);
+  const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const toast = (m) => { const el = $('#toast'); el.textContent = m; el.classList.remove('hide'); clearTimeout(window.__t); window.__t = setTimeout(() => el.classList.add('hide'), 2400); };
+  const clone = (x) => JSON.parse(JSON.stringify(x));
+  const IV = [0, 5, 15, 30, 60, 360, 720, 1440];
+  const ivShort = (m) => (m === 0 ? '仅手动' : m < 60 ? m + ' 分' : m / 60 + ' 小时');
+  const ivLong = (m) => (m === 0 ? '仅手动' : m < 60 ? `每 ${m} 分钟` : `每 ${m / 60} 小时`);
+  const BENCH = [
+    { key: 'candy', name: '黑袋摸糖', icon: 'brain' },
+    { key: 'pelican', name: '鹈鹕 SVG 动画', icon: 'sparkles' },
+    { key: 'fp', name: '模型指纹', icon: 'cpu' },
+  ];
+  const CAT = { OpenAI: ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-sol', 'gpt-5.4'], Anthropic: ['claude-sonnet-4.5', 'claude-opus-4.6', 'claude-haiku-4.5'], Gemini: ['gemini-3.5-pro', 'gemini-3.5-flash'] };
+  const NOT_FOUND = { 3: ['gpt-6.3-astra'] };
+  const b = (on, models, iv, extra = {}) => ({ on, models, iv, ...extra });
+  const initial = [
+    { id: 11, name: '不降智特惠', plat: 'OpenAI', rate: '0.05x', acc: 18, visible: true, qg: 'OpenAI 降智特惠', b: { candy: b(true, ['gpt-6.3-astra'], 60, { rounds: 1 }), pelican: b(false, [], 0), fp: b(true, ['gpt-6.3-astra', 'gpt-6.2-sol'], 5, { mode: 'patrol' }) } },
+    { id: 12, name: 'pro', plat: 'OpenAI', rate: '0.30x', acc: 100, visible: true, qg: 'OpenAI 降智特惠', b: { candy: b(false, [], 0, { rounds: 1 }), pelican: b(true, ['gpt-6.3-astra'], 720), fp: b(true, ['gpt-6.3-astra'], 30, { mode: 'patrol' }) } },
+    { id: 3, name: 'plus', plat: 'OpenAI', rate: '0.10x', acc: 4, visible: true, qg: '继承全局', b: { candy: b(true, ['gpt-6.2-sol'], 30, { rounds: 2 }), pelican: b(false, [], 0), fp: b(true, ['gpt-6.3-astra', 'gpt-6.2-sol'], 30, { mode: 'patrol' }) } },
+    { id: 21, name: 'Claude Pro 主力池', plat: 'Anthropic', rate: '0.80x', acc: 42, visible: false, qg: 'Claude 降智隔离池', b: { candy: b(true, ['claude-sonnet-4.5'], 15, { rounds: 1 }), pelican: b(true, ['claude-opus-4.6'], 1440), fp: b(true, ['claude-sonnet-4.5'], 15, { mode: 'patrol' }) } },
+    { id: 14, name: 'Codex 独享高优', plat: 'OpenAI', rate: '1.00x', acc: 12, visible: false, qg: '继承全局', b: { candy: b(false, [], 0, { rounds: 1 }), pelican: b(false, [], 0), fp: b(true, ['gpt-6.2-sol'], 60, { mode: 'sample' }) } },
+    { id: 31, name: 'Gemini 创作池', plat: 'Gemini', rate: '0.60x', acc: 9, visible: false, qg: '继承全局', b: { candy: b(true, ['gemini-3.5-pro'], 0, { rounds: 1 }), pelican: b(true, ['gemini-3.5-pro', 'gemini-3.5-flash'], 0), fp: b(false, [], 0, { mode: 'patrol' }) } },
+    { id: 15, name: 'OpenAI 标准按量', plat: 'OpenAI', rate: '0.20x', acc: 36, visible: false, qg: '继承全局', b: { candy: b(false, [], 0, { rounds: 1 }), pelican: b(false, [], 0), fp: b(false, [], 0, { mode: 'patrol' }) } },
+    { id: 16, name: 'OpenAI 降智特惠', plat: 'OpenAI', rate: '0.01x', acc: 7, visible: false, qg: '—', reserved: true, b: { candy: b(false, [], 0, { rounds: 1 }), pelican: b(false, [], 0), fp: b(false, [], 0, { mode: 'patrol' }) } },
+  ];
+  let groups = clone(initial);
+  const st = { plat: '全部', q: '', onlyOn: false, checked: new Set(), d: null };
+  const G = (id) => groups.find((g) => g.id === id);
+  const enrolled = (g) => BENCH.some((x) => g.b[x.key].on);
+
+  function renderDirty() {
+    const n = groups.filter((g, i) => JSON.stringify(g) !== JSON.stringify(initial[i])).length;
+    $('#dirty').classList.toggle('hide', !n); $('#dirty').textContent = `${n} 个分组有未保存更改`;
+    $('#save').disabled = !n; $('#discard').disabled = !n;
+  }
+  function cell(g, x) {
+    const s = g.b[x.key];
+    if (g.reserved) return `<span class="bcell na">— 降智接收组</span>`;
+    if (!s.on) return `<button class="bcell off" data-cell="${g.id}|${x.key}"><div class="l1">未启用</div><div class="l2" style="font-family:inherit">+ 点击启用</div></button>`;
+    const nf = NOT_FOUND[g.id] || [];
+    const ms = s.models.length ? s.models.map((m) => nf.includes(m) ? `<span class="w" title="部分账号 404，将自动跳过">${esc(m)}</span>` : esc(m)) : ['平台默认'];
+    const extra = x.key === 'fp' ? (s.mode === 'patrol' ? ' · 轮巡' : ' · 抽检') : x.key === 'candy' && s.rounds > 1 ? ` · ${s.rounds} 轮` : '';
+    return `<button class="bcell" data-cell="${g.id}|${x.key}"><div class="l1"><i class="${s.iv === 0 ? 'man' : ''}"></i>${ivLong(s.iv)}${extra}</div><div class="l2" title="${esc(s.models.join(', '))}">${ms[0]}${ms.length > 1 ? ` +${ms.length - 1}` : ''}</div></button>`;
+  }
+  function render() {
+    const plats = ['全部', ...new Set(groups.map((g) => g.plat))];
+    $('#plats').innerHTML = plats.map((p) => `<button class="${st.plat === p ? 'on' : ''}" data-plat="${p}">${p}</button>`).join('');
+    const list = groups.filter((g) => (st.plat === '全部' || g.plat === st.plat) && (!st.onlyOn || enrolled(g)) && (!st.q || (g.name + g.id).toLowerCase().includes(st.q.toLowerCase())));
+    $('#count').textContent = `已纳入 ${groups.filter(enrolled).length} / ${groups.length} 组`;
+    $('#rows').innerHTML = list.map((g) => `<tr class="${enrolled(g) ? '' : 'off'}">
+      <td><input type="checkbox" data-check="${g.id}" ${st.checked.has(g.id) ? 'checked' : ''} ${g.reserved ? 'disabled' : ''} /></td>
+      <td class="gcell"><div class="nm">${esc(g.name)}${g.reserved ? '<span class="resv">降智接收组</span>' : ''}</div><div class="sub">#${g.id} · ${g.plat} · ${g.rate} · ${g.acc} 账号</div></td>
+      ${BENCH.map((x) => `<td>${cell(g, x)}</td>`).join('')}
+      <td>${g.reserved ? '' : `<span class="vis ${g.visible ? 'on' : 'no'}">${g.visible ? '● 公开' : '不公开'}</span>`}</td>
+      <td class="xs">${esc(g.qg)}</td>
+      <td>${g.reserved ? '' : `<button class="btn btn-sm btn-ghost" data-group="${g.id}">分组设置</button>`}</td></tr>`).join('');
+    const n = st.checked.size;
+    $('#batchbar').innerHTML = n ? `<div class="batchbar">已勾选 ${n} 个分组 · 批量设置：${BENCH.map((x) => `<button class="btn btn-sm btn-secondary" data-batch="${x.key}">${x.name}</button>`).join('')}<button class="btn btn-sm btn-secondary" data-batch-off>全部停用</button><span style="flex:1"></span><button class="btn btn-sm btn-ghost" data-clear>取消勾选</button></div>` : '';
+    renderDirty();
+  }
+
+  // drawer: mode 'cell' (single group, tabs for 3 benchmarks), 'batch' (one benchmark, many groups), 'group'
+  function openDrawer(d) { st.d = d; st.d.draft = d.mode === 'batch' ? clone(G(d.ids[0]).b[d.key]) : clone(G(d.id)); $('#drawer').classList.remove('hide'); $('#scrim').classList.remove('hide'); renderDrawer(); }
+  function closeDrawer() { st.d = null; $('#drawer').classList.add('hide'); $('#scrim').classList.add('hide'); }
+  function editor(s, key, plat, gid, acc) {
+    const nf = NOT_FOUND[gid] || []; const cat = plat ? CAT[plat] : [...new Set(Object.values(CAT).flat())];
+    const n = Math.max(1, s.models.length);
+    const costTxt = key === 'fp' ? (s.mode === 'patrol' ? `每次 ${n} 个模型 × ${acc ?? 'N'} 个账号 × 3 题` : `每次 ${n} 个模型 × 1 个账号 × 3 题`) : key === 'candy' ? `每次 ${n} 个模型 × ${s.rounds} 轮` : `每次 ${n} 个模型 × 1 轮，单次约 2k–6k tokens`;
+    return `
+      <div class="fld"><div class="swrow"><div><b>启用此项检测</b><p>关闭后不参与定时巡检和「按配置抽检」</p></div><button class="sw ${s.on ? 'on' : ''}" data-e-on></button></div></div>
+      ${s.on ? `
+      <div class="fld"><b>探测模型<small>可多选，每个模型单独出结果；不选则用平台默认</small></b>
+        <div class="mlist">${cat.map((m) => `<label class="${s.models.includes(m) ? 'sel' : ''}"><input type="checkbox" data-e-m="${m}" ${s.models.includes(m) ? 'checked' : ''} />${m}${nf.includes(m) ? '<em>部分 404</em>' : ''}</label>`).join('')}
+          ${s.models.filter((m) => !cat.includes(m)).map((m) => `<label class="sel"><input type="checkbox" data-e-m="${esc(m)}" checked />${esc(m)}<em style="color:var(--text-3)">自定义</em></label>`).join('')}</div>
+        <div class="custom"><input id="eCustom" placeholder="输入自定义模型名称" /><button class="btn btn-sm btn-secondary" data-e-add>添加</button></div>
+        ${plat ? '' : '<div class="hint">批量模式：模型只会应用到列表中存在该模型的分组。</div>'}</div>
+      <div class="fld"><b>检测频率</b><div class="seg-s" data-e-iv>${IV.map((m) => `<button class="${m === 0 ? 'man' : ''} ${s.iv === m ? 'on' : ''}" data-v="${m}">${ivShort(m)}</button>`).join('')}</div></div>
+      ${key === 'candy' ? `<div class="fld"><b>每次轮数<small>换不同账号重复作答</small></b><div class="seg-s" data-e-rounds>${[1, 2, 3, 4, 5].map((v) => `<button class="${s.rounds === v ? 'on' : ''}" data-v="${v}">${v} 轮</button>`).join('')}</div></div>` : ''}
+      ${key === 'fp' ? `<div class="fld"><b>检测方式</b><div class="seg-s" data-e-mode><button class="${s.mode === 'patrol' ? 'on' : ''}" data-v="patrol">组内账号轮巡</button><button class="${s.mode === 'sample' ? 'on' : ''}" data-v="sample">分组调度抽检</button></div><div class="hint">${s.mode === 'patrol' ? '逐个检测组内可调度账号；对该模型 404 的账号自动跳过。' : '按调度优先级抽 1 个账号，消耗最少。'}</div></div>` : ''}
+      <div class="fld"><div class="costline"><svg class="i i-14"><use href="#i-info"/></svg>${costTxt}</div></div>` : ''}`;
+  }
+  function renderDrawer() {
+    const d = st.d; if (!d) return;
+    if (d.mode === 'batch') {
+      const names = d.ids.map((id) => G(id).name);
+      $('#dTitle').textContent = `批量设置 · ${BENCH.find((x) => x.key === d.key).name}`;
+      $('#dSub').textContent = `将应用到 ${names.length} 个分组：${names.join('、')}`;
+      $('#dTabs').innerHTML = ''; $('#dBody').innerHTML = editor(d.draft, d.key, null, 0, null); $('#dApply').textContent = `应用到 ${names.length} 个分组`; return;
+    }
+    const g = d.draft;
+    $('#dTitle').textContent = g.name; $('#dSub').textContent = `#${g.id} · ${g.plat} · ${g.rate} · ${g.acc} 个可测账号`; $('#dApply').textContent = '完成';
+    const tabs = [...BENCH.map((x) => ({ k: x.key, n: x.name, s: g.b[x.key] })), { k: 'group', n: '分组设置' }];
+    $('#dTabs').innerHTML = tabs.map((t) => `<button class="${d.key === t.k ? 'on' : ''}" data-dtab="${t.k}">${t.s ? `<span class="st ${t.s.on ? (t.s.iv === 0 ? 'man' : 'on') : ''}"></span>` : ''}${t.n}</button>`).join('');
+    if (d.key === 'group') {
+      $('#dBody').innerHTML = `<div class="fld"><div class="swrow"><div><b>向用户公开</b><p>在 /monitor 显示此组检测结果</p></div><button class="sw ${g.visible ? 'on' : ''}" data-e-vis></button></div></div>
+        <div class="fld"><b>指定降智分组</b><select class="select" data-e-qg>${['继承全局', 'OpenAI 降智特惠', 'Claude 降智隔离池'].map((o) => `<option ${g.qg === o ? 'selected' : ''}>${o}</option>`).join('')}</select></div>`;
+    } else $('#dBody').innerHTML = editor(g.b[d.key], d.key, g.plat, g.id, g.acc);
+  }
+  const draftSetting = () => (st.d.mode === 'batch' ? st.d.draft : st.d.draft.b[st.d.key]);
+
+  document.addEventListener('click', (e) => {
+    const t = e.target;
+    const nav = t.closest('[data-view]'); if (nav) { $$('#subnav button').forEach((x) => x.classList.toggle('on', x === nav)); $$('.view').forEach((v) => v.classList.toggle('on', v.id === 'view-' + nav.dataset.view)); return; }
+    const pl = t.closest('[data-plat]'); if (pl) { st.plat = pl.dataset.plat; return render(); }
+    const ck = t.closest('[data-check]'); if (ck) { const id = +ck.dataset.check; ck.checked ? st.checked.add(id) : st.checked.delete(id); return render(); }
+    if (t.id === 'checkAll') { groups.filter((g) => !g.reserved).forEach((g) => (t.checked ? st.checked.add(g.id) : st.checked.delete(g.id))); return render(); }
+    if (t.closest('[data-clear]')) { st.checked.clear(); return render(); }
+    const bt = t.closest('[data-batch]'); if (bt) return openDrawer({ mode: 'batch', key: bt.dataset.batch, ids: [...st.checked] });
+    if (t.closest('[data-batch-off]')) { st.checked.forEach((id) => BENCH.forEach((x) => (G(id).b[x.key].on = false))); toast(`已停用 ${st.checked.size} 个分组的全部检测`); st.checked.clear(); return render(); }
+    const c = t.closest('[data-cell]'); if (c) { const [id, key] = c.dataset.cell.split('|'); return openDrawer({ mode: 'cell', id: +id, key }); }
+    const gb = t.closest('[data-group]'); if (gb) return openDrawer({ mode: 'cell', id: +gb.dataset.group, key: 'group' });
+    if (t.closest('[data-close-d]')) return closeDrawer();
+    const dt = t.closest('[data-dtab]'); if (dt) { st.d.key = dt.dataset.dtab; return renderDrawer(); }
+    if (!st.d) return;
+    if (t.closest('[data-e-vis]')) { st.d.draft.visible = !st.d.draft.visible; return renderDrawer(); }
+    const s = st.d.key === 'group' ? null : draftSetting();
+    if (t.closest('[data-e-on]')) { s.on = !s.on; if (s.on && s.iv === 0 && st.d.key !== 'pelican') s.iv = 30; return renderDrawer(); }
+    const m = t.closest('[data-e-m]'); if (m) { const v = m.dataset.eM; s.models = s.models.includes(v) ? s.models.filter((x) => x !== v) : [...s.models, v]; return renderDrawer(); }
+    if (t.closest('[data-e-add]')) { const v = $('#eCustom').value.trim(); if (v && !s.models.includes(v)) s.models.push(v); return renderDrawer(); }
+    const sb = t.closest('.seg-s button'); if (sb) { const seg = sb.parentElement; const v = sb.dataset.v;
+      if (seg.hasAttribute('data-e-iv')) s.iv = +v; if (seg.hasAttribute('data-e-rounds')) s.rounds = +v; if (seg.hasAttribute('data-e-mode')) s.mode = v; return renderDrawer(); }
+  });
+  document.addEventListener('change', (e) => { if (st.d && e.target.matches('[data-e-qg]')) st.d.draft.qg = e.target.value; });
+  document.addEventListener('input', (e) => { if (e.target.id === 'q') { st.q = e.target.value; render(); } if (e.target.id === 'onlyOn') { st.onlyOn = e.target.checked; render(); } });
+  $('#dApply').onclick = () => {
+    const d = st.d;
+    if (d.mode === 'batch') { d.ids.forEach((id) => { const g = G(id); const s = clone(d.draft); s.models = s.models.filter((mm) => CAT[g.plat].includes(mm)); g.b[d.key] = s; }); toast(`已应用到 ${d.ids.length} 个分组`); st.checked.clear(); }
+    else { const i = groups.findIndex((g) => g.id === d.id); groups[i] = d.draft; }
+    closeDrawer(); render();
+  };
+  $('#save').onclick = () => { initial.splice(0, initial.length, ...clone(groups)); render(); toast('配置已保存'); };
+  $('#discard').onclick = () => { groups = clone(initial); render(); toast('已放弃未保存的更改'); };
+  $('#saveRun').onclick = () => { $('#save').click(); toast('已保存，并按配置对已纳入分组发起抽检'); };
+  render();
+  </script>
+</body>
+</html>

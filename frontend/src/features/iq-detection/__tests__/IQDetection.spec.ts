@@ -488,6 +488,48 @@ describe('IQDetectionView', () => {
     expect(body).toContain('≥ 200')
   })
 
+  it('lists one fingerprint line per model with pass rate and confidence over all graded samples', async () => {
+    const fpRun = (id: number, model: string, matched: boolean[], probs: number[]): IQDetectionRun => ({
+      ...sampleRun(),
+      id,
+      benchmark_type: 'dubias_fingerprint',
+      run_mode: 'account_patrol',
+      requested_model: model,
+      tests_count: matched.length,
+      graded_count: matched.length,
+      correct_count: matched.filter(Boolean).length,
+      verdict: matched.every(Boolean) ? 'normal' : 'warning',
+      samples: matched.map((ok, index) => ({
+        ...sampleRun().samples[0],
+        run_index: index + 1,
+        graded: true,
+        fingerprint_eval: {
+          decision: 'scored', matched: ok, match_probability: probs[index], probability: probs[index] - 0.1,
+          prediction: 'GPT-5', confidence_threshold: 75, match_mode: 'family', used_outputs: 3
+        }
+      }))
+    })
+    const runA = fpRun(931, 'gpt-5.4', [true, true, false, true], [0.9, 0.8, 0.7, 1.0])
+    const runB = fpRun(932, 'gpt-5.5', [true], [0.6])
+    const overview = sampleOverview()
+    overview.groups[0].configured_benchmarks = ['dubias_fingerprint']
+    overview.groups[0].latest_run = runA
+    overview.groups[0].latest_runs_by_benchmark = { dubias_fingerprint: runA }
+    overview.groups[0].latest_runs_by_benchmark_model = { dubias_fingerprint: { 'gpt-5.5': runB, 'gpt-5.4': runA } }
+    apiMocks.getIQDetectionOverview.mockResolvedValue(overview)
+    apiMocks.listIQDetectionRuns.mockResolvedValue({ items: [runA], total: 1, page: 1, page_size: 20, pages: 1 })
+    const wrapper = mountView()
+    await flushPromises()
+
+    const lines = wrapper.findAll('[data-testid="iq-group-fingerprint-detail-10"]')
+    expect(lines.length).toBeGreaterThanOrEqual(2)
+    expect(lines[0].text()).toBe('gpt-5.4 · 通过率 75% · 平均置信度 85% · 3/4')
+    expect(lines[1].text()).toBe('gpt-5.5 · 通过率 100% · 平均置信度 60% · 1/1')
+    expect(wrapper.get('[data-testid="iq-history-fingerprint-rates-931"]').text()).toBe('通过率 75% · 平均置信度 85% · 3/4')
+    await lines[1].trigger('click')
+    expect(wrapper.get('[data-testid="iq-fingerprint-run-summary"]').text()).toContain('通过率 100% · 平均置信度 60%')
+  })
+
   it('rechecks an active degraded account, refreshes progress and restores it', async () => {
     routerMocks.query = { tab: 'quarantine' }
     const log = quarantineLog({ trigger_reason: 'fingerprint_mismatch', keep_schedulable: true, recheck_required_passes: 2 })
@@ -911,7 +953,14 @@ describe('IQDetectionSettingsPanel', () => {
     apiMocks.fetchAllIQDetectionGroups.mockResolvedValue(quarantineGroups)
     return mount(IQDetectionSettingsPanel, {
       props: { initialConfig: { ...sampleConfig(), ...overrides } },
-      global: { stubs: { RouterLink: RouterLinkStub } }
+      global: { stubs: { RouterLink: RouterLinkStub, BaseDialog: BaseDialogStub } }
+    })
+  }
+
+  function mountMatrix(overrides: Partial<IQDetectionConfig> = {}) {
+    return mount(IQDetectionSettingsPanel, {
+      props: { initialConfig: { ...sampleConfig(), ...overrides } },
+      global: { stubs: { RouterLink: RouterLinkStub, BaseDialog: BaseDialogStub } }
     })
   }
 
@@ -949,35 +998,12 @@ describe('IQDetectionSettingsPanel', () => {
       ...cfg,
       version: cfg.version + 1
     }))
-  })
-
-  it('persists Dubias settings including manual cadence, false visibility, zero threshold and independent targets', async () => {
-    const wrapper = mountSettings({ user_visible: true })
-    await flushPromises()
-    const field = (name: string) => wrapper.get('[data-testid="iq-' + name + '"]')
-    await field('batch-benchmark-dubias_fingerprint').trigger('click')
-    await field('group-interval-10').setValue('0')
-    await field('group-mode-10').setValue('group_sample')
-    expect(field('group-target-10').text()).not.toContain('Claude Pool')
-    await field('group-target-10').setValue('20')
-    await field('group-visible-10').trigger('click')
-    await field('quarantine-toggle').trigger('click')
-    await field('keep-schedulable').trigger('click')
-    await field('auto-recheck').trigger('click')
-    await field('recheck-interval').setValue('30')
-    await field('match-mode').setValue('exact')
-    await field('confidence').setValue('101')
-    expect(field('save-config-btn').attributes('disabled')).toBeDefined()
-    await field('confidence').setValue('0')
-    await field('save-config-btn').trigger('click')
-    await flushPromises()
-    expect(apiMocks.updateIQDetectionConfig).toHaveBeenCalledWith(expect.objectContaining({
-      group_benchmarks: { 10: ['dubias_fingerprint'] }, group_intervals: { 10: 0 }, group_user_visible: { 10: false },
-      group_fingerprint_modes: { 10: 'group_sample' }, group_quarantine_groups: { 10: 20 },
-      fingerprint_match_mode: 'exact', fingerprint_confidence_threshold: 0, fingerprint_fail_streak: 1,
-      quarantine_group_id: null, quarantine_keep_schedulable: true, quarantine_recheck_enabled: true,
-      quarantine_recheck_interval_minutes: 30, quarantine_recheck_required_passes: 2
-    }))
+    apiMocks.listIQDetectionGroupModels.mockImplementation(async (id: number) => {
+      if (id === 25) throw new Error('catalog unavailable')
+      return id === 15
+        ? { default_model: 'claude-sonnet-4-6', models: ['claude-sonnet-4-6', 'claude-opus-4-6'] }
+        : { default_model: 'gpt-5.4', models: ['gpt-5.4', 'gpt-5.5'] }
+    })
   })
 
   it('defaults legacy payloads, allows inactive quarantine, and saves zero and explicit null across updates', async () => {
@@ -1027,27 +1053,6 @@ describe('IQDetectionSettingsPanel', () => {
       version: 3, recovery_group_id: null, quarantine_group_id: 20, quarantine_min_available: 0
     }))
     expect(wrapper.emitted('saved-and-run')).toHaveLength(1)
-  })
-
-  it('protects the active isolation group from selection and clears recovery on platform changes', async () => {
-    const wrapper = mountSettings({
-      auto_quarantine_enabled: true, quarantine_group_id: 30, recovery_group_id: 10
-    })
-    await flushPromises()
-    expect(wrapper.get<HTMLInputElement>('[data-testid="iq-group-checkbox-30"]').element.disabled).toBe(true)
-    await wrapper.get('[data-testid="iq-select-active-groups-btn"]').trigger('click')
-    await wrapper.get('[data-testid="iq-save-config-btn"]').trigger('click')
-    await flushPromises()
-    expect(apiMocks.updateIQDetectionConfig).toHaveBeenCalledWith(expect.objectContaining({
-      group_ids: [10, 15], quarantine_group_id: 30, recovery_group_id: 10
-    }))
-    await wrapper.get('[data-testid="iq-group-checkbox-15"]').setValue(false)
-    await selectOption(wrapper.get<HTMLButtonElement>('#iq-quarantine-group').element, '15')
-    await wrapper.get('[data-testid="iq-save-config-btn"]').trigger('click')
-    await flushPromises()
-    expect(apiMocks.updateIQDetectionConfig).toHaveBeenLastCalledWith(expect.objectContaining({
-      quarantine_group_id: 15, recovery_group_id: null
-    }))
   })
 
   it('protects edits from a late initial GET and an older overview after the PUT succeeds', async () => {
@@ -1129,11 +1134,257 @@ describe('IQDetectionSettingsPanel', () => {
     }))
   })
 
+  const cellOf = (wrapper: ReturnType<typeof mount>, gid: number, bench: string) =>
+    wrapper.get(`[data-testid="iq-cell-${gid}-${bench}"]`)
+  const lastPayload = () =>
+    apiMocks.updateIQDetectionConfig.mock.calls[apiMocks.updateIQDetectionConfig.mock.calls.length - 1][0] as IQDetectionConfig
+
+  it('renders the group × benchmark matrix, edits a cell in the drawer and saves group_benchmark_settings', async () => {
+    const wrapper = mountMatrix({ group_models: { '10': 'gpt-5.4' } })
+    await flushPromises()
+
+    expect(cellOf(wrapper, 10, 'candy_logic').attributes('data-enabled')).toBe('true')
+    expect(cellOf(wrapper, 10, 'candy_logic').text()).toContain('每 12 小时')
+    expect(cellOf(wrapper, 10, 'candy_logic').text()).toContain('gpt-5.4')
+    expect(cellOf(wrapper, 10, 'pelican_svg').text()).toContain('未启用')
+    expect(cellOf(wrapper, 15, 'candy_logic').attributes('data-enabled')).toBe('false')
+    expect(wrapper.get('[data-testid="iq-matrix-count"]').text()).toContain('已纳入 1 / 3 组')
+    expect(wrapper.find('[data-testid="iq-benchmark-drawer"]').exists()).toBe(false)
+
+    await cellOf(wrapper, 10, 'dubias_fingerprint').trigger('click')
+    await flushPromises()
+    expect(apiMocks.listIQDetectionGroupModels).toHaveBeenCalledWith(10)
+    expect(wrapper.get('[data-testid="iq-drawer-tab-dubias_fingerprint"]').attributes('aria-selected')).toBe('true')
+    await wrapper.get('[data-testid="iq-editor-enabled"]').trigger('click')
+    // Legacy derivation already filled the group model; swap it for a catalog model plus a custom one.
+    await wrapper.get('[data-testid="iq-editor-model"][data-model="gpt-5.4"]').setValue(false)
+    await wrapper.get('[data-testid="iq-editor-model"][data-model="gpt-5.5"]').setValue(true)
+    await wrapper.get('[data-testid="iq-editor-custom-model"]').setValue('gpt-6-custom')
+    await wrapper.get('[data-testid="iq-editor-add-model"]').trigger('click')
+    await wrapper.get('[data-testid="iq-editor-interval-30"]').trigger('click')
+    await wrapper.get('[data-testid="iq-editor-mode-group_sample"]').trigger('click')
+    expect(wrapper.get('[data-testid="iq-editor-cost"]').text()).toContain('2 个模型 × 1 个账号')
+
+    // Each tab edits its own benchmark.
+    await wrapper.get('[data-testid="iq-drawer-tab-candy_logic"]').trigger('click')
+    await wrapper.get('[data-testid="iq-editor-rounds-3"]').trigger('click')
+    expect(wrapper.get('[data-testid="iq-editor-cost"]').text()).toContain('1 个模型 × 3 轮')
+    await wrapper.get('[data-testid="iq-drawer-apply"]').trigger('click')
+
+    expect(wrapper.find('[data-testid="iq-benchmark-drawer"]').exists()).toBe(false)
+    expect(cellOf(wrapper, 10, 'dubias_fingerprint').text()).toContain('每 30 分钟 · 抽检')
+    expect(cellOf(wrapper, 10, 'dubias_fingerprint').text()).toContain('gpt-5.5 +1')
+    expect(cellOf(wrapper, 10, 'candy_logic').text()).toContain('3 轮')
+    expect(wrapper.get('[data-testid="iq-unsaved-badge"]').text()).toContain('1 个分组有未保存更改')
+
+    await wrapper.get('[data-testid="iq-save-config-btn"]').trigger('click')
+    await flushPromises()
+    const payload = lastPayload()
+    expect(payload.group_ids).toEqual([10])
+    expect(payload.group_benchmark_settings).toEqual({
+      '10': {
+        candy_logic: { enabled: true, models: ['gpt-5.4'], interval_minutes: 720, tests_per_group: 3 },
+        pelican_svg: { enabled: false, models: ['gpt-5.4'], interval_minutes: 720 },
+        dubias_fingerprint: {
+          enabled: true, models: ['gpt-5.5', 'gpt-6-custom'], interval_minutes: 30, run_mode: 'group_sample'
+        }
+      }
+    })
+    expect(payload.group_benchmarks).toEqual({ '10': ['candy_logic', 'dubias_fingerprint'] })
+    expect(payload.group_models).toEqual({ '10': 'gpt-5.4' })
+    expect(payload.group_intervals).toEqual({ '10': 30 })
+    expect(payload.group_fingerprint_modes).toEqual({ '10': 'group_sample' })
+    expect(payload.benchmark_types).toEqual(['candy_logic', 'dubias_fingerprint'])
+    expect(wrapper.emitted('saved')).toHaveLength(1)
+    expect(wrapper.find('[data-testid="iq-unsaved-badge"]').exists()).toBe(false)
+  })
+
+  it('enrolls a group from an empty cell, filters by platform and disables groups in batch', async () => {
+    const wrapper = mountMatrix()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="iq-platform-filter-anthropic"]').trigger('click')
+    expect(wrapper.find('[data-testid="iq-matrix-row-10"]').exists()).toBe(false)
+    await cellOf(wrapper, 15, 'pelican_svg').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="iq-drawer-subtitle"]').text()).toContain('#15')
+    await wrapper.get('[data-testid="iq-editor-enabled"]').trigger('click')
+    // Pelican keeps manual-only cadence when first enabled.
+    expect(wrapper.get('[data-testid="iq-editor-interval-0"]').attributes('aria-pressed')).toBe('true')
+    expect(wrapper.text()).toContain('未选择时使用默认模型：claude-sonnet-4-6')
+    await wrapper.get('[data-testid="iq-drawer-apply"]').trigger('click')
+
+    await wrapper.get('[data-testid="iq-platform-filter-all"]').trigger('click')
+    await wrapper.get('[data-testid="iq-group-checkbox-10"]').setValue(true)
+    expect(wrapper.get('[data-testid="iq-batch-bar"]').text()).toContain('已勾选 1 个分组')
+    await wrapper.get('[data-testid="iq-batch-disable"]').trigger('click')
+    expect(wrapper.find('[data-testid="iq-batch-bar"]').exists()).toBe(false)
+    expect(storeMocks.showSuccess).toHaveBeenCalledWith('已停用 1 个分组的全部检测')
+    expect(wrapper.get('[data-testid="iq-unsaved-badge"]').text()).toContain('2 个分组有未保存更改')
+
+    await wrapper.get('[data-testid="iq-save-config-btn"]').trigger('click')
+    await flushPromises()
+    const payload = lastPayload()
+    expect(payload.group_ids).toEqual([15])
+    expect(Object.keys(payload.group_benchmark_settings ?? {})).toEqual(['15'])
+    expect(payload.group_benchmark_settings?.['15']?.pelican_svg).toEqual({ enabled: true, models: [], interval_minutes: 0 })
+    expect(payload.group_models).toEqual({ '15': 'claude-sonnet-4-6' })
+    expect(payload.group_intervals).toEqual({ '15': 0 })
+    expect(payload.benchmark_types).toEqual(['pelican_svg'])
+  })
+
+  it('batch-applies one benchmark across groups, keeping only models present in each group catalog', async () => {
+    const wrapper = mountMatrix({ group_ids: [10, 15], group_benchmarks: { '10': ['candy_logic'], '15': ['pelican_svg'] } })
+    await flushPromises()
+
+    await wrapper.get('[data-testid="iq-matrix-check-all"]').setValue(true)
+    expect(wrapper.get('[data-testid="iq-batch-bar"]').text()).toContain('已勾选 3 个分组')
+    await wrapper.get('[data-testid="iq-batch-candy_logic"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="detail-dialog"] h3').text()).toBe('批量设置 · 黑袋摸糖题')
+    expect(wrapper.get('[data-testid="iq-drawer-subtitle"]').text()).toContain('Codex Pro Pool、Claude Opus Pool、DeepSeek V4 Pool')
+    expect(wrapper.text()).toContain('批量模式')
+    await wrapper.get('[data-testid="iq-editor-model"][data-model="gpt-5.5"]').setValue(true)
+    await wrapper.get('[data-testid="iq-editor-model"][data-model="claude-opus-4-6"]').setValue(true)
+    await wrapper.get('[data-testid="iq-editor-rounds-2"]').trigger('click')
+    await wrapper.get('[data-testid="iq-editor-interval-60"]').trigger('click')
+    expect(wrapper.get('[data-testid="iq-drawer-apply"]').text()).toBe('应用到 3 个分组')
+    await wrapper.get('[data-testid="iq-drawer-apply"]').trigger('click')
+    expect(wrapper.find('[data-testid="iq-batch-bar"]').exists()).toBe(false)
+
+    await wrapper.get('[data-testid="iq-save-config-btn"]').trigger('click')
+    await flushPromises()
+    const payload = lastPayload()
+    expect(payload.group_ids).toEqual([10, 15, 25])
+    const candy = (gid: string) => payload.group_benchmark_settings?.[gid]?.candy_logic
+    expect(candy('10')).toEqual({ enabled: true, models: ['gpt-5.5'], interval_minutes: 60, tests_per_group: 2 })
+    expect(candy('15')).toEqual({ enabled: true, models: ['claude-opus-4-6'], interval_minutes: 60, tests_per_group: 2 })
+    // Unknown catalogue (lookup failed): models are kept as chosen.
+    expect(candy('25')?.models).toEqual(['gpt-5.5', 'claude-opus-4-6'])
+    expect(payload.group_benchmark_settings?.['15']?.pelican_svg?.enabled).toBe(true)
+  })
+
+  it('derives the matrix from legacy fields and prefers group_benchmark_settings when present', async () => {
+    const wrapper = mountMatrix({
+      group_ids: [10, 15],
+      interval_minutes: 60,
+      tests_per_group: 2,
+      group_benchmarks: { '10': ['candy_logic', 'dubias_fingerprint'], '15': ['pelican_svg'] },
+      group_models: { '10': 'gpt-5.5' },
+      group_intervals: { '10': 0 },
+      group_fingerprint_modes: { '10': 'group_sample' },
+      group_benchmark_settings: {
+        '15': { pelican_svg: { enabled: true, models: ['claude-opus-4-6', 'claude-sonnet-4-6'], interval_minutes: 1440 } }
+      }
+    })
+    await flushPromises()
+
+    expect(cellOf(wrapper, 10, 'candy_logic').text()).toContain('仅手动 · 2 轮')
+    expect(cellOf(wrapper, 10, 'candy_logic').text()).toContain('gpt-5.5')
+    expect(cellOf(wrapper, 10, 'dubias_fingerprint').text()).toContain('仅手动 · 抽检')
+    expect(cellOf(wrapper, 10, 'pelican_svg').attributes('data-enabled')).toBe('false')
+    expect(cellOf(wrapper, 15, 'pelican_svg').text()).toContain('每 24 小时')
+    expect(cellOf(wrapper, 15, 'pelican_svg').text()).toContain('claude-opus-4-6 +1')
+    expect(cellOf(wrapper, 15, 'candy_logic').attributes('data-enabled')).toBe('false')
+    expect(wrapper.get<HTMLButtonElement>('[data-testid="iq-save-config-btn"]').element.disabled).toBe(true)
+  })
+
+  it('offers manual-only and 5 min – 24 h frequencies, and cancel / discard restore the saved state', async () => {
+    const wrapper = mountMatrix()
+    await flushPromises()
+
+    await cellOf(wrapper, 10, 'candy_logic').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid^="iq-editor-interval-"]').map((b) => b.text())).toEqual([
+      '仅手动', '5 分', '15 分', '30 分', '1 小时', '6 小时', '12 小时', '24 小时'
+    ])
+    await wrapper.get('[data-testid="iq-editor-interval-5"]').trigger('click')
+    await wrapper.get('[data-testid="iq-drawer-cancel"]').trigger('click')
+    expect(cellOf(wrapper, 10, 'candy_logic').text()).toContain('每 12 小时')
+    expect(wrapper.find('[data-testid="iq-unsaved-badge"]').exists()).toBe(false)
+
+    await cellOf(wrapper, 10, 'candy_logic').trigger('click')
+    await wrapper.get('[data-testid="iq-editor-interval-60"]').trigger('click')
+    await wrapper.get('[data-testid="iq-drawer-apply"]').trigger('click')
+    expect(cellOf(wrapper, 10, 'candy_logic').text()).toContain('每 1 小时')
+    await wrapper.get('[data-testid="iq-discard-btn"]').trigger('click')
+    expect(cellOf(wrapper, 10, 'candy_logic').text()).toContain('每 12 小时')
+    expect(wrapper.get<HTMLButtonElement>('[data-testid="iq-save-config-btn"]').element.disabled).toBe(true)
+  })
+
+  it('persists global fingerprint params, per-benchmark efforts, quarantine options and per-group visibility and target', async () => {
+    const wrapper = mountSettings({ user_visible: true })
+    await flushPromises()
+    const field = (name: string) => wrapper.get('[data-testid="iq-' + name + '"]')
+
+    await field('group-settings-10').trigger('click')
+    await flushPromises()
+    expect(field('drawer-target').text()).not.toContain('Claude Pool')
+    await field('drawer-target').setValue('20')
+    await field('drawer-visible').trigger('click')
+    await field('drawer-apply').trigger('click')
+    expect(field('matrix-row-10').text()).toContain('Review Pool')
+    expect(field('matrix-row-10').text()).toContain('不公开')
+
+    await field('settings-nav-global').trigger('click')
+    expect(wrapper.get('#iq-settings-view-groups').attributes('style')).toContain('display: none')
+    await field('effort-dubias_fingerprint-high').trigger('click')
+    await field('pass-ratio').setValue('90')
+    await field('match-mode').setValue('exact')
+    await field('settings-nav-quarantine').trigger('click')
+    await field('quarantine-toggle').trigger('click')
+    await field('keep-schedulable').trigger('click')
+    await field('auto-recheck').trigger('click')
+    await field('recheck-interval').setValue('30')
+    await field('confidence').setValue('101')
+    expect(field('save-config-btn').attributes('disabled')).toBeDefined()
+    await field('confidence').setValue('0')
+    await field('save-config-btn').trigger('click')
+    await flushPromises()
+    expect(apiMocks.updateIQDetectionConfig).toHaveBeenCalledWith(expect.objectContaining({
+      group_user_visible: { 10: false }, group_quarantine_groups: { 10: 20 },
+      fingerprint_match_mode: 'exact', fingerprint_confidence_threshold: 0, fingerprint_fail_streak: 1,
+      fingerprint_pass_ratio: 90,
+      benchmark_efforts: { candy_logic: 'medium', pelican_svg: 'medium', dubias_fingerprint: 'high' },
+      quarantine_group_id: null, quarantine_keep_schedulable: true, quarantine_recheck_enabled: true,
+      quarantine_recheck_interval_minutes: 30, quarantine_recheck_required_passes: 2
+    }))
+  })
+
+  it('protects the active isolation group from configuration and clears recovery on platform changes', async () => {
+    const wrapper = mountSettings({
+      auto_quarantine_enabled: true, quarantine_group_id: 30, recovery_group_id: 10
+    })
+    await flushPromises()
+    expect(wrapper.get<HTMLInputElement>('[data-testid="iq-group-checkbox-30"]').element.disabled).toBe(true)
+    expect(wrapper.get('[data-testid="iq-matrix-row-30"]').text()).toContain('降智接收组')
+    expect(wrapper.find('[data-testid="iq-cell-30-candy_logic"]').exists()).toBe(false)
+
+    await cellOf(wrapper, 15, 'candy_logic').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="iq-editor-enabled"]').trigger('click')
+    await wrapper.get('[data-testid="iq-drawer-apply"]').trigger('click')
+    await wrapper.get('[data-testid="iq-save-config-btn"]').trigger('click')
+    await flushPromises()
+    expect(apiMocks.updateIQDetectionConfig).toHaveBeenCalledWith(expect.objectContaining({
+      group_ids: [10, 15], quarantine_group_id: 30, recovery_group_id: 10
+    }))
+
+    await wrapper.get('[data-testid="iq-group-checkbox-15"]').setValue(true)
+    await wrapper.get('[data-testid="iq-batch-disable"]').trigger('click')
+    await selectOption(wrapper.get<HTMLButtonElement>('#iq-quarantine-group').element, '15')
+    await wrapper.get('[data-testid="iq-save-config-btn"]').trigger('click')
+    await flushPromises()
+    expect(apiMocks.updateIQDetectionConfig).toHaveBeenLastCalledWith(expect.objectContaining({
+      group_ids: [10], quarantine_group_id: 15, recovery_group_id: null
+    }))
+  })
+
   it('keeps valid IDs while a failed catalogue is retried and clears a new conflict even when off', async () => {
     apiMocks.fetchAllIQDetectionGroups.mockRejectedValueOnce(new Error('failed page'))
     const wrapper = mountSettings({ quarantine_group_id: 30, recovery_group_id: 10 })
     await flushPromises()
-    await wrapper.get('[data-testid="iq-interval-opt-30"]').trigger('click')
+    await wrapper.get('[data-testid="iq-schedule-toggle"]').trigger('click')
     const save = wrapper.get<HTMLButtonElement>('[data-testid="iq-save-config-btn"]')
     expect(save.element.disabled).toBe(true)
     await wrapper.get('[role="alert"] button').trigger('click')
@@ -1141,162 +1392,17 @@ describe('IQDetectionSettingsPanel', () => {
     await save.trigger('click')
     await flushPromises()
     expect(apiMocks.updateIQDetectionConfig).toHaveBeenCalledWith(expect.objectContaining({
-      quarantine_group_id: 30, recovery_group_id: 10
+      enabled: true, quarantine_group_id: 30, recovery_group_id: 10
     }))
-    await wrapper.get('[data-testid="iq-group-checkbox-30"]').setValue(true)
+    await cellOf(wrapper, 30, 'candy_logic').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="iq-editor-enabled"]').trigger('click')
+    await wrapper.get('[data-testid="iq-drawer-apply"]').trigger('click')
     await save.trigger('click')
     await flushPromises()
     expect(apiMocks.updateIQDetectionConfig).toHaveBeenLastCalledWith(expect.objectContaining({
       group_ids: [10, 30], quarantine_group_id: null, recovery_group_id: null
     }))
-  })
-
-  it('loads multi-platform group catalog, filters by platform, configures per-group models, and saves updated config', async () => {
-    const wrapper = mount(IQDetectionSettingsPanel, {
-      global: { stubs: { RouterLink: RouterLinkStub } },
-      props: {
-        initialConfig: { ...sampleConfig(), group_ids: [10], group_models: { '10': 'gpt-5.4' } }
-      }
-    })
-    await flushPromises()
-
-    expect(apiMocks.fetchAllIQDetectionGroups).toHaveBeenCalledTimes(1)
-    expect(wrapper.text()).toContain('Codex Pro Pool')
-    expect(wrapper.text()).toContain('Claude Opus Pool')
-    expect(wrapper.text()).toContain('DeepSeek V4 Pool')
-
-    // Platform filter narrows visible groups cleanly
-    await wrapper.get('[data-testid="iq-platform-filter-anthropic"]').trigger('click')
-    expect(wrapper.text()).toContain('Claude Opus Pool')
-    expect(wrapper.text()).not.toContain('Codex Pro Pool')
-
-    // Select Anthropic group -> auto-prefills platform default model, then customize via preset
-    await wrapper.get('[data-testid="iq-group-checkbox-15"]').setValue(true)
-    const claudeInput = wrapper.get('[data-testid="iq-group-model-input-15"]')
-    expect((claudeInput.element as HTMLInputElement).value).toBe('claude-sonnet-4-6')
-    await wrapper.get('[data-testid="iq-group-model-preset-15-claude-opus-4-6"]').trigger('click')
-    expect((claudeInput.element as HTMLInputElement).value).toBe('claude-opus-4-6')
-
-    // Switch back to All Platforms and select remaining active groups
-    await wrapper.get('[data-testid="iq-platform-filter-all"]').trigger('click')
-    await wrapper.get('[data-testid="iq-select-active-groups-btn"]').trigger('click')
-    await wrapper.get('[data-testid="iq-save-config-btn"]').trigger('click')
-    await flushPromises()
-
-    expect(apiMocks.updateIQDetectionConfig).toHaveBeenCalledTimes(1)
-    const submitted = apiMocks.updateIQDetectionConfig.mock.calls[0][0] as IQDetectionConfig
-    expect(submitted.group_ids).toEqual([10, 15, 25])
-    expect(submitted.group_models).toEqual({
-      '10': 'gpt-5.4',
-      '15': 'claude-opus-4-6',
-      '25': 'deepseek-v4-pro'
-    })
-    expect(storeMocks.showSuccess).toHaveBeenCalled()
-  })
-
-  it('renders 30m and 1h patrol interval options and persists selected frequencies', async () => {
-    const wrapper = mount(IQDetectionSettingsPanel, {
-      global: { stubs: { RouterLink: RouterLinkStub } },
-      props: {
-        initialConfig: { ...sampleConfig(), group_ids: [10], interval_minutes: 720 }
-      }
-    })
-    await flushPromises()
-
-    expect(wrapper.get('[data-testid="iq-interval-opt-30"]').text()).toBe('每 30 分钟')
-    expect(wrapper.get('[data-testid="iq-interval-opt-60"]').text()).toBe('每 1 小时')
-    expect(wrapper.get('[data-testid="iq-interval-opt-360"]').text()).toBe('每 6 小时')
-    expect(wrapper.get('[data-testid="iq-interval-opt-720"]').text()).toBe('每 12 小时')
-    expect(wrapper.get('[data-testid="iq-interval-opt-1440"]').text()).toBe('每 24 小时')
-
-    // Select 30 minutes and save
-    await wrapper.get('[data-testid="iq-interval-opt-30"]').trigger('click')
-    await wrapper.get('[data-testid="iq-save-config-btn"]').trigger('click')
-    await flushPromises()
-
-    expect(apiMocks.updateIQDetectionConfig).toHaveBeenCalledTimes(1)
-    expect((apiMocks.updateIQDetectionConfig.mock.calls[0][0] as IQDetectionConfig).interval_minutes).toBe(30)
-
-    // Select 1 hour (60 minutes) and save
-    await wrapper.get('[data-testid="iq-interval-opt-60"]').trigger('click')
-    await wrapper.get('[data-testid="iq-save-config-btn"]').trigger('click')
-    await flushPromises()
-
-    expect(apiMocks.updateIQDetectionConfig).toHaveBeenCalledTimes(2)
-    expect((apiMocks.updateIQDetectionConfig.mock.calls[1][0] as IQDetectionConfig).interval_minutes).toBe(60)
-  })
-
-  it('removes right-side global benchmark cards and supports independent per-group benchmark toggles plus batch fill', async () => {
-    const wrapper = mount(IQDetectionSettingsPanel, {
-      global: { stubs: { RouterLink: RouterLinkStub } },
-      props: {
-        initialConfig: {
-          ...sampleConfig(),
-          group_ids: [10],
-          group_models: { '10': 'gpt-5.4' },
-          group_benchmarks: { '10': ['candy_logic'] },
-          benchmark_type: 'candy_logic',
-          benchmark_types: ['candy_logic'],
-          tests_per_group: 3,
-          builtin_prompts: {
-            candy_logic: '黑袋摸糖题原文',
-            pelican_svg: '创建一个html，内容是SVG绘制一个鹈鹕骑自行车的2D动画，不要联网，不要参考其他文件。'
-          }
-        }
-      }
-    })
-    await flushPromises()
-
-    // Global right-column benchmark cards must be removed
-    expect(wrapper.find('[data-testid="iq-benchmark-opt-candy_logic"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="iq-benchmark-opt-pelican_svg"]').exists()).toBe(false)
-
-    // Group 10 enables pelican_svg alongside candy_logic (dual)
-    await wrapper.get('[data-testid="iq-group-benchmark-10-pelican_svg"]').trigger('click')
-    expect(wrapper.get('[data-testid="iq-group-benchmark-10-candy_logic"]').attributes('aria-checked')).toBe('true')
-    expect(wrapper.get('[data-testid="iq-group-benchmark-10-pelican_svg"]').attributes('aria-checked')).toBe('true')
-    expect(wrapper.text()).toContain('结构与动画综合打分')
-
-    // Select Group 15 (Anthropic) -> defaults to candy_logic, then switch it to pelican_svg only
-    await wrapper.get('[data-testid="iq-group-checkbox-15"]').setValue(true)
-    expect(wrapper.get('[data-testid="iq-group-benchmark-15-candy_logic"]').attributes('aria-checked')).toBe('true')
-    expect(wrapper.get('[data-testid="iq-group-benchmark-15-pelican_svg"]').attributes('aria-checked')).toBe('false')
-    await wrapper.get('[data-testid="iq-group-benchmark-15-pelican_svg"]').trigger('click')
-    await wrapper.get('[data-testid="iq-group-benchmark-15-candy_logic"]').trigger('click')
-    expect(wrapper.get('[data-testid="iq-group-benchmark-15-candy_logic"]').attributes('aria-checked')).toBe('false')
-    expect(wrapper.get('[data-testid="iq-group-benchmark-15-pelican_svg"]').attributes('aria-checked')).toBe('true')
-
-    // Trying to uncheck the sole remaining benchmark on Group 15 keeps at least 1 enabled
-    await wrapper.get('[data-testid="iq-group-benchmark-15-pelican_svg"]').trigger('click')
-    expect(wrapper.get('[data-testid="iq-group-benchmark-15-pelican_svg"]').attributes('aria-checked')).toBe('true')
-
-    await wrapper.get('[data-testid="iq-save-config-btn"]').trigger('click')
-    await flushPromises()
-
-    expect(apiMocks.updateIQDetectionConfig).toHaveBeenCalledTimes(1)
-    const mixedSubmitted = apiMocks.updateIQDetectionConfig.mock.calls[0][0] as IQDetectionConfig
-    expect(mixedSubmitted.group_benchmarks).toEqual({
-      '10': ['candy_logic', 'pelican_svg'],
-      '15': ['pelican_svg']
-    })
-    expect(mixedSubmitted.benchmark_types).toEqual(['candy_logic', 'pelican_svg'])
-    expect(mixedSubmitted.benchmark_type).toBe('candy_logic')
-
-    // Batch-apply Pelican SVG only across all visible selected groups -> displays fixed 1x/group note
-    await wrapper.get('[data-testid="iq-batch-benchmark-pelican_svg"]').trigger('click')
-    expect(wrapper.text()).toContain('固定执行 1 轮 / 组')
-
-    await wrapper.get('[data-testid="iq-save-config-btn"]').trigger('click')
-    await flushPromises()
-
-    expect(apiMocks.updateIQDetectionConfig).toHaveBeenCalledTimes(2)
-    const pelicanOnly = apiMocks.updateIQDetectionConfig.mock.calls[1][0] as IQDetectionConfig
-    expect(pelicanOnly.group_benchmarks).toEqual({
-      '10': ['pelican_svg'],
-      '15': ['pelican_svg']
-    })
-    expect(pelicanOnly.benchmark_types).toEqual(['pelican_svg'])
-    expect(pelicanOnly.benchmark_type).toBe('pelican_svg')
   })
 })
 

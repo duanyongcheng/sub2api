@@ -57,6 +57,9 @@ export async function listIQDetectionRuns(
   if (params.benchmark_type) {
     cleanParams.benchmark_type = params.benchmark_type
   }
+  if (params.model?.trim()) {
+    cleanParams.model = params.model.trim()
+  }
   const { data } = await apiClient.get<PaginatedResponse<IQDetectionRun>>(
     '/admin/iq-detection/runs',
     {

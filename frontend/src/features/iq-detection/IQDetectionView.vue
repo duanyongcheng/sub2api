@@ -654,15 +654,19 @@
                         <span v-else class="px-2 text-ink-3">{{ t('iqDetection.verdict.untested') }}</span>
                       </td>
                       <td v-if="showFingerprint" class="whitespace-nowrap px-3 py-2.5">
-                        <button v-if="getGroupBenchmarkRun(group, 'dubias_fingerprint')"
-                          class="block text-left text-xs font-medium text-ink hover:text-primary-600"
-                          :data-testid="'iq-group-fingerprint-detail-' + group.group_id"
-                          @click="openDetail(getGroupBenchmarkRun(group, 'dubias_fingerprint'))">
-                          <span class="inline-flex items-center gap-1">
-                            <span class="h-1.5 w-1.5 rounded-full" :class="verdictDotClasses(getGroupBenchmarkRun(group, 'dubias_fingerprint')!.verdict)" />
-                            {{ fingerprintSummary(getGroupBenchmarkRun(group, 'dubias_fingerprint')!) }}
-                          </span>
-                        </button>
+                        <div v-if="latestFingerprintRunsByModel(group).length" class="space-y-1">
+                          <button v-for="fpRun in latestFingerprintRunsByModel(group)" :key="fpRun.id"
+                            type="button"
+                            class="block text-left text-xs font-medium text-ink hover:text-primary-600"
+                            :data-testid="'iq-group-fingerprint-detail-' + group.group_id"
+                            :data-model="fpRun.requested_model"
+                            @click="openDetail(fpRun)">
+                            <span class="inline-flex items-center gap-1 tabular-nums">
+                              <span class="h-1.5 w-1.5 rounded-full" :class="verdictDotClasses(fpRun.verdict)" />
+                              {{ fingerprintSummary(fpRun) }}
+                            </span>
+                          </button>
+                        </div>
                         <span v-else-if="isGroupBenchmarkInFlight(group, 'dubias_fingerprint')">{{ t('iqDetection.verdict.inFlight') }}</span>
                         <span v-else class="text-ink-3">{{ t(isGroupBenchmarkConfigured(group, 'dubias_fingerprint') ? 'iqDetection.verdict.untested' : 'iqDetection.benchmark.notEnabled') }}</span>
                       </td>
@@ -919,15 +923,19 @@
                   </button>
                   <div v-if="isGroupBenchmarkConfigured(group, 'dubias_fingerprint') || getGroupBenchmarkRun(group, 'dubias_fingerprint')" class="col-span-full rounded-lg border border-edge p-2">
                     {{ t('iqDetection.benchmark.dubias_fingerprint') }}
-                    <button v-if="getGroupBenchmarkRun(group, 'dubias_fingerprint')"
-                      class="block text-left text-xs font-medium text-ink hover:text-primary-600"
-                      :data-testid="'iq-group-fingerprint-detail-' + group.group_id"
-                      @click="openDetail(getGroupBenchmarkRun(group, 'dubias_fingerprint'))">
-                      <span class="inline-flex items-center gap-1">
-                        <span class="h-1.5 w-1.5 rounded-full" :class="verdictDotClasses(getGroupBenchmarkRun(group, 'dubias_fingerprint')!.verdict)" />
-                        {{ fingerprintSummary(getGroupBenchmarkRun(group, 'dubias_fingerprint')!) }}
-                      </span>
-                    </button>
+                    <template v-if="latestFingerprintRunsByModel(group).length">
+                      <button v-for="fpRun in latestFingerprintRunsByModel(group)" :key="fpRun.id"
+                        type="button"
+                        class="block text-left text-xs font-medium text-ink hover:text-primary-600"
+                        :data-testid="'iq-group-fingerprint-detail-' + group.group_id"
+                        :data-model="fpRun.requested_model"
+                        @click="openDetail(fpRun)">
+                        <span class="inline-flex items-center gap-1 tabular-nums">
+                          <span class="h-1.5 w-1.5 rounded-full" :class="verdictDotClasses(fpRun.verdict)" />
+                          {{ fingerprintSummary(fpRun) }}
+                        </span>
+                      </button>
+                    </template>
                     <span v-else-if="isGroupBenchmarkInFlight(group, 'dubias_fingerprint')">{{ t('iqDetection.verdict.inFlight') }}</span>
                     <span v-else class="text-ink-3">{{ t(isGroupBenchmarkConfigured(group, 'dubias_fingerprint') ? 'iqDetection.verdict.untested' : 'iqDetection.benchmark.notEnabled') }}</span>
                   </div>
@@ -1280,6 +1288,13 @@
                               {{ t('iqDetection.pelican.scoreUnit', { score: Math.round(run.avg_score ?? 0) }) }}
                             </span>
                           </template>
+                          <span
+                            v-else-if="normalizeBenchmarkType(run.benchmark_type) === 'dubias_fingerprint'"
+                            class="font-semibold text-ink"
+                            :data-testid="`iq-history-fingerprint-rates-${run.id}`"
+                          >
+                            {{ fingerprintRates(run) }}
+                          </span>
                           <span v-else class="font-semibold text-ink">
                             {{ run.correct_count }}/{{ run.graded_count || run.tests_count }}
                           </span>
@@ -1375,6 +1390,9 @@
                     <span v-if="normalizeBenchmarkType(run.benchmark_type) === 'pelican_svg'" :class="scoreTextClasses(run.avg_score ?? 0)" class="font-bold">
                       {{ t('iqDetection.pelican.scoreUnit', { score: Math.round(run.avg_score ?? 0) }) }}
                     </span>
+                    <span v-else-if="normalizeBenchmarkType(run.benchmark_type) === 'dubias_fingerprint'" class="font-semibold text-ink">
+                      {{ fingerprintRates(run) }}
+                    </span>
                     <span v-else class="font-semibold text-ink">
                       {{ run.correct_count }}/{{ run.graded_count || run.tests_count }}
                     </span>
@@ -1468,6 +1486,7 @@ import IQDetectionSettingsPanel from './IQDetectionSettingsPanel.vue'
 import IQDetectionQuarantinePanel from './IQDetectionQuarantinePanel.vue'
 import IQDetectionRunDetailDialog from './IQDetectionRunDetailDialog.vue'
 import IQDetectionPelicanGallery from './IQDetectionPelicanGallery.vue'
+import { latestFingerprintRunsByModel, summarizeFingerprintRun } from './fingerprintSummary'
 
 const tabs = ['overview', 'quarantine', 'settings'] as const
 type ActiveTab = (typeof tabs)[number]
@@ -1530,16 +1549,32 @@ function runModeLabel(run: IQDetectionRun) {
   return t('iqDetection.fingerprint.' + run.run_mode)
 }
 
-const fingerprintPassCount = computed(() => overview.value?.groups.filter(group =>
-  isGroupBenchmarkConfigured(group, 'dubias_fingerprint') && getGroupBenchmarkRun(group, 'dubias_fingerprint')?.verdict === 'normal'
-).length ?? 0)
+const fingerprintPassCount = computed(() => overview.value?.groups.filter(group => {
+  if (!isGroupBenchmarkConfigured(group, 'dubias_fingerprint')) return false
+  const runs = latestFingerprintRunsByModel(group)
+  return runs.length > 0 && runs.every(run => run.verdict === 'normal')
+}).length ?? 0)
 
 function fingerprintSummary(run: IQDetectionRun) {
-  const result = run.samples?.find(sample => sample.fingerprint_eval?.prediction)?.fingerprint_eval
-  const prediction = result?.prediction_name || result?.prediction
-  if (!prediction) return t('iqDetection.verdict.' + run.verdict)
-  const count = run.tests_count > 1 ? ' · ' + run.correct_count + '/' + run.tests_count : ''
-  return prediction + ' · ' + formatProbability(result?.probability) + count
+  const summary = summarizeFingerprintRun(run)
+  const model = summary.model || t('iqDetection.fingerprint.defaultModel')
+  if (summary.graded === 0) return model + ' · ' + t('iqDetection.verdict.' + run.verdict)
+  return t('iqDetection.fingerprint.summaryLine', {
+    model,
+    passRate: formatProbability(summary.passRate ?? undefined),
+    confidence: formatProbability(summary.avgConfidence ?? undefined),
+    correct: summary.correct,
+    graded: summary.graded
+  })
+}
+
+function fingerprintRates(run: IQDetectionRun) {
+  const summary = summarizeFingerprintRun(run)
+  if (summary.graded === 0) return `${run.correct_count}/${run.graded_count || run.tests_count}`
+  return t('iqDetection.fingerprint.rates', {
+    passRate: formatProbability(summary.passRate ?? undefined),
+    confidence: formatProbability(summary.avgConfidence ?? undefined)
+  }) + ` · ${summary.correct}/${summary.graded}`
 }
 
 function getGroupConfiguredBenchmarks(group: IQDetectionGroupStatus): IQDetectionBenchmarkType[] {
