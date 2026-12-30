@@ -1649,6 +1649,26 @@ func (a *Account) UsesOpenAICodexProtocol() bool {
 	return a != nil && !a.IsOpenAISIWC() && (a.Type == AccountTypeOAuth || a.IsOpenAIOAuthLike())
 }
 
+// SupportsCodexOnlyFeatures reports whether Codex-private rewrites and switches
+// (namespace flattening, Responses Lite tool relocation, image_generation
+// bridge, fingerprint/identity scoping) may apply to this account. SIWC shares
+// the OAuth credential lifecycle (IsOpenAIOAuthLike stays true for scheduling
+// and model filtering) but talks to the public api.openai.com contract, so it
+// never participates in Codex-only capabilities.
+func (a *Account) SupportsCodexOnlyFeatures() bool {
+	return a.IsOpenAIOAuthLike() && !a.IsOpenAISIWC()
+}
+
+// CanIngestCodexRateLimitHeaders reports whether x-codex-* rate-limit response
+// headers may update this account's codex_* usage snapshot. Callers keep their
+// own upstream-type filters; this only applies the account-wide exclusions:
+// spark shadows are refreshed from /wham/usage (bengalfox) and SIWC windows are
+// refreshed only through OpenAIQuotaService.QueryUsage (/wham/usage), because
+// its api.openai.com responses are not the Codex backend that defines them.
+func (a *Account) CanIngestCodexRateLimitHeaders() bool {
+	return a != nil && !a.IsShadow() && !a.IsOpenAISIWC()
+}
+
 func (a *Account) IsOpenAIChatGPTSubscription() bool {
 	if !a.IsOpenAIOAuth() {
 		return false
@@ -2581,8 +2601,9 @@ func (a *Account) IsOpenAIWSForceHTTPEnabled() bool {
 // 该开关只为把流量转发到不认识 namespace 的兼容上游的部署保留退路：打开后恢复
 // 0.1.166 及更早版本的摊平行为。仅对 OpenAI OAuth 账号有效——API Key 走 chat
 // completions 回退桥时由桥自行摊平，Grok/Anthropic 出口有各自的适配链路。
+// SIWC 不参与 Codex 专属能力：codex -> siwc 原地重授权残留的开关一律视为关闭。
 func (a *Account) IsOpenAIResponsesFlattenNamespacesEnabled() bool {
-	if a == nil || !a.IsOpenAI() || a.Extra == nil {
+	if a == nil || !a.SupportsCodexOnlyFeatures() || a.Extra == nil {
 		return false
 	}
 	enabled, ok := a.Extra["openai_responses_flatten_namespaces"].(bool)

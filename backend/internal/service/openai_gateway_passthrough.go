@@ -219,7 +219,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		if normalized {
 			body = normalizedBody
 		}
-		if account.IsOpenAIOAuthLike() && !account.IsOpenAISIWC() {
+		if account.SupportsCodexOnlyFeatures() {
 			aliasedBody, reverse, aliased, aliasErr := aliasOpenAIOAuthReservedToolNamesBody(body)
 			if aliasErr != nil {
 				return nil, aliasErr
@@ -524,11 +524,12 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	s.bindHTTPResponseAccount(ctx, c, account, responseID)
 
 	// 排除 spark 影子:其 codex_* 仅由 QueryUsage(/wham/usage bengalfox)更新(外审第7轮 P1)。
-	if !account.IsShadow() {
+	// 排除 SIWC:其 codex_* 仅由 QueryUsage(/wham/usage)更新,见 CanIngestCodexRateLimitHeaders。
+	if account.CanIngestCodexRateLimitHeaders() {
 		if snapshot := ParseCodexRateLimitHeaders(resp.Header); snapshot != nil {
 			s.updateCodexUsageSnapshot(ctx, account.ID, snapshot)
 		}
-	} else if account.ParentAccountID != nil {
+	} else if account.IsShadow() {
 		notifyOpenAIAutoReset(*account.ParentAccountID)
 	}
 

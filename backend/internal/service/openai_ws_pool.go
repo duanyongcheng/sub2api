@@ -2392,8 +2392,11 @@ func normalizeOpenAIWSHandshakeCompatibility(account *Account, headers http.Head
 	return key
 }
 
+// activeCodexFingerprintMode returns the fingerprint mode that partitions WS
+// handshakes. SIWC never converges Codex fingerprints, so a residual mode/seed
+// must not split its pool buckets differently from non-Codex accounts.
 func activeCodexFingerprintMode(account *Account) codexFingerprintMode {
-	if account == nil || account.GetCodexFingerprintMode() == codexFingerprintOff {
+	if account == nil || !account.SupportsCodexOnlyFeatures() || account.GetCodexFingerprintMode() == codexFingerprintOff {
 		return codexFingerprintOff
 	}
 	if _, ok := codexFingerprintSeed(account.Extra); !ok {

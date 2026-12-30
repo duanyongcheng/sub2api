@@ -41,13 +41,16 @@ var openAIResponsesNamespaceFieldBytes = []byte(`"namespace"`)
 // （openai_ws_forwarder_v2）原样转发上游事件、不经 HTTP 回程还原，摊平后的平名
 // 无法还原会破坏客户端工具匹配，因此实际走 WSv2 分支的请求仍保持 namespace 原样；
 // 透传账号先于 WSv2 分支经 HTTP 转发返回，仍需摊平。
+//
+// SIWC 出口是公开 api.openai.com，不参与 Codex 专属改写：compact 与残留开关都不摊平，
+// 与 API Key 一致。
 func shouldFlattenOpenAIResponsesNamespaces(
 	account *Account,
 	transport OpenAIUpstreamTransport,
 	passthroughEnabled bool,
 	compactPath bool,
 ) bool {
-	if account == nil || !account.IsOpenAIOAuthLike() {
+	if account == nil || !account.SupportsCodexOnlyFeatures() {
 		return false
 	}
 	if !compactPath && !account.IsOpenAIResponsesFlattenNamespacesEnabled() {
@@ -103,7 +106,7 @@ func shouldKeepOpenAIResponsesToolCallNamespaces(
 	if account.IsOpenAIApiKey() || account.IsOpenAISIWC() {
 		return hasOpenAIResponsesNamespaceToolDeclaration(body)
 	}
-	if !account.IsOpenAIOAuthLike() || account.IsOpenAISIWC() {
+	if !account.SupportsCodexOnlyFeatures() {
 		return false
 	}
 	return !shouldFlattenOpenAIResponsesNamespaces(account, transport, passthroughEnabled, compactPath)
@@ -185,10 +188,7 @@ func shouldKeepOpenAIResponsesExternalMessageNamespaces(
 	if account.IsOpenAIApiKey() {
 		return true
 	}
-	if account.IsOpenAISIWC() {
-		return false
-	}
-	if !account.IsOpenAIOAuthLike() && !account.IsOpenAISIWC() {
+	if !account.SupportsCodexOnlyFeatures() {
 		return false
 	}
 	return !shouldFlattenOpenAIResponsesNamespaces(account, transport, passthroughEnabled, compactPath)

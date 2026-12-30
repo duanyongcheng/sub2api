@@ -272,7 +272,8 @@ func normalizeOpenAIResponsesLitePayloadForAccount(body []byte, account *Account
 	if account == nil || !account.IsOpenAI() {
 		return body, false, nil
 	}
-	if account.IsOpenAIOAuthLike() {
+	// SIWC targets the public Responses API and follows the API-key path.
+	if account.SupportsCodexOnlyFeatures() {
 		return normalizeOpenAIResponsesLiteToolsPayload(body)
 	}
 	return normalizeOpenAIResponsesLiteParallelToolCallsPayload(body)
