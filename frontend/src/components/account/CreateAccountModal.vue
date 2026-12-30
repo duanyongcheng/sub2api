@@ -4042,6 +4042,7 @@
         :show-codex-session-import-option="form.platform === 'openai'"
         :show-agent-identity-option="form.platform === 'openai'"
         :show-codex-pat-option="form.platform === 'openai'"
+        :show-siwc-option="form.platform === 'openai'"
         :show-sso-option="form.platform === 'grok'"
         :show-email-password-option="false"
         :show-manual-option="true"
@@ -4049,6 +4050,7 @@
         :platform="form.platform"
         :show-project-id="geminiOAuthType === 'code_assist'"
         @generate-url="handleGenerateUrl"
+        @reset-authorization="form.platform === 'openai' && openaiOAuth.resetState()"
         @cookie-auth="handleCookieAuth"
         @validate-refresh-token="handleValidateRefreshToken"
         @validate-mobile-refresh-token="handleOpenAIValidateMobileRT"
@@ -4396,6 +4398,7 @@ import {
   type AuthInputMethod
 } from '@/composables/useAccountOAuth'
 import { useOpenAIOAuth } from '@/composables/useOpenAIOAuth'
+import { extractI18nErrorMessage } from '@/utils/apiError'
 import { useGeminiOAuth } from '@/composables/useGeminiOAuth'
 import { useAntigravityOAuth } from '@/composables/useAntigravityOAuth'
 import { useGrokOAuth } from '@/composables/useGrokOAuth'
@@ -5413,7 +5416,7 @@ const isOAuthFlow = computed(() => {
 const isGrokSSOInputMethod = computed(() => form.platform === 'grok' && oauthFlowRef.value?.inputMethod === 'sso_cookie')
 
 const isManualInputMethod = computed(() => {
-  return oauthFlowRef.value?.inputMethod === 'manual'
+  return oauthFlowRef.value?.inputMethod === 'manual' || oauthFlowRef.value?.inputMethod === 'siwc'
 })
 
 const expiresAtInput = computed({
@@ -6669,7 +6672,7 @@ const goBackToBasicInfo = () => {
 
 const handleGenerateUrl = async () => {
   if (form.platform === 'openai') {
-    await openaiOAuth.generateAuthUrl(form.proxy_id)
+    await openaiOAuth.generateAuthUrl(form.proxy_id, undefined, oauthFlowRef.value?.inputMethod === 'siwc' ? 'siwc' : 'codex')
   } else if (form.platform === 'gemini') {
     await geminiOAuth.generateAuthUrl(
       form.proxy_id,
@@ -7072,7 +7075,8 @@ const handleOpenAIExchange = async (authCode: string) => {
 
   try {
     const stateToUse = (oauthFlowRef.value?.oauthState || oauthClient.oauthState.value || '').trim()
-    if (!stateToUse) {
+    const isSiwc = oauthFlowRef.value?.inputMethod === 'siwc'
+    if (!stateToUse && !isSiwc) {
       oauthClient.error.value = t('admin.accounts.oauth.authFailed')
       appStore.showError(oauthClient.error.value)
       return
@@ -7082,7 +7086,8 @@ const handleOpenAIExchange = async (authCode: string) => {
       authCode.trim(),
       oauthClient.sessionId.value,
       stateToUse,
-      form.proxy_id
+      form.proxy_id,
+      undefined
     )
     if (!tokenInfo) return
 
@@ -7090,6 +7095,20 @@ const handleOpenAIExchange = async (authCode: string) => {
     const oauthExtra = oauthClient.buildExtraInfo(tokenInfo) as Record<string, unknown> | undefined
     const extra = buildOpenAIExtra(oauthExtra)
     const shouldCreateOpenAI = form.platform === 'openai'
+    if (shouldCreateOpenAI && isSiwc && extra) {
+      for (const key of [
+        'openai_responses_flatten_namespaces',
+        'codex_image_generation_bridge',
+        'codex_image_generation_bridge_enabled',
+        'codex_image_generation_explicit_tool_policy',
+        'codex_video_read_bridge',
+        'codex_video_read_bridge_enabled',
+        'codex_cli_only',
+        'codex_cli_only_allow_app_server',
+        'codex_request_compression',
+        'codex_fingerprint_mode'
+      ]) delete extra[key]
+    }
 
     // Add model mapping for OpenAI OAuth accounts（透传模式下不应用）
     if (shouldCreateOpenAI && !isOpenAIModelRestrictionDisabled.value) {
@@ -7133,7 +7152,7 @@ const handleOpenAIExchange = async (authCode: string) => {
     emit('created')
     handleClose()
   } catch (error: any) {
-    oauthClient.error.value = error.response?.data?.detail || t('admin.accounts.oauth.authFailed')
+    oauthClient.error.value = extractI18nErrorMessage(error, t, 'admin.accounts.oauth.openai.errors', t('admin.accounts.oauth.authFailed'))
     appStore.showError(oauthClient.error.value)
   } finally {
     oauthClient.loading.value = false

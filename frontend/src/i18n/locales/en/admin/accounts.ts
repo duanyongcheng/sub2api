@@ -1358,10 +1358,25 @@ export default {
             'Option 1: Copy the complete URL\n(http://localhost:xxx/auth/callback?code=...)\nOption 2: Copy only the code parameter value',
           authCodeHint:
             'You can copy the entire URL or just the code parameter value, the system will auto-detect',
+          siwcAuth: 'Sign in with ChatGPT (SIWC)',
+          siwcCallbackLabel: 'SIWC callback URL',
+          siwcDesc: 'Paste the complete loopback callback URL from Sign in with ChatGPT.',
+          siwcCallbackPlaceholder: 'Paste the complete SIWC callback URL, including code, state, and client_id',
+          siwcCallbackHint: 'SIWC requires the complete loopback callback URL so the issued client_id and state can be verified.',
           failedToGenerateUrl: 'Failed to generate OpenAI auth URL',
           failedToExchangeCode: 'Failed to exchange OpenAI auth code',
           failedToValidateRT: 'Failed to validate refresh token',
           errors: {
+            OPENAI_SIWC_SPARK_SHADOW_CONFLICT:
+              'SIWC cannot be enabled while this account has Spark shadow accounts.',
+            OPENAI_SIWC_CALLBACK_INVALID: 'The SIWC callback URL is invalid.',
+            OPENAI_SIWC_CLIENT_ID_REQUIRED: 'SIWC requires the issued client_id.',
+            OPENAI_SIWC_ACCESS_DENIED: 'The SIWC authorization was denied.',
+            OPENAI_SIWC_GRANT_INVALID: 'The SIWC token response is invalid.',
+            OPENAI_SIWC_TOKEN_FAILED: 'The SIWC token request failed.',
+            OPENAI_SIWC_NONCE_INVALID: 'The SIWC nonce is invalid.',
+            OPENAI_SIWC_CREDENTIALS_MISSING: 'The SIWC credentials are incomplete.',
+            OPENAI_SIWC_AUDIENCE_INVALID: 'The SIWC token audience is invalid.',
             OPENAI_OAUTH_PROXY_REQUIRED:
               'No proxy is configured and this server could not reach OpenAI directly, so the OpenAI OAuth request failed. Select a proxy that can access OpenAI and retry; if the authorization code has expired, regenerate the authorization URL.'
           },
@@ -1372,10 +1387,10 @@ export default {
           mobileRefreshTokenAuth: 'Manual Mobile RT Input',
           accessTokenAuth: 'Manual AT Input',
           codexSessionAuth: 'Codex OAuth auth.json / AT Import',
-          codexSessionDesc: 'Paste a Codex OAuth auth.json or an accessToken. Accounts use the step 1 settings.',
+          codexSessionDesc: 'Paste a Codex OAuth auth.json, accessToken, or SIWC token JSON. Accounts use the step 1 settings.',
           codexSessionInputLabel: 'Codex OAuth auth.json or accessToken',
           codexSessionPlaceholder: 'Multiple lines supported, one token or auth.json object per line',
-          codexSessionHint: 'OAuth session/access-token imports retain their existing expiration behavior.',
+          codexSessionHint: 'OAuth session/access-token imports retain their existing expiration behavior. SIWC JSON should include auth_mode, issued client_id, scope, and device_id.',
           codexSessionImportAndCreate: 'Import & Create Account',
           codexSessionEmpty: 'Please enter a Codex auth.json or accessToken',
           codexSessionImportFailed: 'Failed to import Codex account',

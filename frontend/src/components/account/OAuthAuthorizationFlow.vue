@@ -18,7 +18,7 @@
             <label v-if="showManualOption" class="flex cursor-pointer items-center gap-2">
               <input
                 v-model="inputMethod"
-                type="radio"
+                :disabled="loading" type="radio"
                 value="manual"
                 class="text-blue-600 focus:ring-blue-500"
               />
@@ -26,10 +26,14 @@
                 t('admin.accounts.oauth.manualAuth')
               }}</span>
             </label>
+            <label v-if="showSiwcOption && platform === 'openai'" class="flex cursor-pointer items-center gap-2">
+              <input v-model="inputMethod" :disabled="loading" type="radio" value="siwc" class="text-blue-600 focus:ring-blue-500" />
+              <span class="text-sm text-blue-900 dark:text-blue-200">{{ t('admin.accounts.oauth.openai.siwcAuth') }}</span>
+            </label>
             <label v-if="showCookieOption" class="flex cursor-pointer items-center gap-2">
               <input
                 v-model="inputMethod"
-                type="radio"
+                :disabled="loading" type="radio"
                 value="cookie"
                 class="text-blue-600 focus:ring-blue-500"
               />
@@ -40,7 +44,7 @@
             <label v-if="showRefreshTokenOption" class="flex cursor-pointer items-center gap-2">
               <input
                 v-model="inputMethod"
-                type="radio"
+                :disabled="loading" type="radio"
                 value="refresh_token"
                 class="text-blue-600 focus:ring-blue-500"
               />
@@ -51,7 +55,7 @@
             <label v-if="showSsoOption" class="flex cursor-pointer items-center gap-2">
               <input
                 v-model="inputMethod"
-                type="radio"
+                :disabled="loading" type="radio"
                 value="sso_cookie"
                 class="text-blue-600 focus:ring-blue-500"
               />
@@ -62,7 +66,7 @@
             <label v-if="emailPasswordOptionEnabled" class="flex cursor-pointer items-center gap-2">
               <input
                 v-model="inputMethod"
-                type="radio"
+                :disabled="loading" type="radio"
                 value="email_password"
                 class="text-blue-600 focus:ring-blue-500"
               />
@@ -73,7 +77,7 @@
             <label v-if="showMobileRefreshTokenOption" class="flex cursor-pointer items-center gap-2">
               <input
                 v-model="inputMethod"
-                type="radio"
+                :disabled="loading" type="radio"
                 value="mobile_refresh_token"
                 class="text-blue-600 focus:ring-blue-500"
               />
@@ -84,7 +88,7 @@
             <label v-if="showSessionTokenOption" class="flex cursor-pointer items-center gap-2">
               <input
                 v-model="inputMethod"
-                type="radio"
+                :disabled="loading" type="radio"
                 value="session_token"
                 class="text-blue-600 focus:ring-blue-500"
               />
@@ -95,7 +99,7 @@
             <label v-if="showAccessTokenOption" class="flex cursor-pointer items-center gap-2">
               <input
                 v-model="inputMethod"
-                type="radio"
+                :disabled="loading" type="radio"
                 value="access_token"
                 class="text-blue-600 focus:ring-blue-500"
               />
@@ -106,7 +110,7 @@
             <label v-if="showCodexSessionImportOption" class="flex cursor-pointer items-center gap-2">
               <input
                 v-model="inputMethod"
-                type="radio"
+                :disabled="loading" type="radio"
                 value="codex_session"
                 class="text-blue-600 focus:ring-blue-500"
               />
@@ -117,7 +121,7 @@
             <label v-if="showAgentIdentityOption" class="flex cursor-pointer items-center gap-2">
               <input
                 v-model="inputMethod"
-                type="radio"
+                :disabled="loading" type="radio"
                 value="agent_identity"
                 class="text-blue-600 focus:ring-blue-500"
               />
@@ -128,7 +132,7 @@
             <label v-if="showCodexPatOption" class="flex cursor-pointer items-center gap-2">
               <input
                 v-model="inputMethod"
-                type="radio"
+                :disabled="loading" type="radio"
                 value="codex_pat"
                 class="text-blue-600 focus:ring-blue-500"
               />
@@ -656,7 +660,7 @@
         </div>
 
         <!-- Manual Authorization Flow -->
-        <div v-if="inputMethod === 'manual'" class="space-y-4">
+        <div v-if="inputMethod === 'manual' || inputMethod === 'siwc'" class="space-y-4">
           <p class="mb-4 text-sm text-blue-800 dark:text-blue-300">
             {{ oauthFollowSteps }}
           </p>
@@ -848,11 +852,11 @@
                     v-model="authCodeInput"
                     rows="3"
                     class="input w-full resize-none font-mono text-sm"
-                    :placeholder="oauthAuthCodePlaceholder"
+                    :placeholder="inputMethod === 'siwc' ? t('admin.accounts.oauth.openai.siwcCallbackPlaceholder') : oauthAuthCodePlaceholder"
                   ></textarea>
                   <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">
                     <Icon name="infoCircle" size="xs" class="mr-1 inline" />
-                    {{ oauthAuthCodeHint }}
+                    {{ inputMethod === 'siwc' ? t('admin.accounts.oauth.openai.siwcCallbackHint') : oauthAuthCodeHint }}
                   </p>
 
                   <!-- Gemini-specific state parameter warning -->
@@ -921,6 +925,7 @@ interface Props {
   showAgentIdentityOption?: boolean
   showCodexPatOption?: boolean
   showSsoOption?: boolean
+  showSiwcOption?: boolean
   /** Grok email----password login (admin; password never persisted). */
   showEmailPasswordOption?: boolean
   showManualOption?: boolean
@@ -952,6 +957,7 @@ const props = withDefaults(defineProps<Props>(), {
   showAgentIdentityOption: false,
   showCodexPatOption: false,
   showSsoOption: false,
+  showSiwcOption: false,
   showEmailPasswordOption: false,
   showManualOption: true,
   initialInputMethod: 'manual',
@@ -962,6 +968,7 @@ const props = withDefaults(defineProps<Props>(), {
 
 const emit = defineEmits<{
   'generate-url': []
+  'reset-authorization': []
   'exchange-code': [code: string]
   'cookie-auth': [sessionKey: string]
   'validate-refresh-token': [refreshToken: string]
@@ -983,6 +990,11 @@ const emailPasswordOptionEnabled = computed(
 
 const showLocalCallbackNotice = computed(() => props.platform === 'openai' || props.platform === 'grok')
 
+// Local state used by the platform-specific authorization labels below.
+const inputMethod = ref<AuthInputMethod>(
+  !props.showSiwcOption && props.initialInputMethod === 'siwc' ? 'manual' : props.initialInputMethod
+)
+
 // Get translation key based on platform
 const getOAuthKey = (key: string) => {
   if (props.platform === 'openai') return `admin.accounts.oauth.openai.${key}`
@@ -999,12 +1011,13 @@ const oauthStep1GenerateUrl = computed(() => t(getOAuthKey('step1GenerateUrl')))
 const oauthGenerateAuthUrl = computed(() => t(getOAuthKey('generateAuthUrl')))
 const oauthStep2OpenUrl = computed(() => t(getOAuthKey('step2OpenUrl')))
 const oauthOpenUrlDesc = computed(() => t(getOAuthKey('openUrlDesc')))
-const oauthStep3EnterCode = computed(() => t(getOAuthKey('step3EnterCode')))
-const oauthAuthCodeDesc = computed(() => t(getOAuthKey('authCodeDesc')))
-const oauthAuthCode = computed(() => t(getOAuthKey('authCode')))
+const oauthStep3EnterCode = computed(() => inputMethod.value === 'siwc' ? t(getOAuthKey('siwcCallbackLabel')) : t(getOAuthKey('step3EnterCode')))
+const oauthAuthCodeDesc = computed(() => inputMethod.value === 'siwc' ? t(getOAuthKey('siwcDesc')) : t(getOAuthKey('authCodeDesc')))
+const oauthAuthCode = computed(() => inputMethod.value === 'siwc' ? t(getOAuthKey('siwcCallbackLabel')) : t(getOAuthKey('authCode')))
 const oauthAuthCodePlaceholder = computed(() => t(getOAuthKey('authCodePlaceholder')))
 const oauthAuthCodeHint = computed(() => t(getOAuthKey('authCodeHint')))
 const oauthImportantNotice = computed(() => {
+  if (inputMethod.value === 'siwc') return t('admin.accounts.oauth.openai.siwcCallbackHint')
   if (props.platform === 'openai') return t('admin.accounts.oauth.openai.importantNotice')
   if (props.platform === 'antigravity') return t('admin.accounts.oauth.antigravity.importantNotice')
   if (props.platform === 'grok') return t('admin.accounts.oauth.grok.importantNotice')
@@ -1012,7 +1025,6 @@ const oauthImportantNotice = computed(() => {
 })
 
 // Local state
-const inputMethod = ref<AuthInputMethod>(props.initialInputMethod)
 const isAgentIdentityInput = computed(() => inputMethod.value === 'agent_identity')
 const authCodeInput = ref('')
 const sessionKeyInput = ref('')
@@ -1048,6 +1060,7 @@ watch(emailPasswordOptionEnabled, (enabled) => {
 // Computed: show method selection only when there is something to choose.
 const methodOptionCount = computed(() => [
   props.showManualOption,
+  props.showSiwcOption && props.platform === 'openai',
   props.showCookieOption,
   props.showRefreshTokenOption,
   props.showMobileRefreshTokenOption,
@@ -1112,7 +1125,13 @@ const handleAuthorizePassword = () => {
 
 // Watchers
 watch(() => props.initialInputMethod, (newVal) => {
-  inputMethod.value = newVal
+  inputMethod.value = !props.showSiwcOption && newVal === 'siwc' ? 'manual' : newVal
+})
+
+watch(() => props.showSiwcOption, (enabled) => {
+  if (!enabled && inputMethod.value === 'siwc') {
+    inputMethod.value = 'manual'
+  }
 })
 
 watch(
@@ -1125,13 +1144,19 @@ watch(
   }
 )
 
-watch(inputMethod, (newVal) => {
+watch(inputMethod, (newVal, oldVal) => {
+	if (newVal === 'siwc' || oldVal === 'siwc') {
+		authCodeInput.value = ''
+		oauthState.value = ''
+		emit('reset-authorization')
+	}
   emit('update:inputMethod', newVal)
 })
 
 // Auto-extract code from callback URL (OpenAI/Gemini/Antigravity/Grok)
 // e.g., http://localhost:8085/callback?code=xxx...&state=...
 watch(authCodeInput, (newVal) => {
+	if (inputMethod.value === 'siwc') return
   if (props.platform !== 'openai' && props.platform !== 'gemini' && props.platform !== 'antigravity' && props.platform !== 'grok') return
 
   const trimmed = newVal.trim()

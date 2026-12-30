@@ -73,6 +73,63 @@ describe('useOpenAIOAuth.buildCredentials', () => {
     expect(creds.plan_type).toBe('team')
     expect(creds.subscription_expires_at).toBe('2026-07-20T19:22:48+00:00')
   })
+
+  it('should persist SIWC protocol metadata', () => {
+    const oauth = useOpenAIOAuth()
+    const creds = oauth.buildCredentials({
+      access_token: 'at',
+      refresh_token: 'rt',
+      auth_mode: 'siwc',
+      client_id: 'issued-client',
+      scope: 'openid chatgpt.tokens.use.direct',
+      device_id: 'device-id',
+      expires_at: 1700000000
+    })
+
+    expect(creds).toMatchObject({
+      auth_mode: 'siwc',
+      client_id: 'issued-client',
+      scope: 'openid chatgpt.tokens.use.direct',
+      device_id: 'device-id'
+    })
+  })
+})
+
+describe('useOpenAIOAuth SIWC flow', () => {
+  it('passes flow=siwc when generating the authorization URL', async () => {
+    vi.mocked(adminAPI.accounts.generateAuthUrl).mockResolvedValueOnce({
+      auth_url: 'https://auth.openai.com/api/accounts/authorize?state=state',
+      session_id: 'session-id'
+    })
+    const oauth = useOpenAIOAuth()
+
+    await expect(oauth.generateAuthUrl(null, undefined, 'siwc')).resolves.toBe(true)
+    expect(adminAPI.accounts.generateAuthUrl).toHaveBeenCalledWith(
+      '/admin/openai/generate-auth-url',
+      { flow: 'siwc' }
+    )
+  })
+
+  it('accepts a full callback URL without a separate state', async () => {
+    vi.mocked(adminAPI.accounts.exchangeCode).mockResolvedValueOnce({
+      access_token: 'at',
+      refresh_token: 'rt',
+      auth_mode: 'siwc',
+      client_id: 'issued-client',
+      scope: 'openid chatgpt.tokens.use.direct',
+      device_id: 'device-id'
+    })
+    const oauth = useOpenAIOAuth()
+    const callback = 'http://127.0.0.1:1455/auth/callback?code=code&state=state&client_id=issued-client'
+
+    const tokenInfo = await oauth.exchangeAuthCode(callback, 'session-id')
+
+    expect(tokenInfo?.auth_mode).toBe('siwc')
+    expect(adminAPI.accounts.exchangeCode).toHaveBeenCalledWith(
+      '/admin/openai/exchange-code',
+      { session_id: 'session-id', code: callback }
+    )
+  })
 })
 
 describe('useOpenAIOAuth.exchangeAuthCode', () => {

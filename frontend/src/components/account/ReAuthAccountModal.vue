@@ -126,11 +126,14 @@
         :show-help="isAnthropic"
         :show-proxy-warning="isAnthropic"
         :show-cookie-option="isAnthropic"
+        :show-siwc-option="isOpenAI && !hasSparkShadow"
         :allow-multiple="false"
         :method-label="t('admin.accounts.inputMethod')"
         :platform="isOpenAI ? 'openai' : isGemini ? 'gemini' : isAntigravity ? 'antigravity' : 'anthropic'"
         :show-project-id="isGemini && geminiOAuthType === 'code_assist'"
+        :initial-input-method="isSIWC && !hasSparkShadow ? 'siwc' : 'manual'"
         @generate-url="handleGenerateUrl"
+        @reset-authorization="isOpenAI && openaiOAuth.resetState()"
         @cookie-auth="handleCookieAuth"
       />
 
@@ -192,6 +195,7 @@ import {
 import { useOpenAIOAuth } from '@/composables/useOpenAIOAuth'
 import { useGeminiOAuth } from '@/composables/useGeminiOAuth'
 import { useAntigravityOAuth } from '@/composables/useAntigravityOAuth'
+import { extractI18nErrorMessage } from '@/utils/apiError'
 import type { Account } from '@/types'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
@@ -211,9 +215,10 @@ interface OAuthFlowExposed {
 interface Props {
   show: boolean
   account: Account | null
+  hasSparkShadow?: boolean
 }
 
-const props = defineProps<Props>()
+const props = withDefaults(defineProps<Props>(), { hasSparkShadow: false })
 const emit = defineEmits<{
   close: []
   reauthorized: []
@@ -238,6 +243,8 @@ const geminiOAuthType = ref<'code_assist' | 'google_one' | 'ai_studio'>('code_as
 // Computed - check platform
 const isOpenAI = computed(() => props.account?.platform === 'openai')
 const isOpenAILike = computed(() => isOpenAI.value)
+const hasSparkShadow = computed(() => props.hasSparkShadow)
+const isSIWC = computed(() => (props.account?.credentials as Record<string, unknown> | undefined)?.auth_mode === 'siwc')
 const isGemini = computed(() => props.account?.platform === 'gemini')
 const isAnthropic = computed(() => props.account?.platform === 'anthropic')
 const isAntigravity = computed(() => props.account?.platform === 'antigravity')
@@ -271,7 +278,7 @@ const currentError = computed(() => {
 // Computed
 const isManualInputMethod = computed(() => {
   // OpenAI/Gemini/Antigravity always use manual input (no cookie auth option)
-  return isOpenAILike.value || isGemini.value || isAntigravity.value || oauthFlowRef.value?.inputMethod === 'manual'
+  return isOpenAILike.value || isGemini.value || isAntigravity.value || oauthFlowRef.value?.inputMethod === 'manual' || oauthFlowRef.value?.inputMethod === 'siwc'
 })
 
 const canExchangeCode = computed(() => {
@@ -327,7 +334,7 @@ const handleGenerateUrl = async () => {
   if (!props.account) return
 
   if (isOpenAILike.value) {
-    await openaiOAuth.generateAuthUrl(props.account.proxy_id)
+    await openaiOAuth.generateAuthUrl(props.account.proxy_id, undefined, oauthFlowRef.value?.inputMethod === 'siwc' ? 'siwc' : 'codex')
   } else if (isGemini.value) {
     const creds = (props.account.credentials || {}) as Record<string, unknown>
     const tierId = typeof creds.tier_id === 'string' ? creds.tier_id : undefined
@@ -352,7 +359,8 @@ const handleExchangeCode = async () => {
     const sessionId = oauthClient.sessionId.value
     if (!sessionId) return
     const stateToUse = (oauthFlowRef.value?.oauthState || oauthClient.oauthState.value || '').trim()
-    if (!stateToUse) {
+    const isSiwc = oauthFlowRef.value?.inputMethod === 'siwc'
+    if (!stateToUse && !isSiwc) {
       oauthClient.error.value = t('admin.accounts.oauth.authFailed')
       appStore.showError(oauthClient.error.value)
       return
@@ -362,7 +370,8 @@ const handleExchangeCode = async () => {
       authCode.trim(),
       sessionId,
       stateToUse,
-      props.account.proxy_id
+      props.account.proxy_id,
+      undefined
     )
     if (!tokenInfo) return
 
@@ -372,7 +381,7 @@ const handleExchangeCode = async () => {
 
     try {
       // Update account with new credentials
-      await adminAPI.accounts.update(props.account.id, {
+		await adminAPI.accounts.applyOAuthCredentials(props.account.id, {
         type: 'oauth', // OpenAI OAuth is always 'oauth' type
         credentials,
         extra
@@ -385,7 +394,7 @@ const handleExchangeCode = async () => {
       emit('reauthorized')
       handleClose()
     } catch (error: any) {
-      oauthClient.error.value = error.response?.data?.detail || t('admin.accounts.oauth.authFailed')
+      oauthClient.error.value = extractI18nErrorMessage(error, t, 'admin.accounts.oauth.openai.errors', t('admin.accounts.oauth.authFailed'))
       appStore.showError(oauthClient.error.value)
     }
   } else if (isGemini.value) {
