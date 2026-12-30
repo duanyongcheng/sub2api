@@ -654,21 +654,31 @@
                         <span v-else class="px-2 text-ink-3">{{ t('iqDetection.verdict.untested') }}</span>
                       </td>
                       <td v-if="showFingerprint" class="whitespace-nowrap px-3 py-2.5">
-                        <div v-if="latestFingerprintRunsByModel(group).length" class="space-y-1">
-                          <button v-for="fpRun in latestFingerprintRunsByModel(group)" :key="fpRun.id"
+                        <div v-if="latestFingerprintRunsByModel(group).length" class="space-y-0.5">
+                          <button
+                            v-for="fpRun in latestFingerprintRunsByModel(group)"
+                            :key="fpRun.id"
                             type="button"
-                            class="block text-left text-xs font-medium text-ink hover:text-primary-600"
+                            class="group/fp flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1 text-left text-xs font-medium text-ink transition-colors hover:bg-surface-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
                             :data-testid="'iq-group-fingerprint-detail-' + group.group_id"
                             :data-model="fpRun.requested_model"
-                            @click="openDetail(fpRun)">
-                            <span class="inline-flex items-center gap-1 tabular-nums">
-                              <span class="h-1.5 w-1.5 rounded-full" :class="verdictDotClasses(fpRun.verdict)" />
-                              {{ fingerprintSummary(fpRun) }}
+                            :title="t('iqDetection.detail.viewBatchHistoryHint')"
+                            @click="openDetail(fpRun)"
+                          >
+                            <span class="inline-flex items-center gap-1.5 tabular-nums group-hover/fp:text-primary-700 dark:group-hover/fp:text-primary-300">
+                              <span class="h-1.5 w-1.5 shrink-0 rounded-full" :class="verdictDotClasses(fpRun.verdict)" />
+                              <span>{{ fingerprintSummary(fpRun) }}</span>
                             </span>
+                            <Icon
+                              name="chevronRight"
+                              size="xs"
+                              class="shrink-0 text-ink-3 transition-transform duration-150 group-hover/fp:translate-x-0.5 group-hover/fp:text-primary-600 motion-reduce:transition-none dark:group-hover/fp:text-primary-400"
+                              aria-hidden="true"
+                            />
                           </button>
                         </div>
                         <span v-else-if="isGroupBenchmarkInFlight(group, 'dubias_fingerprint')">{{ t('iqDetection.verdict.inFlight') }}</span>
-                        <span v-else class="text-ink-3">{{ t(isGroupBenchmarkConfigured(group, 'dubias_fingerprint') ? 'iqDetection.verdict.untested' : 'iqDetection.benchmark.notEnabled') }}</span>
+                        <span v-else class="px-2 text-ink-3">{{ t(isGroupBenchmarkConfigured(group, 'dubias_fingerprint') ? 'iqDetection.verdict.untested' : 'iqDetection.benchmark.notEnabled') }}</span>
                       </td>
                     </template>
 
@@ -921,23 +931,38 @@
                       {{ t('iqDetection.verdict.untested') }}
                     </span>
                   </button>
-                  <div v-if="isGroupBenchmarkConfigured(group, 'dubias_fingerprint') || getGroupBenchmarkRun(group, 'dubias_fingerprint')" class="col-span-full rounded-lg border border-edge p-2">
-                    {{ t('iqDetection.benchmark.dubias_fingerprint') }}
+                  <div
+                    v-if="isGroupBenchmarkConfigured(group, 'dubias_fingerprint') || getGroupBenchmarkRun(group, 'dubias_fingerprint')"
+                    class="col-span-full space-y-1 rounded-lg border border-edge bg-surface-2 px-2.5 py-2"
+                  >
+                    <div class="text-[11px] font-semibold text-ink-2">
+                      {{ t('iqDetection.benchmark.dubias_fingerprint') }}
+                    </div>
                     <template v-if="latestFingerprintRunsByModel(group).length">
-                      <button v-for="fpRun in latestFingerprintRunsByModel(group)" :key="fpRun.id"
+                      <button
+                        v-for="fpRun in latestFingerprintRunsByModel(group)"
+                        :key="fpRun.id"
                         type="button"
-                        class="block text-left text-xs font-medium text-ink hover:text-primary-600"
+                        class="group/fp flex w-full items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left text-xs font-medium text-ink transition-colors hover:bg-surface-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
                         :data-testid="'iq-group-fingerprint-detail-' + group.group_id"
                         :data-model="fpRun.requested_model"
-                        @click="openDetail(fpRun)">
-                        <span class="inline-flex items-center gap-1 tabular-nums">
-                          <span class="h-1.5 w-1.5 rounded-full" :class="verdictDotClasses(fpRun.verdict)" />
-                          {{ fingerprintSummary(fpRun) }}
+                        :title="t('iqDetection.detail.viewBatchHistoryHint')"
+                        @click="openDetail(fpRun)"
+                      >
+                        <span class="inline-flex min-w-0 items-center gap-1.5 tabular-nums group-hover/fp:text-primary-700 dark:group-hover/fp:text-primary-300">
+                          <span class="h-1.5 w-1.5 shrink-0 rounded-full" :class="verdictDotClasses(fpRun.verdict)" />
+                          <span class="truncate">{{ fingerprintSummary(fpRun) }}</span>
                         </span>
+                        <Icon
+                          name="chevronRight"
+                          size="xs"
+                          class="shrink-0 text-ink-3 group-hover/fp:text-primary-600 dark:group-hover/fp:text-primary-400"
+                          aria-hidden="true"
+                        />
                       </button>
                     </template>
-                    <span v-else-if="isGroupBenchmarkInFlight(group, 'dubias_fingerprint')">{{ t('iqDetection.verdict.inFlight') }}</span>
-                    <span v-else class="text-ink-3">{{ t(isGroupBenchmarkConfigured(group, 'dubias_fingerprint') ? 'iqDetection.verdict.untested' : 'iqDetection.benchmark.notEnabled') }}</span>
+                    <span v-else-if="isGroupBenchmarkInFlight(group, 'dubias_fingerprint')" class="block text-[11px] font-medium text-primary-700 dark:text-primary-300">{{ t('iqDetection.verdict.inFlight') }}</span>
+                    <span v-else class="block text-[11px] text-ink-3">{{ t(isGroupBenchmarkConfigured(group, 'dubias_fingerprint') ? 'iqDetection.verdict.untested' : 'iqDetection.benchmark.notEnabled') }}</span>
                   </div>
                 </div>
 
@@ -1120,6 +1145,49 @@
                       "
                     />
                     <span class="truncate">{{ option.label }}</span>
+                  </span>
+                  <Icon
+                    v-if="selected"
+                    name="check"
+                    size="xs"
+                    class="shrink-0 text-primary-600 dark:text-primary-400"
+                    :stroke-width="2.2"
+                  />
+                </template>
+              </Select>
+
+              <Select
+                :model-value="historyModelFilter"
+                :options="historyModelSelectOptions"
+                searchable="auto"
+                size="sm"
+                align="right"
+                data-testid="iq-history-model-filter"
+                :aria-label="t('iqDetection.history.colModel')"
+                class="iq-toolbar-select w-[156px]"
+                :class="historyModelFilter && 'iq-filter-active'"
+                @update:model-value="onHistoryModelFilterChange"
+              >
+                <template #selected="{ option }">
+                  <span class="inline-flex min-w-0 items-center gap-1.5">
+                    <Icon
+                      name="cpu"
+                      size="xs"
+                      class="shrink-0"
+                      :class="historyModelFilter ? 'text-primary-600 dark:text-primary-400' : 'text-ink-3'"
+                    />
+                    <span class="truncate" :class="historyModelFilter && 'font-mono'">{{ option?.label }}</span>
+                  </span>
+                </template>
+                <template #option="{ option, selected }">
+                  <span class="inline-flex min-w-0 flex-1 items-center gap-2">
+                    <Icon
+                      name="cpu"
+                      size="xs"
+                      class="shrink-0"
+                      :class="option.value ? 'text-ink-2' : 'text-ink-3'"
+                    />
+                    <span class="truncate" :class="option.value && 'font-mono'">{{ option.label }}</span>
                   </span>
                   <Icon
                     v-if="selected"
@@ -1433,6 +1501,7 @@
     <IQDetectionRunDetailDialog
       :show="Boolean(detailRun)"
       :run="detailRun"
+      :group-status="detailGroupStatus"
       @close="detailRun = null"
     />
   </AppLayout>
@@ -1516,11 +1585,16 @@ const historyPage = ref(1)
 const historyPageSize = ref(getPersistedPageSize(20))
 const historyGroupFilter = ref(0)
 const historyBenchmarkFilter = ref<IQDetectionBenchmarkType | ''>('')
+const historyModelFilter = ref<string>('')
 const historyVerdictFilter = ref<IQDetectionVerdict | ''>('')
 const manualRunBenchmark = ref<ManualRunSelection>('configured')
 const manualRunBenchmarkTouched = ref(false)
 
 const detailRun = ref<IQDetectionRun | null>(null)
+const detailGroupStatus = computed<IQDetectionGroupStatus | null>(() => {
+  if (!detailRun.value) return null
+  return overview.value?.groups.find((g) => g.group_id === detailRun.value?.group_id) ?? null
+})
 const manualGroup = ref<number | null>(null)
 watch(() => route.query.fingerprint_group, raw => {
   const id = Number(raw)
@@ -1876,6 +1950,52 @@ const historyBenchmarkSelectOptions = computed<SelectOption[]>(() => [
   { value: 'dubias_fingerprint', label: t('iqDetection.benchmark.dubias_fingerprint') }
 ])
 
+const historyModelOptions = computed<string[]>(() => {
+  const set = new Set<string>()
+  const targetGroupId = historyGroupFilter.value
+  const targetBench = historyBenchmarkFilter.value
+  const cfg = overview.value?.config
+  for (const g of overview.value?.groups ?? []) {
+    if (targetGroupId > 0 && g.group_id !== targetGroupId) continue
+    if (!targetBench && g.configured_model?.trim()) {
+      set.add(g.configured_model.trim())
+    }
+    const perBenchModel = g.latest_runs_by_benchmark_model ?? {}
+    for (const [bench, modelMap] of Object.entries(perBenchModel)) {
+      if (targetBench && bench !== targetBench) continue
+      for (const m of Object.keys(modelMap ?? {})) {
+        if (m.trim()) set.add(m.trim())
+      }
+    }
+    const gSettings = cfg?.group_benchmark_settings?.[String(g.group_id)]
+    if (gSettings) {
+      for (const [bench, setting] of Object.entries(gSettings)) {
+        if (targetBench && bench !== targetBench) continue
+        for (const m of setting?.models ?? []) {
+          if (m.trim()) set.add(m.trim())
+        }
+      }
+    }
+  }
+  for (const r of historyRuns.value) {
+    if (targetGroupId > 0 && r.group_id !== targetGroupId) continue
+    if (targetBench && normalizeBenchmarkType(r.benchmark_type) !== targetBench) continue
+    if (r.requested_model?.trim()) set.add(r.requested_model.trim())
+  }
+  if (historyModelFilter.value.trim()) {
+    set.add(historyModelFilter.value.trim())
+  }
+  return Array.from(set).sort((a, b) => a.localeCompare(b))
+})
+
+const historyModelSelectOptions = computed<SelectOption[]>(() => [
+  { value: '', label: t('iqDetection.history.filterModelAll') },
+  ...historyModelOptions.value.map((model) => ({
+    value: model,
+    label: model
+  }))
+])
+
 const historyVerdictSelectOptions = computed<SelectOption[]>(() => [
   { value: '', label: t('iqDetection.history.filterVerdictAll'), dotClass: '' },
   { value: 'normal', label: t('iqDetection.verdict.normal'), dotClass: 'bg-emerald-500' },
@@ -1888,6 +2008,7 @@ const hasActiveHistoryFilters = computed(
   () =>
     historyGroupFilter.value > 0 ||
     historyBenchmarkFilter.value !== '' ||
+    historyModelFilter.value !== '' ||
     historyVerdictFilter.value !== ''
 )
 
@@ -1922,6 +2043,11 @@ function onHistoryBenchmarkFilterChange(val: string | number | boolean | null): 
   onFilterChange()
 }
 
+function onHistoryModelFilterChange(val: string | number | boolean | null): void {
+  historyModelFilter.value = typeof val === 'string' ? val.trim() : ''
+  onFilterChange()
+}
+
 function onHistoryVerdictFilterChange(val: string | number | boolean | null): void {
   historyVerdictFilter.value =
     val === 'normal' || val === 'warning' || val === 'degraded' || val === 'error' ? val : ''
@@ -1931,6 +2057,7 @@ function onHistoryVerdictFilterChange(val: string | number | boolean | null): vo
 function resetHistoryFilters(): void {
   historyGroupFilter.value = 0
   historyBenchmarkFilter.value = ''
+  historyModelFilter.value = ''
   historyVerdictFilter.value = ''
   onFilterChange()
 }
@@ -2090,7 +2217,8 @@ async function loadHistory(): Promise<void> {
         page_size: historyPageSize.value,
         group_id: historyGroupFilter.value > 0 ? historyGroupFilter.value : undefined,
         verdict: historyVerdictFilter.value || undefined,
-        benchmark_type: historyBenchmarkFilter.value || undefined
+        benchmark_type: historyBenchmarkFilter.value || undefined,
+        model: historyModelFilter.value || undefined
       },
       controller.signal
     )
