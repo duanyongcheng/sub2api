@@ -131,6 +131,36 @@ func TestNormalizeCodexImportEntrySIWCFieldsAndValidation(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestNormalizeCodexImportEntrySIWCRequiresDirectScope(t *testing.T) {
+	for name, value := range map[string]map[string]any{
+		"missing scope": {"access_token": "access-token", "refresh_token": "refresh-token", "auth_mode": "siwc", "client_id": "issued-client"},
+		"blank scope":   {"access_token": "access-token", "refresh_token": "refresh-token", "auth_mode": "siwc", "client_id": "issued-client", "scope": "   "},
+		"nested credentials without scope": {"access_token": "access-token", "refresh_token": "refresh-token", "credentials": map[string]any{
+			"auth_mode": "siwc", "client_id": "issued-client",
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := normalizeCodexImportEntry(codexImportEntry{Index: 1, Value: value})
+			require.Error(t, err)
+			require.Contains(t, err.Error(), openai.SIWCDirectTokenScope)
+		})
+	}
+
+	// scope is read from every supported location.
+	for name, value := range map[string]map[string]any{
+		"top-level":   {"access_token": "access-token", "refresh_token": "refresh-token", "auth_mode": "siwc", "client_id": "issued-client", "scope": openai.SIWCScope},
+		"credentials": {"access_token": "access-token", "refresh_token": "refresh-token", "credentials": map[string]any{"auth_mode": "siwc", "client_id": "issued-client", "scope": openai.SIWCScope}},
+		"tokens":      {"tokens": map[string]any{"access_token": "access-token", "refresh_token": "refresh-token", "auth_mode": "siwc", "client_id": "issued-client", "scope": openai.SIWCScope}},
+	} {
+		t.Run("accepts "+name, func(t *testing.T) {
+			item, err := normalizeCodexImportEntry(codexImportEntry{Index: 1, Value: value})
+			require.NoError(t, err)
+			require.Equal(t, service.OpenAIAuthModeSIWC, item.Credentials["auth_mode"])
+			require.Equal(t, openai.SIWCScope, item.Credentials["scope"])
+		})
+	}
+}
+
 func TestMergeCodexImportCredentialsSIWCBidirectional(t *testing.T) {
 	oldSIWC := map[string]any{
 		"auth_mode": "siwc", "client_id": "issued-client", "scope": openai.SIWCScope, "device_id": "device-id",

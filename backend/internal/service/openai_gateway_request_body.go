@@ -1947,20 +1947,23 @@ func normalizeOpenAIResponsesCompatibilityBodyWithOptions(body []byte, account *
 		return body, false, nil
 	}
 	if account.IsOpenAISIWC() {
+		// Keep the caller's body intact: changed must be computed against it so
+		// an injected WebSocket "type" alone still reports changed=true.
+		siwcBody := body
 		if opts.WebSocket {
 			eventType := strings.TrimSpace(gjson.GetBytes(body, "type").String())
 			if eventType != "" && eventType != "response.create" {
 				return body, false, nil
 			}
 			if eventType == "" {
-				var err error
-				body, err = sjson.SetBytes(body, "type", "response.create")
+				withType, err := sjson.SetBytes(body, "type", "response.create")
 				if err != nil {
 					return body, false, err
 				}
+				siwcBody = withType
 			}
 		}
-		normalized, err := normalizeOpenAISIWCBody(body, opts.Compact, opts.WebSocket)
+		normalized, err := normalizeOpenAISIWCBody(siwcBody, opts.Compact, opts.WebSocket)
 		if err != nil {
 			return body, false, err
 		}

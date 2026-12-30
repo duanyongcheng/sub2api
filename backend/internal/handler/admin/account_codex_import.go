@@ -561,14 +561,15 @@ func normalizeCodexImportEntry(entry codexImportEntry) (*codexImportAccount, err
 			if item.ClientID == "" || strings.EqualFold(item.ClientID, openai.SIWCDynamicClientID) {
 				return nil, errors.New("SIWC 导入必须包含授权签发的真实 client_id")
 			}
-			if item.Scope != "" && !slices.Contains(strings.Fields(strings.ToLower(item.Scope)), strings.ToLower(openai.SIWCDirectTokenScope)) {
-				return nil, errors.New("SIWC scope 必须包含 chatgpt.tokens.use.direct")
+			// A SIWC grant without the direct-token scope can never call the
+			// direct Responses API and is rejected at refresh as
+			// OPENAI_SIWC_GRANT_INVALID, so refuse it at import time.
+			if strings.TrimSpace(item.Scope) == "" || !slices.Contains(strings.Fields(strings.ToLower(item.Scope)), strings.ToLower(openai.SIWCDirectTokenScope)) {
+				return nil, errors.New("SIWC 导入必须包含 scope 且 scope 必须包含 chatgpt.tokens.use.direct")
 			}
 			item.Credentials["auth_mode"] = service.OpenAIAuthModeSIWC
 			item.Credentials["client_id"] = item.ClientID
-			if item.Scope != "" {
-				item.Credentials["scope"] = item.Scope
-			}
+			item.Credentials["scope"] = item.Scope
 			if item.DeviceID != "" {
 				item.Credentials["device_id"] = item.DeviceID
 			}
