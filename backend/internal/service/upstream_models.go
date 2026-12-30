@@ -1228,7 +1228,7 @@ func (s *AccountTestService) buildOpenAIUpstreamModelsRequest(ctx context.Contex
 			if validateErr != nil {
 				return nil, newUpstreamModelSyncConfigError("Invalid OpenAI SIWC base URL", validateErr)
 			}
-			token := strings.TrimSpace(credentialAccount.GetOpenAIAccessToken())
+			token := resolveOpenAISIWCAccessToken(ctx, s.openAITokenProvider(), credentialAccount)
 			if token == "" {
 				return nil, newUpstreamModelSyncConfigError("No OpenAI SIWC access token is available", nil)
 			}

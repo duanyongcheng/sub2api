@@ -177,6 +177,55 @@ func (s *AccountTestService) SetOpenAIGatewayService(gateway *OpenAIGatewayServi
 	}
 }
 
+// openAITokenProvider reuses the gateway's OpenAI OAuth token provider so
+// account probes and model sync share its cache, locks and refresh path.
+func (s *AccountTestService) openAITokenProvider() *OpenAITokenProvider {
+	if s == nil || s.openaiGatewayService == nil {
+		return nil
+	}
+	return s.openaiGatewayService.openAITokenProvider
+}
+
+// resolveOpenAISIWCProbeToken returns an auto-refreshed SIWC bearer, falling
+// back to the stored token when no provider is wired.
+func (s *AccountTestService) resolveOpenAISIWCProbeToken(ctx context.Context, account *Account) string {
+	return resolveOpenAISIWCAccessToken(ctx, s.openAITokenProvider(), account)
+}
+
+// retryOpenAISIWCProbeAfterUnauthorized replays a SIWC probe once with a
+// force-refreshed bearer when upstream rejects the current one with 401. When
+// no fresh token can be obtained, or the bearer was replaced by a header
+// override, the original response is returned untouched.
+func (s *AccountTestService) retryOpenAISIWCProbeAfterUnauthorized(
+	req *http.Request,
+	resp *http.Response,
+	credentialAccount *Account,
+	authToken string,
+	send func(*http.Request) (*http.Response, error),
+) (*http.Response, error) {
+	if req == nil || resp == nil || resp.StatusCode != http.StatusUnauthorized || !credentialAccount.IsOpenAISIWC() || req.GetBody == nil {
+		return resp, nil
+	}
+	authToken = strings.TrimSpace(authToken)
+	if authToken == "" || req.Header.Get("Authorization") != "Bearer "+authToken {
+		return resp, nil
+	}
+	freshToken, err := forceRefreshOpenAISIWCAccessToken(req.Context(), s.openAITokenProvider(), credentialAccount, authToken)
+	if err != nil {
+		log.Printf("[AccountTest] SIWC account %d probe got 401 and token refresh failed: %v", credentialAccount.ID, err)
+		return resp, nil
+	}
+	body, err := req.GetBody()
+	if err != nil {
+		return resp, nil
+	}
+	_ = resp.Body.Close()
+	retry := req.Clone(req.Context())
+	retry.Body = body
+	retry.Header.Set("Authorization", "Bearer "+freshToken)
+	return send(retry)
+}
+
 // FetchOpenAIAccountModels uses the shared cached discovery path for the test picker.
 // It only fills picker-only gaps (local display-name fallbacks, OAuth image choices)
 // on its own copy; the shared catalog and its cache stay untouched.
@@ -889,18 +938,6 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 		return s.testOpenAICompactConnection(c, account, testModelID)
 	}
 
-	// Route to image generation test if an image model is selected
-	if isOpenAIImageModel(testModelID) {
-		imagePrompt := strings.TrimSpace(prompt)
-		if imagePrompt == "" {
-			imagePrompt = defaultOpenAIImageTestPrompt
-		}
-		if account.Type == "apikey" || account.IsOpenAISIWC() {
-			return s.testOpenAIImageAPIKey(c, ctx, account, testModelID, imagePrompt)
-		}
-		return s.testOpenAIImageOAuth(c, ctx, account, testModelID, imagePrompt)
-	}
-
 	credentialAccount := account
 	if account.IsCredentialShadow() {
 		resolved, err := resolveCredentialAccount(ctx, s.accountRepo, account)
@@ -908,6 +945,18 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 			return s.sendErrorAndEnd(c, err.Error())
 		}
 		credentialAccount = resolved
+	}
+
+	// Route to image generation test if an image model is selected
+	if isOpenAIImageModel(testModelID) {
+		imagePrompt := strings.TrimSpace(prompt)
+		if imagePrompt == "" {
+			imagePrompt = defaultOpenAIImageTestPrompt
+		}
+		if account.Type == "apikey" || credentialAccount.IsOpenAISIWC() {
+			return s.testOpenAIImageAPIKey(c, ctx, account, testModelID, imagePrompt)
+		}
+		return s.testOpenAIImageOAuth(c, ctx, account, testModelID, imagePrompt)
 	}
 
 	// Determine authentication method and API URL
@@ -918,7 +967,9 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 	if credentialAccount.IsOAuth() {
 		isOAuth = true
 		// Agent Identity signs each request and does not retain the OAuth token.
-		if !credentialAccount.IsOpenAIAgentIdentity() {
+		if credentialAccount.IsOpenAISIWC() {
+			authToken = s.resolveOpenAISIWCProbeToken(ctx, credentialAccount)
+		} else if !credentialAccount.IsOpenAIAgentIdentity() {
 			authToken = credentialAccount.GetOpenAIAccessToken()
 		}
 		if authToken == "" && !credentialAccount.IsOpenAIAgentIdentity() {
@@ -1057,6 +1108,12 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 	if err != nil {
 		return s.sendErrorAndEnd(c, fmt.Sprintf("Request failed: %s", err.Error()))
 	}
+	resp, err = s.retryOpenAISIWCProbeAfterUnauthorized(req, resp, credentialAccount, authToken, func(retry *http.Request) (*http.Response, error) {
+		return s.doOpenAIAccountTestUpstream(retry, proxyURL, account, true)
+	})
+	if err != nil {
+		return s.sendErrorAndEnd(c, fmt.Sprintf("Request failed: %s", err.Error()))
+	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if isOAuth && s.accountRepo != nil {
@@ -1080,8 +1137,9 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 		if resp.StatusCode == http.StatusTooManyRequests {
 			s.reconcileOpenAI429State(ctx, account, resp.Header, body)
 		}
-		// 401 Unauthorized: 标记账号为永久错误
-		if resp.StatusCode == http.StatusUnauthorized && s.accountRepo != nil {
+		// 401 Unauthorized: 标记账号为永久错误。SIWC 已在上面强制刷新重试过一次；
+		// 仍然 401 时与 compact 探测一致不写 error，交由刷新服务/转发面处理。
+		if resp.StatusCode == http.StatusUnauthorized && s.accountRepo != nil && !credentialAccount.IsOpenAISIWC() {
 			errMsg := fmt.Sprintf("Authentication failed (401): %s", string(body))
 			_ = s.accountRepo.SetError(ctx, account.ID, errMsg)
 		}
@@ -2303,7 +2361,7 @@ func (s *AccountTestService) testOpenAICompactConnection(c *gin.Context, account
 
 	switch {
 	case credentialAccount.IsOpenAISIWC():
-		authToken = credentialAccount.GetOpenAIAccessToken()
+		authToken = s.resolveOpenAISIWCProbeToken(ctx, credentialAccount)
 		if authToken == "" {
 			return s.sendErrorAndEnd(c, "No access token available")
 		}
@@ -2331,9 +2389,6 @@ func (s *AccountTestService) testOpenAICompactConnection(c *gin.Context, account
 			return s.sendErrorAndEnd(c, "No API key available")
 		}
 		baseURL := account.GetOpenAIBaseURL()
-		if account.IsOpenAISIWC() {
-			baseURL = account.GetOpenAISIWCBaseURL()
-		}
 		if baseURL == "" {
 			baseURL = "https://api.openai.com"
 		}
@@ -2426,6 +2481,11 @@ func (s *AccountTestService) testOpenAICompactConnection(c *gin.Context, account
 	}
 
 	resp, err := s.doOpenAIAccountTestUpstream(req, proxyURL, account, true)
+	if err == nil {
+		resp, err = s.retryOpenAISIWCProbeAfterUnauthorized(req, resp, credentialAccount, authToken, func(retry *http.Request) (*http.Response, error) {
+			return s.doOpenAIAccountTestUpstream(retry, proxyURL, account, true)
+		})
+	}
 	if err != nil {
 		if s.accountRepo != nil {
 			updates := buildOpenAICompactProbeExtraUpdates(nil, nil, err, false, time.Now())
@@ -3162,21 +3222,31 @@ func (s *AccountTestService) processOpenAIStream(c *gin.Context, body io.Reader)
 }
 
 // testOpenAIImageAPIKey tests OpenAI image generation using an API Key account.
+// modelID is already the account-mapped upstream model: it is validated and
+// sent as-is so the probe never applies the mapping twice.
 func (s *AccountTestService) testOpenAIImageAPIKey(c *gin.Context, ctx context.Context, account *Account, modelID, prompt string) error {
-	if err := validateOpenAIImagesModel(account.GetMappedModel(modelID)); err != nil {
+	if err := validateOpenAIImagesModel(modelID); err != nil {
 		return s.sendErrorAndEnd(c, err.Error())
 	}
-	authToken := account.GetOpenAIApiKey()
-	if account.IsOpenAISIWC() {
-		authToken = account.GetOpenAIAccessToken()
+	credentialAccount := account
+	if account.IsCredentialShadow() {
+		resolved, err := resolveCredentialAccount(ctx, s.accountRepo, account)
+		if err != nil {
+			return s.sendErrorAndEnd(c, err.Error())
+		}
+		credentialAccount = resolved
+	}
+	authToken := credentialAccount.GetOpenAIApiKey()
+	if credentialAccount.IsOpenAISIWC() {
+		authToken = s.resolveOpenAISIWCProbeToken(ctx, credentialAccount)
 	}
 	if authToken == "" {
 		return s.sendErrorAndEnd(c, "No OpenAI access token available")
 	}
 
-	baseURL := account.GetOpenAIBaseURL()
-	if account.IsOpenAISIWC() {
-		baseURL = account.GetOpenAISIWCBaseURL()
+	baseURL := credentialAccount.GetOpenAIBaseURL()
+	if credentialAccount.IsOpenAISIWC() {
+		baseURL = credentialAccount.GetOpenAISIWCBaseURL()
 	}
 	if baseURL == "" {
 		baseURL = "https://api.openai.com"
@@ -3214,12 +3284,12 @@ func (s *AccountTestService) testOpenAIImageAPIKey(c *gin.Context, ctx context.C
 	req = req.WithContext(WithHTTPUpstreamProfile(req.Context(), HTTPUpstreamProfileOpenAI))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+authToken)
-	if account.IsOpenAISIWC() {
+	if credentialAccount.IsOpenAISIWC() {
 		ApplyOpenAISIWCHeaders(req.Header)
 	}
 
 	// 账号级请求头覆写：测试请求与真实转发保持一致的最终头
-	account.ApplyHeaderOverrides(req.Context(), req.Header)
+	credentialAccount.ApplyHeaderOverrides(req.Context(), req.Header)
 
 	proxyURL := ""
 	if account.ProxyID != nil && account.Proxy != nil {
@@ -3227,6 +3297,11 @@ func (s *AccountTestService) testOpenAIImageAPIKey(c *gin.Context, ctx context.C
 	}
 
 	resp, err := s.httpUpstream.DoWithTLS(req, proxyURL, account.ID, account.Concurrency, s.tlsFPProfileService.ResolveTLSProfile(account))
+	if err == nil {
+		resp, err = s.retryOpenAISIWCProbeAfterUnauthorized(req, resp, credentialAccount, authToken, func(retry *http.Request) (*http.Response, error) {
+			return s.httpUpstream.DoWithTLS(retry, proxyURL, account.ID, account.Concurrency, s.tlsFPProfileService.ResolveTLSProfile(account))
+		})
+	}
 	if err != nil {
 		return s.sendErrorAndEnd(c, fmt.Sprintf("Request failed: %s", err.Error()))
 	}
