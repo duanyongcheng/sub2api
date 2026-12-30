@@ -146,6 +146,12 @@ func TestSIWCSpecParseCallbackAcceptsFullLoopbackCallback(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "auth-code", code)
 	require.Equal(t, siwcSpecClientID, clientID)
+
+	// Bare authorization codes with dots/underscores/hyphens must never be mistaken for URLs.
+	code, clientID, err = svc.parseSIWCCallback(&OpenAIExchangeCodeInput{Code: "ac_123-xyz.456_ABC", State: siwcSpecState, ClientID: siwcSpecClientID, RedirectURI: openai.SIWCRedirectURI}, siwcSpecSession())
+	require.NoError(t, err)
+	require.Equal(t, "ac_123-xyz.456_ABC", code)
+	require.Equal(t, siwcSpecClientID, clientID)
 }
 
 func TestSIWCSpecParseCallbackRejectsInvalidCallbacks(t *testing.T) {
@@ -205,24 +211,28 @@ func TestSIWCSpecParseCallbackRejectsInvalidCallbacks(t *testing.T) {
 
 func TestSIWCSpecParseCallbackRejectsOpaqueURLWithoutAuthority(t *testing.T) {
 	// spec §4: "SIWC callback has a ... opaque URL ... → Reject with
-	// OPENAI_SIWC_CALLBACK_INVALID". A scheme:opaque callback (no "//") pasted
-	// into the code field must be rejected with OPENAI_SIWC_CALLBACK_INVALID
-	// rather than falling through as a raw code string.
-	t.Skip("known gap: parseSIWCCallback only parses input.Code as a URL when strings.Contains(code, \"://\"); " +
-		"an authority-less opaque URL such as \"http:127.0.0.1:1455/auth/callback?code=...\" returns OPENAI_OAUTH_INVALID_STATE " +
-		"when pasted alone, or is accepted verbatim as the authorization code when state/client_id are also supplied")
+	// OPENAI_SIWC_CALLBACK_INVALID". A scheme:opaque or authority-less callback
+	// (no "//") pasted into the code field must be rejected with
+	// OPENAI_SIWC_CALLBACK_INVALID rather than falling through as a raw code string.
 	svc := &OpenAIOAuthService{}
-	_, _, err := svc.parseSIWCCallback(&OpenAIExchangeCodeInput{
-		Code: "http:127.0.0.1:1455/auth/callback?" + siwcSpecGoodQuery(),
-	}, siwcSpecSession())
-	requireSIWCSpecReason(t, err, "OPENAI_SIWC_CALLBACK_INVALID")
+	for _, rawCallback := range []string{
+		"http:127.0.0.1:1455/auth/callback?" + siwcSpecGoodQuery(),
+		"https:localhost:1455/auth/callback?" + siwcSpecGoodQuery(),
+		"http:/auth/callback?" + siwcSpecGoodQuery(),
+		"urn:ietf:wg:oauth:2.0:oob?" + siwcSpecGoodQuery(),
+	} {
+		_, _, err := svc.parseSIWCCallback(&OpenAIExchangeCodeInput{
+			Code: rawCallback,
+		}, siwcSpecSession())
+		requireSIWCSpecReason(t, err, "OPENAI_SIWC_CALLBACK_INVALID")
 
-	_, _, err = svc.parseSIWCCallback(&OpenAIExchangeCodeInput{
-		Code:     "http:127.0.0.1:1455/auth/callback?" + siwcSpecGoodQuery(),
-		State:    siwcSpecState,
-		ClientID: siwcSpecClientID,
-	}, siwcSpecSession())
-	requireSIWCSpecReason(t, err, "OPENAI_SIWC_CALLBACK_INVALID")
+		_, _, err = svc.parseSIWCCallback(&OpenAIExchangeCodeInput{
+			Code:     rawCallback,
+			State:    siwcSpecState,
+			ClientID: siwcSpecClientID,
+		}, siwcSpecSession())
+		requireSIWCSpecReason(t, err, "OPENAI_SIWC_CALLBACK_INVALID")
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -447,8 +457,6 @@ func TestSIWCSpecRefreshRecoversEmailFromAccessTokenProfileClaim(t *testing.T) {
 	// spec §6 "refresh principal recovery": OpenAI access tokens carry the
 	// e-mail under the "https://api.openai.com/profile" claim rather than a
 	// top-level "email"; a refresh without id_token must still recover it.
-	t.Skip("known gap: openai.IDTokenClaims has no \"https://api.openai.com/profile\" claim, so " +
-		"fillMissingOpenAITokenInfoFromAccessToken cannot recover email from a real-shape SIWC access token when the refresh response omits id_token")
 	accessToken := siwcSpecJWT(t, map[string]any{
 		"https://api.openai.com/profile": map[string]any{"email": "profile@example.com", "email_verified": true},
 		"https://api.openai.com/auth":    map[string]any{"chatgpt_account_id": "acct-p", "chatgpt_plan_type": "pro", "poid": "org-p"},
@@ -460,6 +468,21 @@ func TestSIWCSpecRefreshRecoversEmailFromAccessTokenProfileClaim(t *testing.T) {
 	info, err := svc.RefreshAccountToken(context.Background(), siwcSpecRefreshAccount())
 	require.NoError(t, err)
 	require.Equal(t, "profile@example.com", info.Email)
+
+	// When top-level email is also present, top-level email takes precedence.
+	client.refreshToken = &openai.TokenResponse{
+		AccessToken: siwcSpecJWT(t, map[string]any{
+			"email":                          "top@example.com",
+			"https://api.openai.com/profile": map[string]any{"email": "profile@example.com", "email_verified": true},
+			"https://api.openai.com/auth":    map[string]any{"chatgpt_account_id": "acct-p"},
+		}),
+		RefreshToken: "rt-2",
+		ExpiresIn:    60,
+		Scope:        openai.SIWCScope,
+	}
+	info, err = svc.RefreshAccountToken(context.Background(), siwcSpecRefreshAccount())
+	require.NoError(t, err)
+	require.Equal(t, "top@example.com", info.Email)
 }
 
 func TestSIWCSpecRefreshRequiresIssuedClientAndDirectScope(t *testing.T) {

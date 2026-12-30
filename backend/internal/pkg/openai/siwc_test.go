@@ -1,6 +1,7 @@
 package openai
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"net/url"
 	"testing"
@@ -45,4 +46,63 @@ func TestValidateSIWCTokenResponse(t *testing.T) {
 	if err := ValidateSIWCTokenResponse(token, true); err == nil {
 		t.Fatal("expected direct scope validation failure")
 	}
+}
+
+func TestIDTokenClaimsProfileEmailFallback(t *testing.T) {
+	makeJWT := func(payload map[string]any) string {
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none","typ":"JWT"}`))
+		return header + "." + base64.RawURLEncoding.EncodeToString(raw) + ".sig"
+	}
+
+	t.Run("falls back to https://api.openai.com/profile email when top-level email is absent", func(t *testing.T) {
+		claims, err := DecodeIDToken(makeJWT(map[string]any{
+			"https://api.openai.com/profile": map[string]any{
+				"email":          "profile@example.com",
+				"email_verified": true,
+			},
+		}))
+		if err != nil {
+			t.Fatalf("DecodeIDToken() error = %v", err)
+		}
+		if claims.OpenAIProfile == nil || claims.OpenAIProfile.Email != "profile@example.com" || !claims.OpenAIProfile.EmailVerified {
+			t.Fatalf("unexpected OpenAIProfile: %#v", claims.OpenAIProfile)
+		}
+		if got := claims.GetUserInfo().Email; got != "profile@example.com" {
+			t.Fatalf("GetUserInfo().Email = %q, want %q", got, "profile@example.com")
+		}
+	})
+
+	t.Run("prefers non-empty top-level email over profile email", func(t *testing.T) {
+		claims, err := DecodeIDToken(makeJWT(map[string]any{
+			"email": "top@example.com",
+			"https://api.openai.com/profile": map[string]any{
+				"email": "profile@example.com",
+			},
+		}))
+		if err != nil {
+			t.Fatalf("DecodeIDToken() error = %v", err)
+		}
+		if got := claims.GetUserInfo().Email; got != "top@example.com" {
+			t.Fatalf("GetUserInfo().Email = %q, want %q", got, "top@example.com")
+		}
+	})
+
+	t.Run("falls back to profile email when top-level email is whitespace", func(t *testing.T) {
+		claims, err := DecodeIDToken(makeJWT(map[string]any{
+			"email": "   ",
+			"https://api.openai.com/profile": map[string]any{
+				"email": "profile@example.com",
+			},
+		}))
+		if err != nil {
+			t.Fatalf("DecodeIDToken() error = %v", err)
+		}
+		if got := claims.GetUserInfo().Email; got != "profile@example.com" {
+			t.Fatalf("GetUserInfo().Email = %q, want %q", got, "profile@example.com")
+		}
+	})
 }

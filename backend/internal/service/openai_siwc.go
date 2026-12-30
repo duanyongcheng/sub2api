@@ -359,6 +359,28 @@ func codexCredentialString(credentials map[string]any, key string) string {
 	return ""
 }
 
+func hasURIScheme(raw string) bool {
+	colon := strings.IndexByte(raw, ':')
+	if colon <= 0 {
+		return false
+	}
+	for i := 0; i < colon; i++ {
+		ch := raw[i]
+		isAlpha := (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
+		isDigit := ch >= '0' && ch <= '9'
+		if i == 0 {
+			if !isAlpha {
+				return false
+			}
+			continue
+		}
+		if !isAlpha && !isDigit && ch != '+' && ch != '-' && ch != '.' {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *OpenAIOAuthService) parseSIWCCallback(input *OpenAIExchangeCodeInput, session *openai.OAuthSession) (string, string, error) {
 	code := strings.TrimSpace(input.Code)
 	state := strings.TrimSpace(input.State)
@@ -366,10 +388,10 @@ func (s *OpenAIOAuthService) parseSIWCCallback(input *OpenAIExchangeCodeInput, s
 	if input.RedirectURI != "" && input.RedirectURI != session.RedirectURI {
 		return "", "", infraerrors.BadRequest("OPENAI_SIWC_CALLBACK_INVALID", "SIWC redirect_uri does not match the authorization session")
 	}
-	if strings.Contains(code, "://") {
+	if strings.Contains(code, "://") || hasURIScheme(code) {
 		callback, err := url.Parse(code)
 		expected, expectedErr := url.Parse(session.RedirectURI)
-		if err != nil || expectedErr != nil || callback.User != nil || callback.Opaque != "" || callback.Fragment != "" ||
+		if err != nil || expectedErr != nil || callback.User != nil || callback.Opaque != "" || callback.Host == "" || callback.Fragment != "" ||
 			callback.Scheme != expected.Scheme || !strings.EqualFold(callback.Host, expected.Host) || callback.Path != expected.Path {
 			return "", "", infraerrors.BadRequest("OPENAI_SIWC_CALLBACK_INVALID", "SIWC callback URL does not match the authorization session")
 		}

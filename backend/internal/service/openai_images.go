@@ -644,6 +644,17 @@ func validateOpenAIImagesModel(model string) error {
 	return fmt.Errorf("images endpoint requires an image model, got %q", model)
 }
 
+func validateOpenAISIWCImagesModel(model string) error {
+	model = strings.TrimSpace(model)
+	if IsGPTImageGenerationModel(model) {
+		return nil
+	}
+	if model == "" {
+		return fmt.Errorf("SIWC images endpoint requires a gpt-image-* model")
+	}
+	return fmt.Errorf("SIWC images endpoint requires a gpt-image-* model, got %q", model)
+}
+
 // Keep this separate from isOpenAIImageGenerationModel: that predicate also
 // drives native Responses tool conversion, pricing and rate-limit policy.
 func isGeminiCompatibleImageModel(model string) bool {
@@ -766,10 +777,10 @@ func (s *OpenAIGatewayService) ForwardImages(
 			if mapped := strings.TrimSpace(channelMappedModel); mapped != "" {
 				requestModel = mapped
 			}
-			if err := validateOpenAIImagesModel(requestModel); err != nil {
+			if err := validateOpenAISIWCImagesModel(requestModel); err != nil {
 				return nil, err
 			}
-			if err := validateOpenAIImagesModel(account.GetMappedModel(requestModel)); err != nil {
+			if err := validateOpenAISIWCImagesModel(account.GetMappedModel(requestModel)); err != nil {
 				return nil, err
 			}
 			return s.forwardOpenAIImagesAPIKey(ctx, c, account, body, parsed, channelMappedModel)

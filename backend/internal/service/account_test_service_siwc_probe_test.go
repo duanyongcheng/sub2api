@@ -425,3 +425,60 @@ func TestSIWCProbeUpstreamModelSyncUsesRefreshedToken(t *testing.T) {
 	require.Equal(t, "Bearer "+siwcProbeFreshToken, req.Header.Get("Authorization"))
 	require.Equal(t, "https://api.openai.com/v1/models", req.URL.String())
 }
+
+func TestSIWCProbeImageRejectsGrokImagineMapping(t *testing.T) {
+	t.Run("account connection rejects gpt-image mapped to grok-imagine", func(t *testing.T) {
+		account := newSIWCProbeAccount(false)
+		account.Credentials["model_mapping"] = map[string]any{
+			"gpt-image-1.5": "grok-imagine",
+		}
+		repo := newSIWCProbeRepo(account)
+		upstream := &siwcProbeUpstream{}
+		svc := newSIWCProbeAccountTestService(repo, upstream, nil)
+		c, rec := newSIWCProbeGinContext()
+
+		err := svc.testOpenAIAccountConnection(c, account, "gpt-image-1.5", "draw", "")
+		require.Error(t, err)
+		require.Empty(t, upstream.requests)
+		require.Contains(t, rec.Body.String(), "gpt-image-*")
+	})
+
+	t.Run("account connection rejects grok-imagine mapped to gpt-image", func(t *testing.T) {
+		account := newSIWCProbeAccount(false)
+		account.Credentials["model_mapping"] = map[string]any{
+			"grok-imagine": "gpt-image-1.5",
+		}
+		repo := newSIWCProbeRepo(account)
+		upstream := &siwcProbeUpstream{}
+		svc := newSIWCProbeAccountTestService(repo, upstream, nil)
+		c, rec := newSIWCProbeGinContext()
+
+		err := svc.testOpenAIAccountConnection(c, account, "grok-imagine", "draw", "")
+		require.Error(t, err)
+		require.Empty(t, upstream.requests)
+		require.Contains(t, rec.Body.String(), "gpt-image-*")
+	})
+
+	t.Run("direct testOpenAIImageAPIKey rejects grok-imagine on SIWC but preserves APIKey behavior", func(t *testing.T) {
+		siwcAccount := newSIWCProbeAccount(false)
+		repo := newSIWCProbeRepo(siwcAccount)
+		upstream := &siwcProbeUpstream{}
+		svc := newSIWCProbeAccountTestService(repo, upstream, nil)
+		c, _ := newSIWCProbeGinContext()
+
+		require.Error(t, svc.testOpenAIImageAPIKey(c, c.Request.Context(), siwcAccount, "grok-imagine", "draw"))
+		require.Empty(t, upstream.requests)
+
+		apiKeyAccount := &Account{
+			ID: 7103, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Concurrency: 1,
+			Credentials: map[string]any{"api_key": "sk-test"},
+		}
+		apiKeyUpstream := &siwcProbeUpstream{responses: []*http.Response{
+			siwcProbeResponse(http.StatusOK, `{"data":[{"b64_json":"aGVsbG8="}]}`),
+		}}
+		apiKeySvc := newSIWCProbeAccountTestService(newSIWCProbeRepo(apiKeyAccount), apiKeyUpstream, nil)
+		c2, _ := newSIWCProbeGinContext()
+		require.NoError(t, apiKeySvc.testOpenAIImageAPIKey(c2, c2.Request.Context(), apiKeyAccount, "grok-imagine", "draw"))
+		require.Len(t, apiKeyUpstream.requests, 1)
+	})
+}

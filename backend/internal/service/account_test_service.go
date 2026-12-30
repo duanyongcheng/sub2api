@@ -924,16 +924,16 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 	mode = normalizeAccountTestMode(mode)
 
 	// Default to openai.DefaultTestModel for OpenAI testing
-	testModelID := modelID
-	if testModelID == "" {
-		testModelID = openai.DefaultTestModel
+	requestedModelID := modelID
+	if requestedModelID == "" {
+		requestedModelID = openai.DefaultTestModel
 	}
 
 	// Align test routing with gateway behavior: OpenAI accounts apply normal
 	// account model mapping. Native remote compaction v2 rides the ordinary
 	// /responses wire and does NOT apply the legacy compact-only mapping
 	// (post-#5641 semantics: compact_model_mapping is /responses/compact-only).
-	testModelID = account.GetMappedModel(testModelID)
+	testModelID := account.GetMappedModel(requestedModelID)
 	if mode == AccountTestModeCompact {
 		return s.testOpenAICompactConnection(c, account, testModelID)
 	}
@@ -945,6 +945,15 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 			return s.sendErrorAndEnd(c, err.Error())
 		}
 		credentialAccount = resolved
+	}
+
+	if credentialAccount.IsOpenAISIWC() && (isOpenAIImageGenerationModel(requestedModelID) || isOpenAIImageGenerationModel(testModelID) || isGeminiCompatibleImageModel(requestedModelID) || isGeminiCompatibleImageModel(testModelID)) {
+		if err := validateOpenAISIWCImagesModel(requestedModelID); err != nil {
+			return s.sendErrorAndEnd(c, err.Error())
+		}
+		if err := validateOpenAISIWCImagesModel(testModelID); err != nil {
+			return s.sendErrorAndEnd(c, err.Error())
+		}
 	}
 
 	// Route to image generation test if an image model is selected
@@ -3235,6 +3244,11 @@ func (s *AccountTestService) testOpenAIImageAPIKey(c *gin.Context, ctx context.C
 			return s.sendErrorAndEnd(c, err.Error())
 		}
 		credentialAccount = resolved
+	}
+	if credentialAccount.IsOpenAISIWC() {
+		if err := validateOpenAISIWCImagesModel(modelID); err != nil {
+			return s.sendErrorAndEnd(c, err.Error())
+		}
 	}
 	authToken := credentialAccount.GetOpenAIApiKey()
 	if credentialAccount.IsOpenAISIWC() {

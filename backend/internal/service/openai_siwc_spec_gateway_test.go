@@ -316,22 +316,38 @@ func TestSIWCSpecForwardImagesRejectsNonGPTImageModels(t *testing.T) {
 
 func TestSIWCSpecForwardImagesRejectsGrokImagineMapping(t *testing.T) {
 	// spec §3/§6: SIWC Images route to OpenAI's standard /v1/images/* endpoints
-	// and must reject non-gpt-image-* mappings (including xAI grok-imagine-*
-	// models accepted by isOpenAIImageGenerationModel for Grok accounts).
-	t.Skip("known gap: ForwardImages validates SIWC models via validateOpenAIImagesModel -> isOpenAIImageGenerationModel, " +
-		"which accepts grok-imagine* alongside gpt-image-* and forwards grok-imagine to api.openai.com/v1/images/generations")
-	body := []byte(`{"model":"gpt-image-2","prompt":"p"}`)
-	c, _ := siwcSpecGinContext(http.MethodPost, openAIImagesGenerationsEndpoint, body)
-	c.Request.Header.Set("Content-Type", "application/json")
-	upstream := &httpUpstreamRecorder{resp: siwcSpecImagesOKResponse()}
-	svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream}
-	account := siwcSpecGatewayAccount(map[string]any{
-		"model_mapping": map[string]any{"gpt-image-2": "grok-imagine"},
-	})
-	parsed := &OpenAIImagesRequest{Endpoint: openAIImagesGenerationsEndpoint, ContentType: "application/json", Model: "gpt-image-2", Prompt: "p"}
-	_, err := svc.ForwardImages(c.Request.Context(), c, account, body, parsed, "")
-	require.Error(t, err)
-	require.Empty(t, upstream.requests, "grok-imagine mapping on SIWC account must not reach api.openai.com")
+	// and must reject non-gpt-image-* requests and mappings (including xAI
+	// grok-imagine-* models accepted by isOpenAIImageGenerationModel for Grok accounts).
+	for _, tc := range []struct {
+		name          string
+		model         string
+		channelMapped string
+		mapping       map[string]any
+	}{
+		{name: "account maps gpt-image-2 to grok-imagine", model: "gpt-image-2", mapping: map[string]any{"gpt-image-2": "grok-imagine"}},
+		{name: "account maps gpt-image-2 to grok-imagine-edit", model: "gpt-image-2", mapping: map[string]any{"gpt-image-2": "grok-imagine-edit"}},
+		{name: "account maps gpt-image-2 to grok-imagine-image", model: "gpt-image-2", mapping: map[string]any{"gpt-image-2": "grok-imagine-image"}},
+		{name: "channel maps gpt-image-2 to grok-imagine", model: "gpt-image-2", channelMapped: "grok-imagine"},
+		{name: "direct grok-imagine request", model: "grok-imagine"},
+		{name: "direct grok-imagine request mapped to gpt-image-2", model: "grok-imagine", mapping: map[string]any{"grok-imagine": "gpt-image-2"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			extra := map[string]any{}
+			if tc.mapping != nil {
+				extra["model_mapping"] = tc.mapping
+			}
+			body := []byte(`{"model":"` + tc.model + `","prompt":"p"}`)
+			c, _ := siwcSpecGinContext(http.MethodPost, openAIImagesGenerationsEndpoint, body)
+			c.Request.Header.Set("Content-Type", "application/json")
+			upstream := &httpUpstreamRecorder{resp: siwcSpecImagesOKResponse()}
+			svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream}
+			account := siwcSpecGatewayAccount(extra)
+			parsed := &OpenAIImagesRequest{Endpoint: openAIImagesGenerationsEndpoint, ContentType: "application/json", Model: tc.model, Prompt: "p"}
+			_, err := svc.ForwardImages(c.Request.Context(), c, account, body, parsed, tc.channelMapped)
+			require.Error(t, err)
+			require.Empty(t, upstream.requests, "grok-imagine model on SIWC account must not reach api.openai.com")
+		})
+	}
 }
 
 // ---------------------------------------------------------------------------

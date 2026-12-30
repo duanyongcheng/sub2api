@@ -262,8 +262,15 @@ type IDTokenClaims struct {
 	Iat           int64    `json:"iat"`
 	Nonce         string   `json:"nonce,omitempty"`
 
-	// OpenAI specific claims (nested under https://api.openai.com/auth)
-	OpenAIAuth *OpenAIAuthClaims `json:"https://api.openai.com/auth,omitempty"`
+	// OpenAI specific claims (nested under https://api.openai.com/auth and https://api.openai.com/profile)
+	OpenAIAuth    *OpenAIAuthClaims    `json:"https://api.openai.com/auth,omitempty"`
+	OpenAIProfile *OpenAIProfileClaims `json:"https://api.openai.com/profile,omitempty"`
+}
+
+// OpenAIProfileClaims represents the OpenAI specific profile claims
+type OpenAIProfileClaims struct {
+	Email         string `json:"email"`
+	EmailVerified bool   `json:"email_verified"`
 }
 
 // OpenAIAuthClaims represents the OpenAI specific auth claims
@@ -398,8 +405,15 @@ type UserInfo struct {
 
 // GetUserInfo extracts user info from ID Token claims
 func (c *IDTokenClaims) GetUserInfo() *UserInfo {
+	if c == nil {
+		return &UserInfo{}
+	}
+	email := strings.TrimSpace(c.Email)
+	if email == "" && c.OpenAIProfile != nil {
+		email = strings.TrimSpace(c.OpenAIProfile.Email)
+	}
 	info := &UserInfo{
-		Email: c.Email,
+		Email: email,
 	}
 
 	if c.OpenAIAuth != nil {
