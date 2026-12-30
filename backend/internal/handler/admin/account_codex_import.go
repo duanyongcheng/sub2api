@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -91,6 +92,10 @@ type codexImportAccount struct {
 	TokenExpiresAt  *time.Time
 	IdentityKeys    []string
 	WarningTexts    []string
+	AuthMode        string
+	Scope           string
+	ClientID        string
+	DeviceID        string
 }
 
 type codexJWTClaims struct {
@@ -259,6 +264,12 @@ func (h *AccountHandler) importCodexSessions(ctx context.Context, req CodexSessi
 
 		existing, matchedKey := index.Find(item.IdentityKeys, item.UserID)
 		if existing != nil && updateExisting {
+			if transitionErr := validateCodexImportCredentialTransition(existing.Credentials, item); transitionErr != nil {
+				result.Failed++
+				result.Items = append(result.Items, CodexSessionImportItem{Index: entry.Index, Name: accountName, Action: "failed", Message: transitionErr.Error()})
+				result.Errors = append(result.Errors, CodexSessionImportMessage{Index: entry.Index, Name: accountName, Message: transitionErr.Error()})
+				continue
+			}
 			if strings.HasPrefix(matchedKey, "account:") && item.UserID != "" &&
 				codexCredentialString(existing.Credentials, "chatgpt_user_id") == "" {
 				result.Warnings = append(result.Warnings, CodexSessionImportMessage{
@@ -541,6 +552,27 @@ func normalizeCodexImportEntry(entry codexImportEntry) (*codexImportAccount, err
 			item.Name = buildCodexImportAccountName(item, entry.Index)
 			return item, nil
 		}
+		item.AuthMode = strings.ToLower(strings.TrimSpace(firstCodexString(raw, []string{"auth_mode"}, []string{"authMode"}, []string{"credentials", "auth_mode"}, []string{"credentials", "authMode"}, []string{"tokens", "auth_mode"}, []string{"tokens", "authMode"})))
+		item.Scope = firstCodexString(raw, []string{"scope"}, []string{"credentials", "scope"}, []string{"tokens", "scope"})
+		item.ClientID = firstCodexString(raw, []string{"client_id"}, []string{"clientId"}, []string{"credentials", "client_id"}, []string{"credentials", "clientId"}, []string{"tokens", "client_id"}, []string{"tokens", "clientId"})
+		item.DeviceID = firstCodexString(raw, []string{"device_id"}, []string{"deviceId"}, []string{"credentials", "device_id"}, []string{"credentials", "deviceId"}, []string{"tokens", "device_id"}, []string{"tokens", "deviceId"})
+		if strings.EqualFold(item.AuthMode, service.OpenAIAuthModeSIWC) || slices.Contains(strings.Fields(strings.ToLower(item.Scope)), strings.ToLower(openai.SIWCDirectTokenScope)) {
+			item.AuthMode = service.OpenAIAuthModeSIWC
+			if item.ClientID == "" || strings.EqualFold(item.ClientID, openai.SIWCDynamicClientID) {
+				return nil, errors.New("SIWC 导入必须包含授权签发的真实 client_id")
+			}
+			if item.Scope != "" && !slices.Contains(strings.Fields(strings.ToLower(item.Scope)), strings.ToLower(openai.SIWCDirectTokenScope)) {
+				return nil, errors.New("SIWC scope 必须包含 chatgpt.tokens.use.direct")
+			}
+			item.Credentials["auth_mode"] = service.OpenAIAuthModeSIWC
+			item.Credentials["client_id"] = item.ClientID
+			if item.Scope != "" {
+				item.Credentials["scope"] = item.Scope
+			}
+			if item.DeviceID != "" {
+				item.Credentials["device_id"] = item.DeviceID
+			}
+		}
 		item.AccessToken = firstCodexString(raw,
 			[]string{"tokens", "access_token"},
 			[]string{"tokens", "accessToken"},
@@ -631,7 +663,9 @@ func normalizeCodexImportEntry(entry codexImportEntry) (*codexImportAccount, err
 	item.Credentials["access_token"] = item.AccessToken
 	if item.RefreshToken != "" {
 		item.Credentials["refresh_token"] = item.RefreshToken
-		item.Credentials["client_id"] = openai.ClientID
+		if item.AuthMode != service.OpenAIAuthModeSIWC {
+			item.Credentials["client_id"] = openai.ClientID
+		}
 	}
 	if item.IDToken != "" {
 		item.Credentials["id_token"] = item.IDToken
@@ -863,6 +897,8 @@ func sanitizeCodexImportCredentialExtras(input map[string]any) map[string]any {
 		"plan_type":                  {},
 		"client_id":                  {},
 		"auth_mode":                  {},
+		"scope":                      {},
+		"device_id":                  {},
 		"openai_auth_mode":           {},
 		"token_type":                 {},
 		"chatgpt_account_is_fedramp": {},
@@ -1119,7 +1155,77 @@ func mergeCodexImportCredentials(existing, incoming map[string]any, item *codexI
 	if strings.TrimSpace(item.IDToken) == "" {
 		delete(out, "id_token")
 	}
+	existingAuthMode := strings.TrimSpace(codexCredentialString(existing, "auth_mode"))
+	accessTokenOnly := strings.TrimSpace(item.RefreshToken) == "" && codexCredentialString(existing, "refresh_token") != ""
+	if item.AuthMode == "" && accessTokenOnly && strings.EqualFold(existingAuthMode, service.OpenAIAuthModeSIWC) {
+		out["auth_mode"] = service.OpenAIAuthModeSIWC
+		for _, key := range []string{"client_id", "scope", "device_id"} {
+			if value, ok := existing[key]; ok {
+				out[key] = value
+			}
+		}
+		purgeCodexImportCrossProtocolCredentials(out)
+	} else if item.AuthMode == service.OpenAIAuthModeSIWC {
+		purgeCodexImportCrossProtocolCredentials(out)
+		out["auth_mode"] = service.OpenAIAuthModeSIWC
+		out["client_id"] = item.ClientID
+		if item.Scope != "" {
+			out["scope"] = item.Scope
+		} else {
+			delete(out, "scope")
+		}
+		if item.DeviceID != "" {
+			out["device_id"] = item.DeviceID
+		} else {
+			delete(out, "device_id")
+		}
+	} else if (!accessTokenOnly || !strings.EqualFold(existingAuthMode, service.OpenAIAuthModeSIWC)) && !strings.EqualFold(codexCredentialString(incoming, "auth_mode"), service.OpenAIAuthModeSIWC) && strings.EqualFold(existingAuthMode, service.OpenAIAuthModeSIWC) {
+		delete(out, "auth_mode")
+		delete(out, "scope")
+		delete(out, "device_id")
+		if clientID := codexCredentialString(incoming, "client_id"); clientID != "" {
+			out["client_id"] = clientID
+		} else {
+			out["client_id"] = openai.ClientID
+		}
+		purgeCodexImportCrossProtocolCredentials(out)
+	} else if (item.RefreshToken != "" || item.AuthMode != "") && !strings.EqualFold(item.AuthMode, service.OpenAIAuthModeAgentIdentity) {
+		purgeCodexImportCrossProtocolCredentials(out)
+	}
+	if strings.TrimSpace(item.RefreshToken) != "" && strings.TrimSpace(item.AuthMode) == "" {
+		delete(out, "auth_mode")
+		delete(out, "scope")
+		delete(out, "device_id")
+		purgeCodexImportCrossProtocolCredentials(out)
+	}
 	return out
+}
+
+func validateCodexImportCredentialTransition(existing map[string]any, item *codexImportAccount) error {
+	if item == nil || item.IsAgentIdentity || item.RefreshToken != "" {
+		return nil
+	}
+	existingAuthMode := strings.TrimSpace(codexCredentialString(existing, "auth_mode"))
+	if strings.EqualFold(existingAuthMode, service.OpenAIAuthModeAgentIdentity) {
+		return nil
+	}
+	existingRefreshToken := strings.TrimSpace(codexCredentialString(existing, "refresh_token"))
+	if strings.EqualFold(item.AuthMode, service.OpenAIAuthModeSIWC) && !strings.EqualFold(existingAuthMode, service.OpenAIAuthModeSIWC) {
+		return errors.New("accessToken-only SIWC import cannot switch an existing account across OAuth protocols")
+	}
+	if existingAuthMode == "" || strings.EqualFold(existingAuthMode, service.OpenAIAuthModeSIWC) || existingRefreshToken == "" {
+		return nil
+	}
+	if item.AuthMode == "" {
+		return errors.New("accessToken-only import cannot switch an existing account across OAuth protocols")
+	}
+	return nil
+}
+
+func purgeCodexImportCrossProtocolCredentials(credentials map[string]any) {
+	for _, key := range []string{"openai_auth_mode", "token_type", "agent_runtime_id", "agent_private_key", "task_id"} {
+		delete(credentials, key)
+	}
 }
 
 func codexCredentialString(credentials map[string]any, key string) string {

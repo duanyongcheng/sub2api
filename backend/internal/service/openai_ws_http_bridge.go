@@ -1107,7 +1107,7 @@ func resolveGrokWSUpstreamModel(account *Account, body []byte, originalModel str
 // normalizeOpenAIResponsesCompatibilityBodyWithOptions. WebSocket frames keep
 // the client's ids; once bridged, the frame is an HTTP request again.
 func compactOpenAIWSHTTPBridgeAdditionalToolsIDs(account *Account, body []byte) ([]byte, error) {
-	if account == nil || !account.IsOpenAI() || !account.IsOpenAIOAuthLike() {
+	if account == nil || !account.IsOpenAI() || !account.IsOpenAIOAuthLike() || account.IsOpenAISIWC() {
 		return body, nil
 	}
 	next, changed, err := normalizeCodexAdditionalToolsIDsBody(body)

@@ -1215,6 +1215,33 @@ func (s *AccountTestService) buildAntigravityAPIKeyModelsRequest(ctx context.Con
 
 func (s *AccountTestService) buildOpenAIUpstreamModelsRequest(ctx context.Context, account *Account) (*http.Request, error) {
 	if account.IsOpenAIOAuth() {
+		credentialAccount, err := resolveCredentialAccount(ctx, s.accountRepo, account)
+		if err != nil {
+			return nil, newUpstreamModelSyncConfigError("Failed to resolve OpenAI account credentials", err)
+		}
+		if credentialAccount.IsOpenAISIWC() {
+			baseURL := credentialAccount.GetOpenAISIWCBaseURL()
+			if strings.TrimSpace(baseURL) == "" {
+				baseURL = "https://api.openai.com"
+			}
+			normalizedBaseURL, validateErr := s.validateUpstreamBaseURL(baseURL)
+			if validateErr != nil {
+				return nil, newUpstreamModelSyncConfigError("Invalid OpenAI SIWC base URL", validateErr)
+			}
+			token := strings.TrimSpace(credentialAccount.GetOpenAIAccessToken())
+			if token == "" {
+				return nil, newUpstreamModelSyncConfigError("No OpenAI SIWC access token is available", nil)
+			}
+			req, requestErr := http.NewRequestWithContext(ctx, http.MethodGet, buildOpenAIModelsURL(normalizedBaseURL), nil)
+			if requestErr != nil {
+				return nil, newUpstreamModelSyncConfigError("Invalid OpenAI SIWC model list URL", requestErr)
+			}
+			req.Header.Set("Accept", "application/json")
+			req.Header.Set("Authorization", "Bearer "+token)
+			ApplyOpenAISIWCHeaders(req.Header)
+			credentialAccount.ApplyHeaderOverrides(withoutHeaderOverrideRequestScope(req.Context()), req.Header)
+			return req, nil
+		}
 		return s.buildOpenAIOAuthUpstreamModelsRequest(ctx, account)
 	}
 	return buildOpenAIAPIKeyModelsRequest(ctx, account, s.validateUpstreamBaseURL)

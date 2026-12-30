@@ -1877,6 +1877,31 @@ func (s *OpenAIGatewayService) FetchCodexModelsManifest(ctx context.Context, acc
 	if err != nil {
 		return nil, infraerrors.Newf(http.StatusInternalServerError, "OPENAI_CODEX_MODELS_CREDENTIALS_FAILED", "resolve credential account: %v", err)
 	}
+	if credAccount.IsOpenAISIWC() {
+		baseURL := credAccount.GetOpenAISIWCBaseURL()
+		if baseURL == "" {
+			baseURL = "https://api.openai.com"
+		}
+		normalizedBaseURL, validateErr := s.validateUpstreamBaseURL(baseURL)
+		if validateErr != nil {
+			return nil, infraerrors.Newf(http.StatusBadGateway, "OPENAI_CODEX_MODELS_UPSTREAM_INVALID", "invalid SIWC models upstream base URL: %v", validateErr)
+		}
+		authToken := strings.TrimSpace(credAccount.GetOpenAIAccessToken())
+		if authToken == "" {
+			return nil, infraerrors.New(http.StatusBadGateway, "OPENAI_CODEX_MODELS_TOKEN_MISSING", "account has no SIWC access token")
+		}
+		headers := make(http.Header)
+		headers.Set("Authorization", "Bearer "+authToken)
+		headers.Set("Accept", "application/json")
+		ApplyOpenAISIWCHeaders(headers)
+		credAccount.ApplyHeaderOverrides(ctx, headers)
+		request := openAIModelsRequest{
+			url: buildOpenAIModelsURL(normalizedBaseURL), headers: headers, proxyURL: resolveAccountProxyURL(credAccount),
+			accountID: account.ID, credentialAccountID: credAccount.ID, credentialAccount: credAccount,
+			accountConcurrency: account.Concurrency, useAPIKeyUpstream: true, standardModelsList: false,
+		}
+		return s.fetchCachedOpenAIModels(ctx, request, s.fetchCodexModelsManifestUpstreamForRequest(request), ifNoneMatch)
+	}
 
 	clientVersion = strings.TrimSpace(clientVersion)
 	if clientVersion == "" {

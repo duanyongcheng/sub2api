@@ -130,6 +130,7 @@ const GrokMediaEligibleExtraKey = "grok_media_eligible"
 
 const (
 	OpenAIAuthModePersonalAccessToken = "personalAccessToken"
+	OpenAIAuthModeSIWC                = "siwc"
 	openAIAuthModeCredentialKey       = "auth_mode"
 	openAIAuthModeLegacyCredentialKey = "openai_auth_mode"
 )
@@ -1631,6 +1632,10 @@ func (a *Account) IsOpenAIOAuth() bool {
 	return a.IsOpenAI() && a.Type == AccountTypeOAuth
 }
 
+func (a *Account) IsOpenAISIWC() bool {
+	return a != nil && a.IsOpenAIOAuth() && strings.EqualFold(strings.TrimSpace(a.GetCredential(openAIAuthModeCredentialKey)), OpenAIAuthModeSIWC)
+}
+
 // IsOpenAIOAuthLike reports OpenAI credentials that use the ChatGPT/Codex
 // inference protocol. Setup tokens share that forwarding contract but do not
 // participate in the refreshable OAuth credential lifecycle.
@@ -1641,7 +1646,7 @@ func (a *Account) IsOpenAIOAuthLike() bool {
 // UsesOpenAICodexProtocol preserves legacy OpenAI gateway OAuth routing for
 // accounts whose platform is implicit, while adding OpenAI SetupToken.
 func (a *Account) UsesOpenAICodexProtocol() bool {
-	return a != nil && (a.Type == AccountTypeOAuth || a.IsOpenAIOAuthLike())
+	return a != nil && !a.IsOpenAISIWC() && (a.Type == AccountTypeOAuth || a.IsOpenAIOAuthLike())
 }
 
 func (a *Account) IsOpenAIChatGPTSubscription() bool {
@@ -1697,6 +1702,16 @@ func (a *Account) GetOpenAIBaseURL() string {
 		return ""
 	}
 	return "https://api.openai.com"
+}
+
+// GetOpenAISIWCBaseURL returns the optional direct OpenAI base URL for SIWC
+// accounts. Ordinary Codex OAuth accounts keep the legacy GetOpenAIBaseURL
+// behavior and therefore never consume this credential field.
+func (a *Account) GetOpenAISIWCBaseURL() string {
+	if a == nil || !a.IsOpenAISIWC() {
+		return ""
+	}
+	return strings.TrimSpace(a.GetCredential("base_url"))
 }
 
 // GetAccountMode 返回国产供应商账号的接入模式（payg / coding）；非国产供应商或未设置时
@@ -2092,6 +2107,9 @@ func (a *Account) SupportsOpenAIEndpointCapability(capability OpenAIEndpointCapa
 	if a == nil {
 		return false
 	}
+	if a.IsOpenAISIWC() && (capability == OpenAIEndpointCapabilityLive || capability == OpenAIEndpointCapabilityCodexVideoRead) {
+		return false
+	}
 	if capability == OpenAIEndpointCapabilitySeedance {
 		configured, _ := a.openAIEndpointCapabilitySet()
 		return configured["seedance"] && a.Platform == PlatformOpenAI && a.Type == AccountTypeAPIKey &&
@@ -2123,11 +2141,13 @@ func (a *Account) SupportsOpenAIEndpointCapability(capability OpenAIEndpointCapa
 	case OpenAIEndpointCapabilityLive:
 		return a.Platform == PlatformOpenAI &&
 			a.Type == AccountTypeOAuth &&
+			!a.IsOpenAISIWC() &&
 			!a.IsOpenAIPersonalAccessToken() &&
 			!a.IsOpenAIAgentIdentity()
 	case OpenAIEndpointCapabilityCodexVideoRead:
 		if a.Platform != PlatformOpenAI ||
 			a.Type != AccountTypeOAuth ||
+			a.IsOpenAISIWC() ||
 			a.IsOpenAIPersonalAccessToken() ||
 			a.IsOpenAIAgentIdentity() ||
 			a.IsOpenAIPassthroughEnabled() ||
@@ -2155,7 +2175,7 @@ func (a *Account) SupportsOpenAIEndpointCapability(capability OpenAIEndpointCapa
 		// chatgpt.com/backend-api/codex/alpha/search，API key 走
 		// {base_url}/v1/alpha/search（见 openAIAlphaSearchURL），两类账号
 		// 都可承接独立搜索请求。上游不支持该端点时由转发层 failover 兜底。
-		if a.Type != AccountTypeOAuth && a.Type != AccountTypeAPIKey {
+		if a.IsOpenAISIWC() || (a.Type != AccountTypeOAuth && a.Type != AccountTypeAPIKey) {
 			return false
 		}
 	case OpenAIEndpointCapabilityEmbeddings:
@@ -2646,7 +2666,7 @@ func webSearchEmulationPlatformEnabled(platform string) bool {
 // 字段：accounts.extra.codex_cli_only。
 // 字段缺失或类型不正确时，按 false（关闭）处理。
 func (a *Account) IsCodexCLIOnlyEnabled() bool {
-	if a == nil || !a.IsOpenAIOAuth() || a.Extra == nil {
+	if a == nil || !a.IsOpenAIOAuth() || a.IsOpenAISIWC() || a.Extra == nil {
 		return false
 	}
 	enabled, ok := a.Extra["codex_cli_only"].(bool)
@@ -2658,7 +2678,7 @@ func (a *Account) IsCodexCLIOnlyEnabled() bool {
 // Field: accounts.extra.codex_request_compression. Missing or non-boolean
 // values are treated as false.
 func (a *Account) IsCodexRequestCompressionEnabled() bool {
-	if !a.IsOpenAIOAuthLike() || a.Extra == nil {
+	if !a.IsOpenAIOAuthLike() || a.IsOpenAISIWC() || a.Extra == nil {
 		return false
 	}
 	enabled, ok := a.Extra["codex_request_compression"].(bool)

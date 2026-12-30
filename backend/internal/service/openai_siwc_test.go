@@ -1,0 +1,309 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
+)
+
+func TestMergeOpenAIOAuthCredentialsPreservesSIWCForConfigOnlyUpdate(t *testing.T) {
+	existing := map[string]any{
+		"access_token":  "siwc-access",
+		"refresh_token": "siwc-refresh",
+		"auth_mode":     "siwc",
+		"client_id":     "issued-client",
+		"scope":         "openid chatgpt.tokens.use.direct",
+		"device_id":     "device-id",
+	}
+	merged := MergeOpenAIOAuthCredentials(existing, map[string]any{
+		"model_mapping": map[string]any{"gpt": "gpt"},
+	})
+	if merged["auth_mode"] != "siwc" || merged["client_id"] != "issued-client" || merged["scope"] == nil || merged["device_id"] != "device-id" {
+		t.Fatalf("config-only update changed SIWC metadata: %#v", merged)
+	}
+}
+
+func TestApplyOpenAISIWCHeaders(t *testing.T) {
+	headers := make(http.Header)
+	headers.Set("X-Codex-Window-Id", "drop")
+	headers.Set("Originator", "drop")
+	headers.Set("session-id", "session-1")
+	headers.Set("X-Client-Request-Id", "request-1")
+	ApplyOpenAISIWCHeaders(headers)
+	if headers.Get("X-Codex-Window-Id") != "" || headers.Get("Originator") != "" || headers.Get("session_id") != "session-1" || headers.Get("X-Client-Request-Id") != "session-1" {
+		t.Fatalf("unexpected sanitized headers: %v", headers)
+	}
+	if headers.Get("User-Agent") == "" || headers.Get("User-Agent")[:len(openai.SIWCAgentNameHint)] != openai.SIWCAgentNameHint {
+		t.Fatalf("unexpected SIWC user agent: %q", headers.Get("User-Agent"))
+	}
+}
+
+func TestNormalizeOpenAISIWCBody(t *testing.T) {
+	body, err := normalizeOpenAISIWCBody([]byte(`{"model":"gpt","input":[{"type":"configuration_update","reasoning":{"effort":"high"}},{"role":"user","content":"hi"}],"temperature":0.2,"instructions":"  ","background":true}`), false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := gjson.ParseBytes(body)
+	if root.Get("temperature").Exists() || root.Get("instructions").Exists() || !root.Get("stream").Bool() || root.Get("store").Bool() || root.Get("reasoning.effort").String() != "high" || len(root.Get("input").Array()) != 1 || !root.Get("background").Bool() {
+		t.Fatalf("unexpected normalized body: %s", body)
+	}
+}
+
+func TestNormalizeOpenAIResponsesCompatibilitySIWCLeavesNonCreateWebSocketFramesUntouched(t *testing.T) {
+	account := &Account{Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: map[string]any{"auth_mode": OpenAIAuthModeSIWC}}
+	body := []byte(`{"type":"session.update","session":{"tools":[{"type":"function","name":"reserved"}]}}`)
+	normalized, changed, err := normalizeOpenAIResponsesCompatibilityBodyWithOptions(body, account, openAIResponsesCompatibilityOptions{WebSocket: true})
+	require.NoError(t, err)
+	require.False(t, changed)
+	require.Equal(t, string(body), string(normalized))
+}
+
+func TestBuildOpenAIWSCreatePayloadPreservesJSONNumbersForSIWC(t *testing.T) {
+	svc := &OpenAIGatewayService{}
+	account := &Account{Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: map[string]any{"auth_mode": OpenAIAuthModeSIWC}}
+	payload := svc.buildOpenAIWSCreatePayload(map[string]any{
+		"model":    "gpt-5.4",
+		"input":    []any{map[string]any{"type": "input_text", "text": "hello"}},
+		"metadata": map[string]any{"large_id": json.Number("9007199254740993")},
+	}, account)
+	require.Equal(t, "response.create", payload["type"])
+	raw, err := json.Marshal(payload)
+	require.NoError(t, err)
+	require.Equal(t, "9007199254740993", gjson.GetBytes(raw, "metadata.large_id").String())
+}
+
+type siwcUpdateAccountRepo struct {
+	AccountRepository
+	account *Account
+	shadows []*Account
+}
+
+func (r *siwcUpdateAccountRepo) GetByID(context.Context, int64) (*Account, error) {
+	return r.account, nil
+}
+
+func (r *siwcUpdateAccountRepo) Update(_ context.Context, account *Account) error {
+	r.account = account
+	return nil
+}
+
+func (r *siwcUpdateAccountRepo) ListShadowsByParent(context.Context, int64) ([]*Account, error) {
+	return r.shadows, nil
+}
+
+func TestAdminServiceUpdateAccountPreservesSIWCOnConfigOnlyEdit(t *testing.T) {
+	repo := &siwcUpdateAccountRepo{account: &Account{
+		ID:       7,
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeOAuth,
+		Credentials: map[string]any{
+			"access_token":  "access",
+			"refresh_token": "refresh",
+			"auth_mode":     OpenAIAuthModeSIWC,
+			"client_id":     "issued-client",
+			"scope":         openai.SIWCScope,
+			"device_id":     "device-1",
+		},
+	}}
+
+	updated, err := (&adminServiceImpl{accountRepo: repo}).UpdateAccount(context.Background(), 7, &UpdateAccountInput{
+		Credentials: map[string]any{"model_mapping": map[string]any{"gpt-5": "gpt-5-mini"}},
+	})
+	require.NoError(t, err)
+	require.Equal(t, OpenAIAuthModeSIWC, updated.Credentials["auth_mode"])
+	require.Equal(t, "issued-client", updated.Credentials["client_id"])
+	require.Equal(t, openai.SIWCScope, updated.Credentials["scope"])
+	require.Equal(t, "device-1", updated.Credentials["device_id"])
+	require.Equal(t, "gpt-5-mini", gjson.GetBytes(marshalSIWCTest(t, updated.Credentials), "model_mapping.gpt-5").String())
+}
+
+func TestAdminServiceUpdateAccountDeletesSIWCModelMappingOnFullObjectEdit(t *testing.T) {
+	repo := &siwcUpdateAccountRepo{account: &Account{
+		ID: 8, Platform: PlatformOpenAI, Type: AccountTypeOAuth,
+		Credentials: map[string]any{
+			"access_token":  "access",
+			"refresh_token": "refresh",
+			"auth_mode":     OpenAIAuthModeSIWC,
+			"client_id":     "issued-client",
+			"scope":         openai.SIWCScope,
+			"device_id":     "device-1",
+			"model_mapping": map[string]any{"gpt-5": "gpt-5-mini"},
+		},
+	}}
+	updated, err := (&adminServiceImpl{accountRepo: repo}).UpdateAccount(context.Background(), 8, &UpdateAccountInput{
+		Credentials: map[string]any{"header_overrides": map[string]any{"x-test": "value"}},
+	})
+	require.NoError(t, err)
+	require.NotContains(t, updated.Credentials, "model_mapping")
+	require.Equal(t, OpenAIAuthModeSIWC, updated.Credentials["auth_mode"])
+	require.Equal(t, "issued-client", updated.Credentials["client_id"])
+}
+
+func TestAdminServiceUpdateAccountRejectsSIWCSparkShadowConflict(t *testing.T) {
+	repo := &siwcUpdateAccountRepo{
+		account: &Account{
+			ID:       7,
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeOAuth,
+			Credentials: map[string]any{
+				"access_token":  "access",
+				"refresh_token": "refresh",
+				"client_id":     openai.ClientID,
+			},
+		},
+		shadows: []*Account{{ID: 8, ParentAccountID: siwcInt64Ptr(7), QuotaDimension: QuotaDimensionSpark}},
+	}
+
+	_, err := (&adminServiceImpl{accountRepo: repo}).UpdateAccount(context.Background(), 7, &UpdateAccountInput{
+		Credentials: map[string]any{
+			"access_token": "siwc-access",
+			"auth_mode":    OpenAIAuthModeSIWC,
+			"client_id":    "issued-client",
+		},
+	})
+	require.Error(t, err)
+	require.Equal(t, http.StatusBadRequest, int(infraerrors.Code(err)))
+	require.Equal(t, "OPENAI_SIWC_SPARK_SHADOW_CONFLICT", infraerrors.Reason(err))
+}
+
+func TestBuildUpstreamRequestOpenAIPassthroughForSIWC(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(nil))
+	c.Request.Header.Set("X-Codex-Trace", "remove")
+	c.Request.Header.Set("Originator", "remove")
+	c.Request.Header.Set("session_id", "session-1")
+
+	svc := &OpenAIGatewayService{cfg: &config.Config{}}
+	account := &Account{
+		ID:       9,
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeOAuth,
+		Credentials: map[string]any{
+			"auth_mode":    OpenAIAuthModeSIWC,
+			"access_token": "access-token",
+		},
+	}
+	body := []byte(`{"model":"gpt-5.4","stream":false,"store":true,"temperature":0.4,"max_completion_tokens":10,"instructions":"   ","input":[{"type":"configuration_update","reasoning":{"effort":"high"}},{"role":"user","content":"hello"}]}`)
+	req, err := svc.buildUpstreamRequestOpenAIPassthrough(context.Background(), c, account, body, "access-token")
+	require.NoError(t, err)
+	require.Equal(t, "https://api.openai.com/v1/responses", req.URL.String())
+	require.Equal(t, "application/json", req.Header.Get("Content-Type"))
+	require.Equal(t, "text/event-stream", req.Header.Get("Accept"))
+	require.NotEqual(t, "session-1", req.Header.Get("X-Client-Request-Id"))
+	require.Equal(t, req.Header.Get("session_id"), req.Header.Get("X-Client-Request-Id"))
+	require.Empty(t, req.Header.Get("X-Codex-Trace"))
+	require.Empty(t, req.Header.Get("Originator"))
+	reqBody := readSIWCRequestBody(t, req)
+	require.True(t, gjson.GetBytes(reqBody, "stream").Bool())
+	require.False(t, gjson.GetBytes(reqBody, "store").Bool())
+	require.Equal(t, "high", gjson.GetBytes(reqBody, "reasoning.effort").String())
+	require.False(t, gjson.GetBytes(reqBody, `input.#(type=="configuration_update")`).Exists())
+}
+
+func TestOpenAIGatewayForwardSIWCNonStreamingCollectsJSON(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"gpt-5.4","stream":false,"input":"hello"}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	upstream := &httpUpstreamRecorder{resp: &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(`{"id":"resp-siwc","object":"response","model":"gpt-5.4","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}`)),
+	}}
+	svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream}
+	account := &Account{
+		ID: 12, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Concurrency: 1,
+		Credentials: map[string]any{"auth_mode": OpenAIAuthModeSIWC, "access_token": "siwc-token"},
+		Status:      StatusActive, Schedulable: true,
+	}
+
+	result, err := svc.Forward(context.Background(), c, account, []byte(`{"model":"gpt-5.4","stream":false,"input":"hello"}`))
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.False(t, result.Stream)
+	require.Equal(t, "application/json", recorder.Header().Get("Content-Type"))
+	require.Contains(t, recorder.Body.String(), `"id":"resp-siwc"`)
+	require.NotContains(t, recorder.Body.String(), "data:")
+}
+
+func TestBuildUpstreamRequestSIWCIsolatesSessionByAPIKeyID(t *testing.T) {
+	account := &Account{ID: 13, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: map[string]any{"auth_mode": OpenAIAuthModeSIWC}}
+	svc := &OpenAIGatewayService{cfg: &config.Config{}}
+	body := []byte(`{"model":"gpt-5.4","prompt_cache_key":"tenant-session"}`)
+	build := func(apiKeyID int64) string {
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(string(body)))
+		c.Request.Header.Set("session_id", "tenant-session")
+		c.Set("api_key", &APIKey{ID: apiKeyID})
+		req, err := svc.buildUpstreamRequest(context.Background(), c, account, body, "token", false, "tenant-session", false)
+		require.NoError(t, err)
+		return req.Header.Get("session_id")
+	}
+	first := build(101)
+	second := build(202)
+	require.NotEmpty(t, first)
+	require.NotEmpty(t, second)
+	require.NotEqual(t, first, second)
+}
+
+func TestOpenAIIQDetectionProberSIWC(t *testing.T) {
+	upstream := &httpUpstreamRecorder{resp: &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body: io.NopCloser(strings.NewReader("data: {\"type\":\"response.output_text.delta\",\"delta\":\"answer\"}\n\n" +
+			"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp-siwc\",\"model\":\"gpt-5.4\",\"usage\":{\"input_tokens\":3,\"output_tokens\":2}}}\n\n")),
+	}}
+	prober := NewOpenAIIQDetectionProber(nil, nil, upstream, &config.Config{}, nil, nil, nil)
+	account := &Account{
+		ID:          11,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeOAuth,
+		Concurrency: 1,
+		Credentials: map[string]any{"auth_mode": OpenAIAuthModeSIWC, "access_token": "siwc-token"},
+	}
+
+	result, err := prober.ProbeAccount(context.Background(), account, "gpt-5.4", "medium", "solve this")
+	require.NoError(t, err)
+	require.Equal(t, "openai_siwc", result.Protocol)
+	require.Equal(t, "answer", result.AnswerText)
+	require.Equal(t, "https://api.openai.com/v1/responses", upstream.lastReq.URL.String())
+	require.Equal(t, "Bearer siwc-token", upstream.lastReq.Header.Get("Authorization"))
+	require.Equal(t, "text/event-stream", upstream.lastReq.Header.Get("Accept"))
+	require.Contains(t, upstream.lastReq.Header.Get("User-Agent"), "Sub2API (")
+	require.Empty(t, upstream.lastReq.Header.Get("Originator"))
+	require.True(t, gjson.GetBytes(upstream.lastBody, "stream").Bool())
+	require.False(t, gjson.GetBytes(upstream.lastBody, "store").Bool())
+}
+
+func siwcInt64Ptr(value int64) *int64 { return &value }
+
+func marshalSIWCTest(t *testing.T, value any) []byte {
+	t.Helper()
+	payload, err := json.Marshal(value)
+	require.NoError(t, err)
+	return payload
+}
+
+func readSIWCRequestBody(t *testing.T, req *http.Request) []byte {
+	t.Helper()
+	body, err := io.ReadAll(req.Body)
+	require.NoError(t, err)
+	req.Body = io.NopCloser(bytes.NewReader(body))
+	return body
+}

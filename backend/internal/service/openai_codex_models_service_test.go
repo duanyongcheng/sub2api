@@ -22,6 +22,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 	"golang.org/x/net/http2"
 )
 
@@ -1974,6 +1975,27 @@ func newCodexModelsTestAccount() *Account {
 			"chatgpt_account_id": "acc-123",
 		},
 	}
+}
+
+func TestFetchCodexModelsManifestSIWCConvertsPublicModelsList(t *testing.T) {
+	upstream := &httpUpstreamRecorder{resp: &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(`{"object":"list","data":[{"id":"gpt-5.4","object":"model"}]} `)),
+	}}
+	service := newCodexModelsAPIKeyTestService(upstream)
+	account := &Account{
+		ID: 91, Platform: PlatformOpenAI, Type: AccountTypeOAuth,
+		Credentials: map[string]any{
+			"auth_mode":    OpenAIAuthModeSIWC,
+			"access_token": "siwc-token",
+			"base_url":     "https://upstream.example",
+		},
+	}
+	manifest, err := service.FetchCodexModelsManifest(context.Background(), account, "", "")
+	require.NoError(t, err)
+	require.Equal(t, "gpt-5.4", gjson.GetBytes(manifest.Body, "models.0.slug").String())
+	require.False(t, gjson.GetBytes(manifest.Body, "data").Exists())
 }
 
 func TestFetchCodexModelsManifestPassthrough(t *testing.T) {

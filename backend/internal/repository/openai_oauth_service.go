@@ -16,11 +16,12 @@ import (
 
 // NewOpenAIOAuthClient creates a new OpenAI OAuth client
 func NewOpenAIOAuthClient() service.OpenAIOAuthClient {
-	return &openaiOAuthService{tokenURL: openai.TokenURL}
+	return &openaiOAuthService{tokenURL: openai.TokenURL, siwcTokenURL: openai.SIWCTokenURL}
 }
 
 type openaiOAuthService struct {
-	tokenURL string
+	tokenURL     string
+	siwcTokenURL string
 }
 
 func (s *openaiOAuthService) ExchangeCode(ctx context.Context, code, codeVerifier, redirectURI, proxyURL, clientID string) (*openai.TokenResponse, error) {

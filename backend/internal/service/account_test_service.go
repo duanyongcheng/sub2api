@@ -895,7 +895,7 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 		if imagePrompt == "" {
 			imagePrompt = defaultOpenAIImageTestPrompt
 		}
-		if account.Type == "apikey" {
+		if account.Type == "apikey" || account.IsOpenAISIWC() {
 			return s.testOpenAIImageAPIKey(c, ctx, account, testModelID, imagePrompt)
 		}
 		return s.testOpenAIImageOAuth(c, ctx, account, testModelID, imagePrompt)
@@ -925,8 +925,21 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 			return s.sendErrorAndEnd(c, "No access token available")
 		}
 
-		// OAuth uses ChatGPT internal API
-		apiURL = chatgptCodexAPIURL
+		if credentialAccount.IsOpenAISIWC() {
+			baseURL := credentialAccount.GetOpenAISIWCBaseURL()
+			if baseURL == "" {
+				apiURL = "https://api.openai.com/v1/responses"
+			} else {
+				normalizedBaseURL, baseErr := s.validateUpstreamBaseURL(baseURL)
+				if baseErr != nil {
+					return s.sendErrorAndEnd(c, fmt.Sprintf("Invalid base URL: %s", baseErr.Error()))
+				}
+				apiURL = buildOpenAIResponsesURLForPlatform(credentialAccount.Platform, normalizedBaseURL)
+			}
+		} else {
+			// OAuth uses ChatGPT internal API
+			apiURL = chatgptCodexAPIURL
+		}
 	} else if credentialAccount.Type == "apikey" {
 		// API Key - use Platform API
 		authToken = credentialAccount.GetOpenAIProtocolAPIKey()
@@ -971,6 +984,13 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 		delete(payload, "instructions")
 	}
 	payloadBytes, _ := json.Marshal(payload)
+	if credentialAccount.IsOpenAISIWC() {
+		normalizedPayload, normalizeErr := normalizeOpenAISIWCBody(payloadBytes, false, false)
+		if normalizeErr != nil {
+			return s.sendErrorAndEnd(c, fmt.Sprintf("Failed to normalize SIWC request: %s", normalizeErr.Error()))
+		}
+		payloadBytes = normalizedPayload
+	}
 
 	// Send test_start event once. A task-invalid Agent Identity response may
 	// restart this probe after registering a replacement task.
@@ -1005,20 +1025,23 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 
 	// Set OAuth-specific headers for ChatGPT internal API
 	if isOAuth {
-		req.Host = "chatgpt.com"
-		req.Header.Set("accept", "text/event-stream")
-		req.Header.Set("OpenAI-Beta", "responses=experimental")
-		canonical := resolveCodexOutboundIdentity("")
-		req.Header.Set("Originator", canonical.originator)
-		if customUA := strings.TrimSpace(credentialAccount.GetOpenAIUserAgent()); customUA != "" {
-			req.Header.Set("User-Agent", customUA)
+		if credentialAccount.IsOpenAISIWC() {
+			req.Header.Set("accept", "text/event-stream")
+			ApplyOpenAISIWCHeaders(req.Header)
 		} else {
-			req.Header.Set("User-Agent", canonical.userAgent)
+			req.Host = "chatgpt.com"
+			req.Header.Set("accept", "text/event-stream")
+			req.Header.Set("OpenAI-Beta", "responses=experimental")
+			canonical := resolveCodexOutboundIdentity("")
+			req.Header.Set("Originator", canonical.originator)
+			if customUA := strings.TrimSpace(credentialAccount.GetOpenAIUserAgent()); customUA != "" {
+				req.Header.Set("User-Agent", customUA)
+			} else {
+				req.Header.Set("User-Agent", canonical.userAgent)
+			}
+			setOpenAIChatGPTAccountHeaders(req.Header, credentialAccount)
+			enforceCodexIdentityHeadersWithUA(req.Header, credentialAccount.GetOpenAIUserAgent())
 		}
-		setOpenAIChatGPTAccountHeaders(req.Header, credentialAccount)
-		// 与真实转发一致：账号级自定义 UA 同样作为管理员显式配置传入，否则测试用的身份
-		// 与该账号真实出站的身份不是同一个（issue #3901 的配对不变式由收口保证）。
-		enforceCodexIdentityHeadersWithUA(req.Header, credentialAccount.GetOpenAIUserAgent())
 	}
 
 	// 账号级请求头覆写：测试请求与真实转发保持一致的最终头
@@ -2279,6 +2302,20 @@ func (s *AccountTestService) testOpenAICompactConnection(c *gin.Context, account
 	isOAuth := false
 
 	switch {
+	case credentialAccount.IsOpenAISIWC():
+		authToken = credentialAccount.GetOpenAIAccessToken()
+		if authToken == "" {
+			return s.sendErrorAndEnd(c, "No access token available")
+		}
+		baseURL := credentialAccount.GetOpenAISIWCBaseURL()
+		if baseURL == "" {
+			baseURL = "https://api.openai.com"
+		}
+		normalizedBaseURL, baseErr := s.validateUpstreamBaseURL(baseURL)
+		if baseErr != nil {
+			return s.sendErrorAndEnd(c, fmt.Sprintf("Invalid base URL: %s", baseErr.Error()))
+		}
+		apiURL = buildOpenAIResponsesURLForPlatform(credentialAccount.Platform, normalizedBaseURL)
 	case credentialAccount.IsOAuth():
 		isOAuth = true
 		if !credentialAccount.IsOpenAIAgentIdentity() {
@@ -2294,6 +2331,9 @@ func (s *AccountTestService) testOpenAICompactConnection(c *gin.Context, account
 			return s.sendErrorAndEnd(c, "No API key available")
 		}
 		baseURL := account.GetOpenAIBaseURL()
+		if account.IsOpenAISIWC() {
+			baseURL = account.GetOpenAISIWCBaseURL()
+		}
 		if baseURL == "" {
 			baseURL = "https://api.openai.com"
 		}
@@ -2313,10 +2353,17 @@ func (s *AccountTestService) testOpenAICompactConnection(c *gin.Context, account
 	c.Writer.Flush()
 
 	// 原生 v2 走普通 /responses 线：OAuth 与真实转发一致做上游模型归一化。
-	if isOAuth {
+	if isOAuth || credentialAccount.IsOpenAISIWC() {
 		testModelID = normalizeOpenAIModelForUpstream(credentialAccount, testModelID)
 	}
-	payloadBytes, _ := json.Marshal(createOpenAICompactProbePayload(testModelID, isOAuth))
+	payloadBytes, _ := json.Marshal(createOpenAICompactProbePayload(testModelID, isOAuth || credentialAccount.IsOpenAISIWC()))
+	if credentialAccount.IsOpenAISIWC() {
+		var normalizeErr error
+		payloadBytes, normalizeErr = normalizeOpenAISIWCBody(payloadBytes, false, false)
+		if normalizeErr != nil {
+			return s.sendErrorAndEnd(c, fmt.Sprintf("Failed to normalize SIWC compact probe: %s", normalizeErr.Error()))
+		}
+	}
 	if !agentIdentityTaskRecoveryWasTried(ctx) {
 		s.sendEvent(c, TestEvent{Type: "test_start", Model: testModelID})
 	}
@@ -2344,15 +2391,22 @@ func (s *AccountTestService) testOpenAICompactConnection(c *gin.Context, account
 	} else {
 		req.Header.Set("Authorization", "Bearer "+authToken)
 	}
-	applyOpenAICodexProbeHeaders(req.Header)
+	if credentialAccount.IsOpenAISIWC() {
+		ApplyOpenAISIWCHeaders(req.Header)
+	} else {
+		applyOpenAICodexProbeHeaders(req.Header)
+	}
 	if isOAuth {
 		enforceCodexIdentityHeadersWithUA(req.Header, credentialAccount.GetOpenAIUserAgent())
 	}
 	probeSessionID := compactProbeSessionID(account.ID)
 	req.Header.Set("Session_ID", probeSessionID)
 	req.Header.Set("Conversation_ID", probeSessionID)
+	if credentialAccount.IsOpenAISIWC() {
+		ApplyOpenAISIWCHeaders(req.Header)
+	}
 
-	if isOAuth {
+	if isOAuth && !credentialAccount.IsOpenAISIWC() {
 		req.Host = "chatgpt.com"
 		setOpenAIChatGPTAccountHeaders(req.Header, credentialAccount)
 		// 指纹收敛：探测与真实转发走同一个 /responses 端点，身份也必须同构，
@@ -2410,7 +2464,7 @@ func (s *AccountTestService) testOpenAICompactConnection(c *gin.Context, account
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		if resp.StatusCode == http.StatusUnauthorized && s.accountRepo != nil {
+		if resp.StatusCode == http.StatusUnauthorized && s.accountRepo != nil && !credentialAccount.IsOpenAISIWC() {
 			errMsg := fmt.Sprintf("Authentication failed (401): %s", string(body))
 			_ = s.accountRepo.SetError(ctx, account.ID, errMsg)
 		}
@@ -3109,12 +3163,21 @@ func (s *AccountTestService) processOpenAIStream(c *gin.Context, body io.Reader)
 
 // testOpenAIImageAPIKey tests OpenAI image generation using an API Key account.
 func (s *AccountTestService) testOpenAIImageAPIKey(c *gin.Context, ctx context.Context, account *Account, modelID, prompt string) error {
+	if err := validateOpenAIImagesModel(account.GetMappedModel(modelID)); err != nil {
+		return s.sendErrorAndEnd(c, err.Error())
+	}
 	authToken := account.GetOpenAIApiKey()
+	if account.IsOpenAISIWC() {
+		authToken = account.GetOpenAIAccessToken()
+	}
 	if authToken == "" {
-		return s.sendErrorAndEnd(c, "No API key available")
+		return s.sendErrorAndEnd(c, "No OpenAI access token available")
 	}
 
 	baseURL := account.GetOpenAIBaseURL()
+	if account.IsOpenAISIWC() {
+		baseURL = account.GetOpenAISIWCBaseURL()
+	}
 	if baseURL == "" {
 		baseURL = "https://api.openai.com"
 	}
@@ -3151,6 +3214,9 @@ func (s *AccountTestService) testOpenAIImageAPIKey(c *gin.Context, ctx context.C
 	req = req.WithContext(WithHTTPUpstreamProfile(req.Context(), HTTPUpstreamProfileOpenAI))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+authToken)
+	if account.IsOpenAISIWC() {
+		ApplyOpenAISIWCHeaders(req.Header)
+	}
 
 	// 账号级请求头覆写：测试请求与真实转发保持一致的最终头
 	account.ApplyHeaderOverrides(req.Context(), req.Header)
@@ -3260,7 +3326,9 @@ func (s *AccountTestService) testOpenAIImageOAuth(c *gin.Context, ctx context.Co
 		return s.sendErrorAndEnd(c, "Failed to create request")
 	}
 	req = req.WithContext(WithHTTPUpstreamProfile(req.Context(), HTTPUpstreamProfileOpenAI))
-	req.Host = "chatgpt.com"
+	if !credentialAccount.IsOpenAISIWC() {
+		req.Host = "chatgpt.com"
+	}
 	if credentialAccount.IsOpenAIAgentIdentity() {
 		authHeaders, authErr := buildAgentIdentityAuthenticationHeaders(ctx, s.accountRepo, s.agentIdentityWS, &s.agentIdentityTaskMu, credentialAccount)
 		if authErr != nil {
@@ -3276,22 +3344,26 @@ func (s *AccountTestService) testOpenAIImageOAuth(c *gin.Context, ctx context.Co
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
-	req.Header.Set("OpenAI-Beta", "responses=experimental")
+	if !credentialAccount.IsOpenAISIWC() {
+		req.Header.Set("OpenAI-Beta", "responses=experimental")
+	}
 	if direct {
 		req.Header.Del("OpenAI-Beta")
 		req.Header.Set("Accept", "application/json")
 	}
-	canonical := resolveCodexOutboundIdentity("")
-	req.Header.Set("originator", canonical.originator)
-	if customUA := strings.TrimSpace(credentialAccount.GetOpenAIUserAgent()); customUA != "" {
-		req.Header.Set("User-Agent", customUA)
+	if credentialAccount.IsOpenAISIWC() {
+		ApplyOpenAISIWCHeaders(req.Header)
 	} else {
-		req.Header.Set("User-Agent", canonical.userAgent)
+		canonical := resolveCodexOutboundIdentity("")
+		req.Header.Set("originator", canonical.originator)
+		if customUA := strings.TrimSpace(credentialAccount.GetOpenAIUserAgent()); customUA != "" {
+			req.Header.Set("User-Agent", customUA)
+		} else {
+			req.Header.Set("User-Agent", canonical.userAgent)
+		}
+		setOpenAIChatGPTAccountHeaders(req.Header, credentialAccount)
+		enforceCodexIdentityHeadersWithUA(req.Header, credentialAccount.GetOpenAIUserAgent())
 	}
-	setOpenAIChatGPTAccountHeaders(req.Header, credentialAccount)
-	// 与真实转发一致：账号级自定义 UA 同样作为管理员显式配置传入，否则测试用的身份
-	// 与该账号真实出站的身份不是同一个（issue #3901 的配对不变式由收口保证）。
-	enforceCodexIdentityHeadersWithUA(req.Header, credentialAccount.GetOpenAIUserAgent())
 
 	proxyURL := ""
 	if account.ProxyID != nil && account.Proxy != nil {

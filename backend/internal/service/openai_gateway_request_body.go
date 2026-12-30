@@ -1946,6 +1946,26 @@ func normalizeOpenAIResponsesCompatibilityBodyWithOptions(body []byte, account *
 	if account == nil || !account.IsOpenAI() {
 		return body, false, nil
 	}
+	if account.IsOpenAISIWC() {
+		if opts.WebSocket {
+			eventType := strings.TrimSpace(gjson.GetBytes(body, "type").String())
+			if eventType != "" && eventType != "response.create" {
+				return body, false, nil
+			}
+			if eventType == "" {
+				var err error
+				body, err = sjson.SetBytes(body, "type", "response.create")
+				if err != nil {
+					return body, false, err
+				}
+			}
+		}
+		normalized, err := normalizeOpenAISIWCBody(body, opts.Compact, opts.WebSocket)
+		if err != nil {
+			return body, false, err
+		}
+		return normalized, !bytes.Equal(normalized, body), nil
+	}
 	normalized := body
 	changed := false
 	if account.IsOpenAIOAuthLike() {

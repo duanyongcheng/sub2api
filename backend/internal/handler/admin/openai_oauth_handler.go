@@ -2,6 +2,8 @@ package admin
 
 import (
 	"context"
+	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -108,6 +111,7 @@ func NewOpenAIOAuthHandler(
 type OpenAIGenerateAuthURLRequest struct {
 	ProxyID     *int64 `json:"proxy_id"`
 	RedirectURI string `json:"redirect_uri"`
+	Flow        string `json:"flow"`
 }
 
 // GenerateAuthURL generates OpenAI OAuth authorization URL
@@ -115,16 +119,14 @@ type OpenAIGenerateAuthURLRequest struct {
 func (h *OpenAIOAuthHandler) GenerateAuthURL(c *gin.Context) {
 	var req OpenAIGenerateAuthURLRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		// Allow empty body
-		req = OpenAIGenerateAuthURLRequest{}
+		if !errors.Is(err, io.EOF) {
+			response.ErrorFrom(c, infraerrors.BadRequest("OPENAI_OAUTH_INVALID_REQUEST", "invalid JSON request body"))
+			return
+		}
 	}
 
-	result, err := h.openaiOAuthService.GenerateAuthURL(
-		c.Request.Context(),
-		req.ProxyID,
-		req.RedirectURI,
-		oauthPlatformFromPath(c),
-	)
+	flow := strings.TrimSpace(req.Flow)
+	result, err := h.openaiOAuthService.GenerateAuthURLWithFlow(c.Request.Context(), req.ProxyID, req.RedirectURI, oauthPlatformFromPath(c), flow)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -137,9 +139,10 @@ func (h *OpenAIOAuthHandler) GenerateAuthURL(c *gin.Context) {
 type OpenAIExchangeCodeRequest struct {
 	SessionID   string `json:"session_id" binding:"required"`
 	Code        string `json:"code" binding:"required"`
-	State       string `json:"state" binding:"required"`
+	State       string `json:"state"`
 	RedirectURI string `json:"redirect_uri"`
 	ProxyID     *int64 `json:"proxy_id"`
+	ClientID    string `json:"client_id"`
 }
 
 // ExchangeCode exchanges OpenAI authorization code for tokens
@@ -157,6 +160,7 @@ func (h *OpenAIOAuthHandler) ExchangeCode(c *gin.Context) {
 		State:       req.State,
 		RedirectURI: req.RedirectURI,
 		ProxyID:     req.ProxyID,
+		ClientID:    req.ClientID,
 	})
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -316,9 +320,10 @@ func (h *OpenAIOAuthHandler) CreateAccountFromOAuth(c *gin.Context) {
 	var req struct {
 		SessionID   string  `json:"session_id" binding:"required"`
 		Code        string  `json:"code" binding:"required"`
-		State       string  `json:"state" binding:"required"`
+		State       string  `json:"state"`
 		RedirectURI string  `json:"redirect_uri"`
 		ProxyID     *int64  `json:"proxy_id"`
+		ClientID    string  `json:"client_id"`
 		Name        string  `json:"name"`
 		Concurrency int     `json:"concurrency"`
 		Priority    int     `json:"priority"`
@@ -336,6 +341,7 @@ func (h *OpenAIOAuthHandler) CreateAccountFromOAuth(c *gin.Context) {
 		State:       req.State,
 		RedirectURI: req.RedirectURI,
 		ProxyID:     req.ProxyID,
+		ClientID:    req.ClientID,
 	})
 	if err != nil {
 		response.ErrorFrom(c, err)

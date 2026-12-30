@@ -140,6 +140,10 @@ func (h *AccountHandler) importScopedCodexSessions(ctx context.Context, api serv
 			existing, _ = buildCodexAccountIndex(candidates).Find(item.IdentityKeys, item.UserID)
 		}
 		if updateExisting && existing != nil {
+			if transitionErr := validateCodexImportCredentialTransition(existing.Credentials, item); transitionErr != nil {
+				fail(entry.Index, transitionErr)
+				continue
+			}
 			action = "updated"
 			input := &service.UpdateAccountInput{ProxyMode: proxyMode, Credentials: credentials, Extra: extra, ProxyID: req.ProxyID, Concurrency: req.Concurrency, Priority: req.Priority, RateMultiplier: req.RateMultiplier, LoadFactor: req.LoadFactor, ExpiresAt: expires, AutoPauseOnExpired: autoPause}
 			if len(req.GroupIDs) > 0 {
@@ -150,6 +154,9 @@ func (h *AccountHandler) importScopedCodexSessions(ctx context.Context, api serv
 				fresh := buildCodexAccountIndex([]service.Account{*current})
 				if matched, _ := fresh.Find(item.IdentityKeys, item.UserID); matched == nil {
 					return infraerrors.Conflict("SCOPED_CODEX_CHANGED", "账户身份已变更")
+				}
+				if transitionErr := validateCodexImportCredentialTransition(current.Credentials, item); transitionErr != nil {
+					return transitionErr
 				}
 				safe.Credentials = mergeCodexImportCredentials(current.Credentials, credentials, item)
 				safe.Extra = mergeCodexImportMap(current.Extra, extra)

@@ -219,7 +219,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		if normalized {
 			body = normalizedBody
 		}
-		if account.IsOpenAIOAuthLike() {
+		if account.IsOpenAIOAuthLike() && !account.IsOpenAISIWC() {
 			aliasedBody, reverse, aliased, aliasErr := aliasOpenAIOAuthReservedToolNamesBody(body)
 			if aliasErr != nil {
 				return nil, aliasErr
@@ -357,6 +357,16 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 
 	if c != nil {
 		c.Set("openai_passthrough", true)
+	}
+	if account.IsOpenAISIWC() {
+		normalizedBody, normalizeErr := normalizeOpenAISIWCBody(body, isOpenAIResponsesCompactPath(c), false)
+		if normalizeErr != nil {
+			return nil, normalizeErr
+		}
+		body = normalizedBody
+		if isOpenAIResponsesCompactPath(c) {
+			reqStream = false
+		}
 	}
 
 	agentTaskRecoveryTried := false
@@ -563,7 +573,20 @@ func (s *OpenAIGatewayService) buildUpstreamRequestOpenAIPassthrough(
 	targetURL := openaiPlatformAPIURL
 	switch account.Type {
 	case AccountTypeOAuth:
-		targetURL = chatgptCodexURL
+		if account.IsOpenAISIWC() {
+			baseURL := account.GetOpenAISIWCBaseURL()
+			if baseURL == "" {
+				targetURL = "https://api.openai.com/v1/responses"
+			} else {
+				validatedURL, err := s.validateUpstreamBaseURL(baseURL)
+				if err != nil {
+					return nil, err
+				}
+				targetURL = buildOpenAIResponsesURLForPlatform(account.Platform, validatedURL)
+			}
+		} else {
+			targetURL = chatgptCodexURL
+		}
 	case AccountTypeSetupToken:
 		if account.IsOpenAIOAuthLike() {
 			targetURL = chatgptCodexURL
@@ -586,6 +609,13 @@ func (s *OpenAIGatewayService) buildUpstreamRequestOpenAIPassthrough(
 		}
 	}
 	targetURL = appendOpenAIResponsesRequestPathSuffix(targetURL, openAIResponsesRequestPathSuffix(c))
+	if account.IsOpenAISIWC() {
+		normalizedBody, normalizeErr := normalizeOpenAISIWCBody(body, isOpenAIResponsesCompactPath(c), false)
+		if normalizeErr != nil {
+			return nil, normalizeErr
+		}
+		body = normalizedBody
+	}
 
 	// DeepSeek / Kimi / Ollama Cloud 原生 Responses 端点为无状态实现
 	// （见 normalizeDeepSeekResponsesRequestBody）；conversation 显式 400。
@@ -634,6 +664,31 @@ func (s *OpenAIGatewayService) buildUpstreamRequestOpenAIPassthrough(
 		for _, value := range values {
 			req.Header.Add(key, value)
 		}
+	}
+	if account.IsOpenAISIWC() {
+		rawSession := strings.TrimSpace(req.Header.Get("session_id"))
+		if rawSession == "" {
+			rawSession = strings.TrimSpace(req.Header.Get("session-id"))
+		}
+		if rawSession == "" {
+			rawSession = strings.TrimSpace(gjson.GetBytes(body, "prompt_cache_key").String())
+		}
+		req.Header.Del("session-id")
+		if rawSession != "" {
+			req.Header.Set("session_id", isolateOpenAIUpstreamSessionID(getAPIKeyIDFromContext(c), codexAccountIdentitySource(c, account), rawSession))
+		}
+		ApplyOpenAISIWCHeaders(req.Header)
+		account.ApplyHeaderOverrides(req.Context(), req.Header)
+		req.Header.Del("content-type")
+		if !isOpenAIImagesSelfBuiltRequest(ctx) {
+			req.Header.Set("content-type", "application/json")
+		}
+		if isOpenAIResponsesCompactPath(c) {
+			req.Header.Set("accept", "application/json")
+		} else {
+			req.Header.Set("accept", "text/event-stream")
+		}
+		return req, nil
 	}
 
 	// OAuth 透传到 ChatGPT internal API 时补齐必要头。

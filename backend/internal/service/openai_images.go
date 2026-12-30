@@ -756,7 +756,26 @@ func (s *OpenAIGatewayService) ForwardImages(
 	switch account.Type {
 	case AccountTypeAPIKey:
 		return s.forwardOpenAIImagesAPIKey(ctx, c, account, body, parsed, channelMappedModel)
-	case AccountTypeOAuth, AccountTypeSetupToken:
+	case AccountTypeOAuth:
+		credentialAccount, err := resolveCredentialAccount(ctx, s.accountRepo, account)
+		if err != nil {
+			return nil, err
+		}
+		if credentialAccount.IsOpenAISIWC() {
+			requestModel := strings.TrimSpace(parsed.Model)
+			if mapped := strings.TrimSpace(channelMappedModel); mapped != "" {
+				requestModel = mapped
+			}
+			if err := validateOpenAIImagesModel(requestModel); err != nil {
+				return nil, err
+			}
+			if err := validateOpenAIImagesModel(account.GetMappedModel(requestModel)); err != nil {
+				return nil, err
+			}
+			return s.forwardOpenAIImagesAPIKey(ctx, c, account, body, parsed, channelMappedModel)
+		}
+		return s.forwardOpenAIImagesOAuth(ctx, c, account, parsed, channelMappedModel)
+	case AccountTypeSetupToken:
 		return s.forwardOpenAIImagesOAuth(ctx, c, account, parsed, channelMappedModel)
 	default:
 		return nil, fmt.Errorf("unsupported account type: %s", account.Type)
@@ -972,6 +991,9 @@ func (s *OpenAIGatewayService) buildOpenAIImagesRequest(
 		targetURL = openAIImagesEditsURL
 	}
 	baseURL := account.GetOpenAIBaseURL()
+	if account.IsOpenAISIWC() {
+		baseURL = account.GetOpenAISIWCBaseURL()
+	}
 	if baseURL != "" {
 		validatedURL, err := s.validateUpstreamBaseURL(baseURL)
 		if err != nil {
@@ -1005,6 +1027,9 @@ func (s *OpenAIGatewayService) buildOpenAIImagesRequest(
 	customUA := account.GetOpenAIUserAgent()
 	if customUA != "" {
 		req.Header.Set("User-Agent", customUA)
+	}
+	if account.IsOpenAISIWC() {
+		ApplyOpenAISIWCHeaders(req.Header)
 	}
 	if strings.TrimSpace(contentType) != "" {
 		req.Header.Set("Content-Type", contentType)

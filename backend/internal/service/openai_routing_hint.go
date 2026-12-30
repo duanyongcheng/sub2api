@@ -26,7 +26,7 @@ func setOpenAICodexRoutingHint(headers http.Header, account *Account, model stri
 	// through a caller- or account-override-supplied hint. http.Header.Del only
 	// removes the canonical map key; inbound maps can contain raw lowercase keys.
 	deleteOpenAIHeaderEqualFold(headers, openAICodexRoutingHintHeader)
-	if account == nil || !account.IsOpenAIOAuthLike() {
+	if account == nil || !account.IsOpenAIOAuthLike() || account.IsOpenAISIWC() {
 		return
 	}
 
@@ -75,7 +75,7 @@ func setOpenAICodexRoutingHintFromBody(headers http.Header, account *Account, bo
 	if headers == nil {
 		return
 	}
-	if account == nil || !account.IsOpenAIOAuthLike() {
+	if account == nil || !account.IsOpenAIOAuthLike() || account.IsOpenAISIWC() {
 		deleteOpenAIHeaderEqualFold(headers, openAICodexRoutingHintHeader)
 		return
 	}

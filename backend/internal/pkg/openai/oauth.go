@@ -30,6 +30,15 @@ const (
 	// RefreshScopes - scope for token refresh (without offline_access, aligned with CRS project)
 	RefreshScopes = "openid profile email"
 
+	SIWCDynamicClientID  = "dynamic_agent_client"
+	SIWCAgentNameHint    = "Sub2API"
+	SIWCAuthorizeURL     = "https://auth.openai.com/api/accounts/authorize"
+	SIWCTokenURL         = "https://auth.openai.com/api/accounts/oauth/token"
+	SIWCResource         = "https://api.openai.com/v1"
+	SIWCScope            = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"
+	SIWCDirectTokenScope = "chatgpt.tokens.use.direct"
+	SIWCRedirectURI      = "http://127.0.0.1:1455/auth/callback"
+
 	// Session TTL
 	SessionTTL = 30 * time.Minute
 )
@@ -47,6 +56,9 @@ type OAuthSession struct {
 	ProxyURL     string    `json:"proxy_url,omitempty"`
 	RedirectURI  string    `json:"redirect_uri"`
 	CreatedAt    time.Time `json:"created_at"`
+	Flow         string    `json:"flow,omitempty"`
+	Nonce        string    `json:"nonce,omitempty"`
+	DeviceID     string    `json:"device_id,omitempty"`
 }
 
 // SessionStore manages OAuth sessions in memory
@@ -248,6 +260,7 @@ type IDTokenClaims struct {
 	Aud           []string `json:"aud"` // OpenAI returns aud as an array
 	Exp           int64    `json:"exp"`
 	Iat           int64    `json:"iat"`
+	Nonce         string   `json:"nonce,omitempty"`
 
 	// OpenAI specific claims (nested under https://api.openai.com/auth)
 	OpenAIAuth *OpenAIAuthClaims `json:"https://api.openai.com/auth,omitempty"`

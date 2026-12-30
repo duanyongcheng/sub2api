@@ -33,7 +33,20 @@ func (s *OpenAIGatewayService) buildOpenAIResponsesWSURL(account *Account) (stri
 	var targetURL string
 	switch account.Type {
 	case AccountTypeOAuth:
-		targetURL = chatgptCodexURL
+		if account.IsOpenAISIWC() {
+			baseURL := account.GetOpenAISIWCBaseURL()
+			if baseURL == "" {
+				targetURL = "https://api.openai.com/v1/responses"
+			} else {
+				validatedURL, err := s.validateUpstreamBaseURL(baseURL)
+				if err != nil {
+					return "", err
+				}
+				targetURL = buildOpenAIResponsesURLForPlatform(account.Platform, validatedURL)
+			}
+		} else {
+			targetURL = chatgptCodexURL
+		}
 	case AccountTypeSetupToken:
 		if account.IsOpenAIOAuthLike() {
 			targetURL = chatgptCodexURL
@@ -131,11 +144,21 @@ func (s *OpenAIGatewayService) buildOpenAIWSHeaders(
 			headers.Set("conversation_id", isolateOpenAIUpstreamSessionID(apiKeyID, codexAccountIdentitySource(c, account), sessionResolution.ConversationID))
 		}
 	} else {
-		if sessionResolution.SessionID != "" {
-			headers.Set("session_id", sessionResolution.SessionID)
-		}
-		if sessionResolution.ConversationID != "" {
-			headers.Set("conversation_id", sessionResolution.ConversationID)
+		if account != nil && account.IsOpenAISIWC() {
+			apiKeyID := getAPIKeyIDFromContext(c)
+			if sessionResolution.SessionID != "" {
+				headers.Set("session_id", isolateOpenAIUpstreamSessionID(apiKeyID, codexAccountIdentitySource(c, account), sessionResolution.SessionID))
+			}
+			if sessionResolution.ConversationID != "" {
+				headers.Set("conversation_id", isolateOpenAIUpstreamSessionID(apiKeyID, codexAccountIdentitySource(c, account), sessionResolution.ConversationID))
+			}
+		} else {
+			if sessionResolution.SessionID != "" {
+				headers.Set("session_id", sessionResolution.SessionID)
+			}
+			if sessionResolution.ConversationID != "" {
+				headers.Set("conversation_id", sessionResolution.ConversationID)
+			}
 		}
 	}
 	if state := strings.TrimSpace(turnState); state != "" {
@@ -185,6 +208,10 @@ func (s *OpenAIGatewayService) buildOpenAIWSHeaders(
 	// 握手头是连接级的：按连接作用域解析变量（不含 request_id），连接池再按
 	// 上报身份分桶（见 normalizeOpenAIWSHandshakeCompatibility）。
 	account.ApplyHeaderOverrides(withHeaderOverrideConnectionScope(ctx), headers)
+	if account != nil && account.IsOpenAISIWC() {
+		ApplyOpenAISIWCHeaders(headers)
+		account.ApplyHeaderOverrides(withHeaderOverrideConnectionScope(ctx), headers)
+	}
 	setOpenAICodexRoutingHint(headers, account, routingModel, routingServiceTier)
 	logOpenAIRoutingDiagnostics(
 		ctx,
@@ -205,6 +232,19 @@ func (s *OpenAIGatewayService) buildOpenAIWSCreatePayload(reqBody map[string]any
 	payload := make(map[string]any, len(reqBody)+1)
 	for k, v := range reqBody {
 		payload[k] = v
+	}
+	payload["type"] = "response.create"
+	if account != nil && account.IsOpenAISIWC() {
+		if body, err := json.Marshal(payload); err == nil {
+			if normalized, normalizeErr := normalizeOpenAISIWCBody(body, false, true); normalizeErr == nil {
+				var normalizedPayload map[string]any
+				decoder := json.NewDecoder(bytes.NewReader(normalized))
+				decoder.UseNumber()
+				if decoder.Decode(&normalizedPayload) == nil {
+					return normalizedPayload
+				}
+			}
+		}
 	}
 
 	delete(payload, "background")
@@ -284,6 +324,9 @@ func (s *OpenAIGatewayService) isOpenAIWSStoreRecoveryAllowed(account *Account) 
 }
 
 func (s *OpenAIGatewayService) isOpenAIWSStoreDisabledInRequest(reqBody map[string]any, account *Account) bool {
+	if account != nil && account.IsOpenAISIWC() {
+		return true
+	}
 	if account != nil && account.UsesOpenAICodexProtocol() && !s.isOpenAIWSStoreRecoveryAllowed(account) {
 		return true
 	}
@@ -302,6 +345,9 @@ func (s *OpenAIGatewayService) isOpenAIWSStoreDisabledInRequest(reqBody map[stri
 }
 
 func (s *OpenAIGatewayService) isOpenAIWSStoreDisabledInRequestRaw(reqBody []byte, account *Account) bool {
+	if account != nil && account.IsOpenAISIWC() {
+		return true
+	}
 	if account != nil && account.UsesOpenAICodexProtocol() && !s.isOpenAIWSStoreRecoveryAllowed(account) {
 		return true
 	}

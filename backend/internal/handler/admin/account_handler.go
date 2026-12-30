@@ -1657,7 +1657,11 @@ func (h *AccountHandler) ApplyOAuthCredentials(c *gin.Context) {
 	// Re-auth only returns authentication fields. Preserve account configuration
 	// stored alongside them (for example model_mapping), while allowing the new
 	// OAuth values to replace their existing counterparts.
-	req.Credentials = service.MergeCredentials(existing.Credentials, req.Credentials)
+	if existing.Platform == service.PlatformOpenAI && existing.IsOpenAIOAuth() {
+		req.Credentials = service.MergeOpenAIOAuthCredentials(existing.Credentials, req.Credentials)
+	} else {
+		req.Credentials = service.MergeCredentials(existing.Credentials, req.Credentials)
+	}
 	// Drop SSO/password residue; re-auth must leave only OAuth tokens on disk.
 	req.Credentials = service.SanitizeStoredCredentials(existing.Platform, req.Credentials)
 
@@ -3206,6 +3210,10 @@ func (h *AccountHandler) SetPrivacy(c *gin.Context) {
 	}
 	if account.Type != service.AccountTypeOAuth {
 		response.BadRequest(c, "Only OAuth accounts support privacy setting")
+		return
+	}
+	if account.IsOpenAISIWC() {
+		response.Error(c, http.StatusBadRequest, "OPENAI_SIWC_PRIVACY_UNSUPPORTED")
 		return
 	}
 	var mode string

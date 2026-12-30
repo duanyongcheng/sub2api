@@ -756,6 +756,15 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 				"cannot change account type while it has a spark shadow; delete the shadow first")
 		}
 	}
+	if account.Platform == PlatformOpenAI && account.IsOpenAIOAuth() && input.Credentials != nil && strings.EqualFold(strings.TrimSpace(codexCredentialString(input.Credentials, "auth_mode")), OpenAIAuthModeSIWC) {
+		shadows, shadowErr := s.accountRepo.ListShadowsByParent(ctx, id)
+		if shadowErr != nil {
+			return nil, shadowErr
+		}
+		if len(shadows) > 0 {
+			return nil, infraerrors.New(http.StatusBadRequest, "OPENAI_SIWC_SPARK_SHADOW_CONFLICT", "cannot switch an account with a Spark shadow to SIWC")
+		}
+	}
 	wasOveragesEnabled := account.IsOveragesEnabled()
 
 	if input.Name != "" {
@@ -772,7 +781,11 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 	} else if len(input.Credentials) > 0 {
 		// 敏感子键采用"incoming 没提供就保留"的合并语义：前端响应已脱敏，
 		// 全对象 PUT 编辑时不会再带回 token，避免覆盖时清空已有凭证。
-		account.Credentials = MergePreservingSensitiveCreds(account.Credentials, input.Credentials)
+		if account.Platform == PlatformOpenAI && account.IsOpenAIOAuth() {
+			account.Credentials = MergeOpenAIOAuthCredentialsForUpdate(account.Credentials, input.Credentials)
+		} else {
+			account.Credentials = MergePreservingSensitiveCreds(account.Credentials, input.Credentials)
+		}
 		// 校验并规范化请求头覆写配置（header 名小写化、格式检查）
 		if err := NormalizeHeaderOverrideCredentials(account.Credentials); err != nil {
 			return nil, err
@@ -1705,6 +1718,9 @@ func (s *adminServiceImpl) CreateShadow(ctx context.Context, parentID int64, opt
 		return nil, infraerrors.New(http.StatusBadRequest, "SPARK_SHADOW_INVALID_PARENT",
 			"spark shadow requires an OpenAI OAuth parent account")
 	}
+	if parent.IsOpenAISIWC() {
+		return nil, infraerrors.New(http.StatusBadRequest, "OPENAI_SIWC_SPARK_SHADOW_CONFLICT", "SIWC accounts cannot create Spark shadow accounts")
+	}
 	// G6:母账号本身不能是影子,否则会建出二级影子——resolveCredentialAccount 只解一层,
 	// 会解析到无凭据的一级影子,进入坏调度/上游失败。
 	if parent.IsCredentialShadow() {
@@ -2001,7 +2017,7 @@ func (s *adminServiceImpl) EnsureOpenAIPrivacy(ctx context.Context, account *Acc
 	if account.IsCredentialShadow() {
 		return ""
 	}
-	if account.Platform != PlatformOpenAI || account.Type != AccountTypeOAuth {
+	if account.Platform != PlatformOpenAI || account.Type != AccountTypeOAuth || account.IsOpenAISIWC() {
 		return ""
 	}
 	if s.privacyClientFactory == nil {
@@ -2038,7 +2054,7 @@ func (s *adminServiceImpl) ForceOpenAIPrivacy(ctx context.Context, account *Acco
 	if account.IsCredentialShadow() {
 		return ""
 	}
-	if account.Platform != PlatformOpenAI || account.Type != AccountTypeOAuth {
+	if account.Platform != PlatformOpenAI || account.Type != AccountTypeOAuth || account.IsOpenAISIWC() {
 		return ""
 	}
 	if s.privacyClientFactory == nil {

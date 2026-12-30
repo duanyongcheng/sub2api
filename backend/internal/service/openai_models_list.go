@@ -25,6 +25,53 @@ func (s *OpenAIGatewayService) FetchOpenAIModelsList(ctx context.Context, accoun
 	if err != nil {
 		return nil, fmt.Errorf("resolve model list credentials: %w", err)
 	}
+	if credentialAccount.IsOpenAISIWC() {
+		baseURL := credentialAccount.GetOpenAISIWCBaseURL()
+		if baseURL == "" {
+			baseURL = "https://api.openai.com"
+		}
+		normalizedBaseURL, validateErr := s.validateUpstreamBaseURL(baseURL)
+		if validateErr != nil {
+			return nil, fmt.Errorf("validate SIWC model base URL: %w", validateErr)
+		}
+		token := strings.TrimSpace(credentialAccount.GetOpenAIAccessToken())
+		if token == "" {
+			return nil, fmt.Errorf("SIWC account has no access token")
+		}
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, buildOpenAIModelsURL(normalizedBaseURL), nil)
+		if reqErr != nil {
+			return nil, reqErr
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Accept", "application/json")
+		ApplyOpenAISIWCHeaders(req.Header)
+		credentialAccount.ApplyHeaderOverrides(ctx, req.Header)
+		request := openAIModelsRequest{
+			url: req.URL.String(), headers: req.Header, proxyURL: upstreamModelsProxyURL(account), accountID: account.ID,
+			credentialAccountID: credentialAccount.ID, credentialAccount: credentialAccount, accountConcurrency: account.Concurrency,
+			useAPIKeyUpstream: true, standardModelsList: true,
+		}
+		response, fetchErr := s.fetchCachedOpenAIModels(ctx, request, func(fetchCtx context.Context, etag string) (*OpenAIModelsResponse, error) {
+			response, err := s.fetchOpenAIModelsUpstream(fetchCtx, request, etag)
+			if err != nil || response.NotModified {
+				return response, err
+			}
+			body, bodyErr := standardOpenAIModelsBody(response.Body, false)
+			if bodyErr != nil {
+				return nil, invalidOpenAIModelsList(bodyErr)
+			}
+			response.Body = body
+			response.ETag = codexModelsManifestBodyETag(body)
+			return response, nil
+		}, "")
+		if fetchErr != nil {
+			return nil, fetchErr
+		}
+		if response.NotModified {
+			return nil, invalidOpenAIModelsList(fmt.Errorf("upstream returned 304 without a cached catalog"))
+		}
+		return response, nil
+	}
 	if credentialAccount.IsOpenAIOAuth() {
 		clientVersion := CodexCanonicalClientVersion()
 		if s.settingService != nil {

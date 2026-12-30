@@ -177,6 +177,9 @@ func (p *OpenAIIQDetectionProber) ProbeAccount(
 	switch platform {
 	case PlatformOpenAI:
 		if credentialAccount.IsOAuth() {
+			if credentialAccount.IsOpenAISIWC() {
+				return p.probeOpenAISIWC(ctx, account, credentialAccount, mappedModel, normalizedEffort, prompt)
+			}
 			return p.probeCodexOAuth(ctx, account, credentialAccount, mappedModel, normalizedEffort, prompt, false)
 		}
 		if credentialAccount.Type == AccountTypeAPIKey {
