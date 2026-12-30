@@ -535,6 +535,40 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     expect(importCodexSessionMock.mock.calls[0]?.[0]?.extra?.codex_request_compression).toBe(true)
   })
 
+  it('strips Codex-only extras when the imported session JSON is SIWC', async () => {
+    const importWith = async (content: string) => {
+      importCodexSessionMock.mockClear()
+      const wrapper = mountModal()
+      await selectButtonByText(wrapper, 'OpenAI')
+      await wrapper.get('[data-testid="create-codex-request-compression-toggle"]').trigger('click')
+      await wrapper.get('form#create-account-form input[type="text"]').setValue('SIWC import')
+      await wrapper.get('form#create-account-form').trigger('submit.prevent')
+      wrapper.findComponent({ name: 'OAuthAuthorizationFlow' }).vm.$emit('import-codex-session', content)
+      await flushPromises()
+      const extra = importCodexSessionMock.mock.calls[0]?.[0]?.extra
+      wrapper.unmount()
+      return extra
+    }
+
+    const siwcExtra = await importWith(JSON.stringify({
+      auth_mode: 'siwc',
+      client_id: 'issued-client',
+      scope: 'openid chatgpt.tokens.use.direct',
+      access_token: 'at',
+      refresh_token: 'rt'
+    }))
+    expect(siwcExtra ?? {}).not.toHaveProperty('codex_request_compression')
+    expect(siwcExtra ?? {}).not.toHaveProperty('openai_responses_flatten_namespaces')
+
+    const scopeOnlyExtra = await importWith(JSON.stringify({
+      tokens: { access_token: 'at', refresh_token: 'rt', scope: 'chatgpt.tokens.use.direct', client_id: 'issued' }
+    }))
+    expect(scopeOnlyExtra ?? {}).not.toHaveProperty('codex_request_compression')
+
+    const codexExtra = await importWith(JSON.stringify({ tokens: { access_token: 'at', refresh_token: 'rt' } }))
+    expect(codexExtra?.codex_request_compression).toBe(true)
+  })
+
   it('shows and submits Codex video_read bridge override only for OpenAI OAuth accounts', async () => {
     const untouched = await openCodexImportStep()
     await untouched.get('[data-testid="import-codex-session"]').trigger('click')

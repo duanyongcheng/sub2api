@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"log/slog"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
@@ -140,7 +141,12 @@ func (h *AccountHandler) importScopedCodexSessions(ctx context.Context, api serv
 			existing, _ = buildCodexAccountIndex(candidates).Find(item.IdentityKeys, item.UserID)
 		}
 		if updateExisting && existing != nil {
+			if transitionErr := validateCodexImportCredentialTransition(existing.Credentials, item); transitionErr != nil {
+				fail(entry.Index, transitionErr)
+				continue
+			}
 			action = "updated"
+			grantReplaced := false
 			input := &service.UpdateAccountInput{ProxyMode: proxyMode, Credentials: credentials, Extra: extra, ProxyID: req.ProxyID, Concurrency: req.Concurrency, Priority: req.Priority, RateMultiplier: req.RateMultiplier, LoadFactor: req.LoadFactor, ExpiresAt: expires, AutoPauseOnExpired: autoPause}
 			if len(req.GroupIDs) > 0 {
 				input.GroupIDs = &req.GroupIDs
@@ -151,14 +157,28 @@ func (h *AccountHandler) importScopedCodexSessions(ctx context.Context, api serv
 				if matched, _ := fresh.Find(item.IdentityKeys, item.UserID); matched == nil {
 					return infraerrors.Conflict("SCOPED_CODEX_CHANGED", "账户身份已变更")
 				}
+				if transitionErr := validateCodexImportCredentialTransition(current.Credentials, item); transitionErr != nil {
+					return transitionErr
+				}
 				safe.Credentials = mergeCodexImportCredentials(current.Credentials, credentials, item)
 				safe.Extra = mergeCodexImportMap(current.Extra, extra)
+				service.PurgeOpenAIOAuthSwitchExtra(safe.Extra, current.Credentials, safe.Credentials)
+				grantReplaced = oauthGrantReplaced(current.Credentials, safe.Credentials)
 				if item.RefreshToken == "" && codexCredentialString(current.Credentials, "refresh_token") != "" {
 					safe.ExpiresAt = nil
 					safe.AutoPauseOnExpired = nil
 				}
 				return nil
 			})
+			if err == nil && grantReplaced && account != nil {
+				// Same as Re-Auth; covered by the accounts.schedule permission
+				// every scoped Codex import already requires.
+				if cleared, clearErr := h.adminService.ClearAccountError(ctx, account.ID); clearErr != nil {
+					slog.Warn("scoped_codex_import.clear_error_failed", "account_id", account.ID, "err", clearErr)
+				} else if cleared != nil {
+					account = cleared
+				}
+			}
 		} else {
 			concurrency, priority := 3, 50
 			if req.Concurrency != nil {

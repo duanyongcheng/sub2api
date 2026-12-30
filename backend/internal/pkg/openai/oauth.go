@@ -30,6 +30,15 @@ const (
 	// RefreshScopes - scope for token refresh (without offline_access, aligned with CRS project)
 	RefreshScopes = "openid profile email"
 
+	SIWCDynamicClientID  = "dynamic_agent_client"
+	SIWCAgentNameHint    = "Sub2API"
+	SIWCAuthorizeURL     = "https://auth.openai.com/api/accounts/authorize"
+	SIWCTokenURL         = "https://auth.openai.com/api/accounts/oauth/token"
+	SIWCResource         = "https://api.openai.com/v1"
+	SIWCScope            = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"
+	SIWCDirectTokenScope = "chatgpt.tokens.use.direct"
+	SIWCRedirectURI      = "http://127.0.0.1:1455/auth/callback"
+
 	// Session TTL
 	SessionTTL = 30 * time.Minute
 )
@@ -47,6 +56,9 @@ type OAuthSession struct {
 	ProxyURL     string    `json:"proxy_url,omitempty"`
 	RedirectURI  string    `json:"redirect_uri"`
 	CreatedAt    time.Time `json:"created_at"`
+	Flow         string    `json:"flow,omitempty"`
+	Nonce        string    `json:"nonce,omitempty"`
+	DeviceID     string    `json:"device_id,omitempty"`
 }
 
 // SessionStore manages OAuth sessions in memory
@@ -248,9 +260,17 @@ type IDTokenClaims struct {
 	Aud           []string `json:"aud"` // OpenAI returns aud as an array
 	Exp           int64    `json:"exp"`
 	Iat           int64    `json:"iat"`
+	Nonce         string   `json:"nonce,omitempty"`
 
-	// OpenAI specific claims (nested under https://api.openai.com/auth)
-	OpenAIAuth *OpenAIAuthClaims `json:"https://api.openai.com/auth,omitempty"`
+	// OpenAI specific claims (nested under https://api.openai.com/auth and https://api.openai.com/profile)
+	OpenAIAuth    *OpenAIAuthClaims    `json:"https://api.openai.com/auth,omitempty"`
+	OpenAIProfile *OpenAIProfileClaims `json:"https://api.openai.com/profile,omitempty"`
+}
+
+// OpenAIProfileClaims represents the OpenAI specific profile claims
+type OpenAIProfileClaims struct {
+	Email         string `json:"email"`
+	EmailVerified bool   `json:"email_verified"`
 }
 
 // OpenAIAuthClaims represents the OpenAI specific auth claims
@@ -385,8 +405,15 @@ type UserInfo struct {
 
 // GetUserInfo extracts user info from ID Token claims
 func (c *IDTokenClaims) GetUserInfo() *UserInfo {
+	if c == nil {
+		return &UserInfo{}
+	}
+	email := strings.TrimSpace(c.Email)
+	if email == "" && c.OpenAIProfile != nil {
+		email = strings.TrimSpace(c.OpenAIProfile.Email)
+	}
 	info := &UserInfo{
-		Email: c.Email,
+		Email: email,
 	}
 
 	if c.OpenAIAuth != nil {

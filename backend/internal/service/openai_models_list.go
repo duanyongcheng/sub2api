@@ -4,15 +4,147 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 )
+
+// openAISIWCForceRefreshExecutor wraps the regular OpenAI OAuth refresher so an
+// upstream 401 forces exactly one rotation of the rejected token—even when
+// expires_at is missing or still in the future—without rotating a replacement
+// token that another worker already persisted while waiting on the refresh lock.
+type openAISIWCForceRefreshExecutor struct {
+	OAuthRefreshExecutor
+	rejectedToken string
+}
+
+func (e openAISIWCForceRefreshExecutor) NeedsRefresh(account *Account, _ time.Duration) bool {
+	if account == nil || account.IsOpenAIPersonalAccessToken() || strings.TrimSpace(account.GetOpenAIRefreshToken()) == "" {
+		return false
+	}
+	if !e.CanRefresh(account) {
+		return false
+	}
+	if e.rejectedToken == "" {
+		return true
+	}
+	return strings.TrimSpace(account.GetOpenAIAccessToken()) == e.rejectedToken
+}
+
+// resolveOpenAISIWCAccessToken returns the bearer for SIWC probes and model
+// discovery. Like the gateway it goes through OpenAITokenProvider (cache plus
+// pre-expiry refresh), but only when a refresh_token exists: a diagnostic call
+// must not trigger the provider's missing-refresh-token disable path. Any
+// provider failure falls back to the stored static token.
+func resolveOpenAISIWCAccessToken(ctx context.Context, provider *OpenAITokenProvider, account *Account) string {
+	if account == nil {
+		return ""
+	}
+	if provider != nil &&
+		!account.IsOpenAIPersonalAccessToken() &&
+		strings.TrimSpace(account.GetOpenAIRefreshToken()) != "" {
+		if token, err := provider.GetAccessToken(ctx, account); err == nil && strings.TrimSpace(token) != "" {
+			return strings.TrimSpace(token)
+		} else if err != nil {
+			slog.Debug("openai_siwc_token_provider_fallback", "account_id", account.ID, "error", err)
+		}
+	}
+	return strings.TrimSpace(account.GetOpenAIAccessToken())
+}
+
+// forceRefreshOpenAISIWCAccessToken obtains a replacement for a SIWC bearer
+// that upstream just rejected with 401. It drops the cached token, adopts a
+// credential another worker already rotated, and otherwise forces one rotation
+// through OAuthRefreshAPI. It never returns the rejected token.
+func forceRefreshOpenAISIWCAccessToken(ctx context.Context, provider *OpenAITokenProvider, account *Account, rejectedToken string) (string, error) {
+	if provider == nil {
+		return "", errors.New("OpenAI token provider is unavailable")
+	}
+	if account == nil || !account.IsOpenAISIWC() {
+		return "", errors.New("account is not an OpenAI SIWC account")
+	}
+	provider.ensureMetrics()
+	rejectedToken = strings.TrimSpace(rejectedToken)
+	cacheKey := OpenAITokenCacheKey(account)
+	if provider.tokenCache != nil {
+		if err := provider.tokenCache.DeleteAccessToken(ctx, cacheKey); err != nil {
+			slog.Warn("openai_siwc_force_refresh_cache_delete_failed", "account_id", account.ID, "error", err)
+		}
+	}
+	if provider.accountRepo != nil {
+		if latest, err := provider.accountRepo.GetByID(ctx, account.ID); err == nil && latest != nil && latest.IsOpenAISIWC() {
+			if token := strings.TrimSpace(latest.GetOpenAIAccessToken()); token != "" && token != rejectedToken {
+				return token, nil
+			}
+			account = latest
+		}
+	}
+	if account.IsOpenAIPersonalAccessToken() || strings.TrimSpace(account.GetOpenAIRefreshToken()) == "" {
+		return "", errors.New("SIWC refresh_token is missing")
+	}
+	if provider.refreshAPI == nil || provider.executor == nil {
+		return "", errors.New("OpenAI OAuth refresh is not configured")
+	}
+	executor := openAISIWCForceRefreshExecutor{
+		OAuthRefreshExecutor: provider.executor,
+		rejectedToken:        rejectedToken,
+	}
+	result, err := provider.refreshAPI.RefreshIfNeeded(ctx, account, executor, openAITokenRefreshSkew)
+	if err != nil {
+		return "", err
+	}
+	token := ""
+	var refreshedAccount *Account
+	switch {
+	case result == nil:
+	case result.LockHeld:
+		if provider.tokenCache != nil {
+			token, err = provider.waitForTokenAfterLockRace(ctx, cacheKey)
+			if err != nil {
+				return "", err
+			}
+		}
+		if strings.TrimSpace(token) == "" && provider.accountRepo != nil {
+			if latest, getErr := provider.accountRepo.GetByID(ctx, account.ID); getErr == nil && latest != nil && latest.IsOpenAISIWC() {
+				token = latest.GetOpenAIAccessToken()
+				refreshedAccount = latest
+			}
+		}
+	case result.Account != nil:
+		token = result.Account.GetOpenAIAccessToken()
+		refreshedAccount = result.Account
+	}
+	token = strings.TrimSpace(token)
+	if token == "" || token == rejectedToken {
+		return "", errors.New("SIWC token refresh produced no new access token")
+	}
+	if provider.tokenCache != nil && refreshedAccount != nil {
+		ttl := 30 * time.Minute
+		if expiresAt := refreshedAccount.GetCredentialAsTime("expires_at"); expiresAt != nil {
+			until := time.Until(*expiresAt)
+			switch {
+			case until > openAITokenCacheSkew:
+				ttl = until - openAITokenCacheSkew
+			case until > 0:
+				ttl = until
+			default:
+				ttl = time.Minute
+			}
+		}
+		if setErr := provider.tokenCache.SetAccessToken(ctx, cacheKey, token, ttl); setErr != nil {
+			slog.Warn("openai_siwc_force_refresh_cache_set_failed", "account_id", account.ID, "error", setErr)
+		}
+	}
+	return token, nil
+}
 
 // FetchOpenAIModelsList discovers a single account's raw public model catalog.
 // API keys use the standard endpoint; OAuth reuses the authenticated, cached
@@ -24,6 +156,59 @@ func (s *OpenAIGatewayService) FetchOpenAIModelsList(ctx context.Context, accoun
 	credentialAccount, err := resolveCredentialAccount(ctx, s.accountRepo, account)
 	if err != nil {
 		return nil, fmt.Errorf("resolve model list credentials: %w", err)
+	}
+	if credentialAccount.IsOpenAISIWC() {
+		baseURL := credentialAccount.GetOpenAISIWCBaseURL()
+		if baseURL == "" {
+			baseURL = "https://api.openai.com"
+		}
+		normalizedBaseURL, validateErr := s.validateUpstreamBaseURL(baseURL)
+		if validateErr != nil {
+			return nil, fmt.Errorf("validate SIWC model base URL: %w", validateErr)
+		}
+		token := resolveOpenAISIWCAccessToken(ctx, s.openAITokenProvider, credentialAccount)
+		if token == "" {
+			return nil, fmt.Errorf("SIWC account has no access token")
+		}
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, buildOpenAIModelsURL(normalizedBaseURL), nil)
+		if reqErr != nil {
+			return nil, reqErr
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Accept", "application/json")
+		ApplyOpenAISIWCHeaders(req.Header)
+		credentialAccount.ApplyHeaderOverrides(ctx, req.Header)
+		request := openAIModelsRequest{
+			url: req.URL.String(), headers: req.Header, proxyURL: upstreamModelsProxyURL(account), accountID: account.ID,
+			credentialAccountID: credentialAccount.ID, credentialAccount: credentialAccount, accountConcurrency: account.Concurrency,
+			useAPIKeyUpstream: true, standardModelsList: true,
+		}
+		response, fetchErr := s.fetchCachedOpenAIModels(ctx, request, func(fetchCtx context.Context, etag string) (*OpenAIModelsResponse, error) {
+			response, err := s.fetchOpenAIModelsUpstream(fetchCtx, request, etag)
+			if err != nil {
+				// SIWC /models uses the same bearer as forwarding: a real 401
+				// must drop the cached token like the Codex OAuth manifest path.
+				s.handleCodexModelsManifestAccountAuthError(fetchCtx, account, credentialAccount, err)
+				return response, err
+			}
+			if response.NotModified {
+				return response, nil
+			}
+			body, bodyErr := standardOpenAIModelsBody(response.Body, false)
+			if bodyErr != nil {
+				return nil, invalidOpenAIModelsList(bodyErr)
+			}
+			response.Body = body
+			response.ETag = codexModelsManifestBodyETag(body)
+			return response, nil
+		}, "")
+		if fetchErr != nil {
+			return nil, fetchErr
+		}
+		if response.NotModified {
+			return nil, invalidOpenAIModelsList(fmt.Errorf("upstream returned 304 without a cached catalog"))
+		}
+		return response, nil
 	}
 	if credentialAccount.IsOpenAIOAuth() {
 		clientVersion := CodexCanonicalClientVersion()

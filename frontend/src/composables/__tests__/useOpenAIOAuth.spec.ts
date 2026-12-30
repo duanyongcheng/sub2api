@@ -10,7 +10,9 @@ vi.mock('vue-i18n', () => ({
   useI18n: () => ({
     t: (key: string) => {
       const messages: Record<string, string> = {
+        'admin.accounts.oauth.openai.failedToGenerateUrl': '生成 OpenAI 授权链接失败',
         'admin.accounts.oauth.openai.failedToExchangeCode': 'OpenAI 授权码兑换失败',
+        'admin.accounts.oauth.openai.errors.OPENAI_OAUTH_FLOW_INVALID': '不支持的 OpenAI 授权方式。',
         'admin.accounts.oauth.openai.errors.OPENAI_OAUTH_PROXY_REQUIRED':
           '未设置代理，当前服务器无法直连 OpenAI，导致 OpenAI OAuth 请求失败。请先选择可访问 OpenAI 的代理后重试；如果授权码已失效，请重新生成授权链接。'
       }
@@ -72,6 +74,75 @@ describe('useOpenAIOAuth.buildCredentials', () => {
 
     expect(creds.plan_type).toBe('team')
     expect(creds.subscription_expires_at).toBe('2026-07-20T19:22:48+00:00')
+  })
+
+  it('should persist SIWC protocol metadata', () => {
+    const oauth = useOpenAIOAuth()
+    const creds = oauth.buildCredentials({
+      access_token: 'at',
+      refresh_token: 'rt',
+      auth_mode: 'siwc',
+      client_id: 'issued-client',
+      scope: 'openid chatgpt.tokens.use.direct',
+      device_id: 'device-id',
+      expires_at: 1700000000
+    })
+
+    expect(creds).toMatchObject({
+      auth_mode: 'siwc',
+      client_id: 'issued-client',
+      scope: 'openid chatgpt.tokens.use.direct',
+      device_id: 'device-id'
+    })
+  })
+})
+
+describe('useOpenAIOAuth SIWC flow', () => {
+  it('passes flow=siwc when generating the authorization URL', async () => {
+    vi.mocked(adminAPI.accounts.generateAuthUrl).mockResolvedValueOnce({
+      auth_url: 'https://auth.openai.com/api/accounts/authorize?state=state',
+      session_id: 'session-id'
+    })
+    const oauth = useOpenAIOAuth()
+
+    await expect(oauth.generateAuthUrl(null, undefined, 'siwc')).resolves.toBe(true)
+    expect(adminAPI.accounts.generateAuthUrl).toHaveBeenCalledWith(
+      '/admin/openai/generate-auth-url',
+      { flow: 'siwc' }
+    )
+  })
+
+  it('translates structured backend error codes when generating the authorization URL fails', async () => {
+    vi.mocked(adminAPI.accounts.generateAuthUrl).mockRejectedValueOnce({
+      status: 400,
+      reason: 'OPENAI_OAUTH_FLOW_INVALID',
+      message: 'unsupported OpenAI OAuth flow'
+    })
+    const oauth = useOpenAIOAuth()
+
+    await expect(oauth.generateAuthUrl(null, undefined, 'siwc')).resolves.toBe(false)
+    expect(oauth.error.value).toBe('不支持的 OpenAI 授权方式。')
+  })
+
+  it('accepts a full callback URL without a separate state', async () => {
+    vi.mocked(adminAPI.accounts.exchangeCode).mockResolvedValueOnce({
+      access_token: 'at',
+      refresh_token: 'rt',
+      auth_mode: 'siwc',
+      client_id: 'issued-client',
+      scope: 'openid chatgpt.tokens.use.direct',
+      device_id: 'device-id'
+    })
+    const oauth = useOpenAIOAuth()
+    const callback = 'http://127.0.0.1:1455/auth/callback?code=code&state=state&client_id=issued-client'
+
+    const tokenInfo = await oauth.exchangeAuthCode(callback, 'session-id')
+
+    expect(tokenInfo?.auth_mode).toBe('siwc')
+    expect(adminAPI.accounts.exchangeCode).toHaveBeenCalledWith(
+      '/admin/openai/exchange-code',
+      { session_id: 'session-id', code: callback }
+    )
   })
 })
 

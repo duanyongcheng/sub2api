@@ -193,6 +193,21 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	rememberOpenCodeInboundSessionFromView(c, requestView)
 	reqModel, reqStream, promptCacheKey := requestView.Model, requestView.Stream, requestView.PromptCacheKey
 	originalModel := reqModel
+	if account.IsOpenAISIWC() && !isOpenAIImagesSelfBuiltRequest(ctx) {
+		clientReqStream := reqStream
+		normalizedBody, normalizeErr := normalizeOpenAISIWCBody(body, isOpenAIResponsesCompactPath(c), false)
+		if normalizeErr != nil {
+			return nil, normalizeErr
+		}
+		body = normalizedBody
+		requestView = newOpenAIRequestView(body)
+		reqModel, promptCacheKey = requestView.Model, requestView.PromptCacheKey
+		reqStream = clientReqStream
+		originalModel = reqModel
+		if isOpenAIResponsesCompactPath(c) {
+			reqStream = false
+		}
+	}
 
 	if account.Platform == PlatformGrok {
 		return s.forwardGrokResponses(ctx, c, account, body, originalModel, reqStream, startTime)
@@ -1136,6 +1151,9 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	// connection reset that happened before any byte reached the client. The
 	// retry stays on the same account and is invisible to failover accounting.
 	connectionResetRetryUsed := false
+	if account.IsOpenAISIWC() && isOpenAIResponsesCompactPath(c) {
+		reqStream = false
+	}
 	rejectedFieldRetryState := openAIResponsesRejectedFieldRetryStateForRequest(c, body)
 	for {
 		// Build upstream request
@@ -1432,7 +1450,8 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 
 		// Extract and save Codex usage snapshot from response headers (for OAuth accounts).
 		// 排除 spark 影子:其 codex_* 仅由 QueryUsage(/wham/usage bengalfox)更新(外审第7轮 P1)。
-		if account.UsesOpenAICodexProtocol() && !account.IsShadow() {
+		// 排除 SIWC:其 codex_* 仅由 QueryUsage(/wham/usage)更新,见 CanIngestCodexRateLimitHeaders。
+		if account.UsesOpenAICodexProtocol() && account.CanIngestCodexRateLimitHeaders() {
 			if snapshot := ParseCodexRateLimitHeaders(resp.Header); snapshot != nil {
 				s.updateCodexUsageSnapshot(ctx, account.ID, snapshot)
 			}
@@ -1522,8 +1541,21 @@ func (s *OpenAIGatewayService) buildUpstreamRequest(ctx context.Context, c *gin.
 	var targetURL string
 	switch account.Type {
 	case AccountTypeOAuth:
-		// OAuth accounts use ChatGPT internal API
-		targetURL = chatgptCodexURL
+		if account.IsOpenAISIWC() {
+			baseURL := account.GetOpenAISIWCBaseURL()
+			if baseURL == "" {
+				targetURL = "https://api.openai.com/v1/responses"
+			} else {
+				validatedURL, err := s.validateUpstreamBaseURL(baseURL)
+				if err != nil {
+					return nil, err
+				}
+				targetURL = buildOpenAIResponsesURLForPlatform(account.Platform, validatedURL)
+			}
+		} else {
+			// OAuth accounts use ChatGPT internal API
+			targetURL = chatgptCodexURL
+		}
 	case AccountTypeSetupToken:
 		if account.IsOpenAIOAuthLike() {
 			targetURL = chatgptCodexURL
@@ -1554,6 +1586,13 @@ func (s *OpenAIGatewayService) buildUpstreamRequest(ctx context.Context, c *gin.
 		targetURL = openaiPlatformAPIURL
 	}
 	targetURL = appendOpenAIResponsesRequestPathSuffix(targetURL, openAIResponsesRequestPathSuffix(c))
+	if account.IsOpenAISIWC() && !isOpenAIImagesSelfBuiltRequest(ctx) {
+		normalizedBody, normalizeErr := normalizeOpenAISIWCBody(body, isOpenAIResponsesCompactPath(c), false)
+		if normalizeErr != nil {
+			return nil, normalizeErr
+		}
+		body = normalizedBody
+	}
 
 	// DeepSeek / Kimi / Ollama Cloud 原生 Responses 端点为无状态实现：强制
 	// store=false、清除 previous_response_id；携带 conversation 时显式 400。
@@ -1607,6 +1646,31 @@ func (s *OpenAIGatewayService) buildUpstreamRequest(ctx context.Context, c *gin.
 				req.Header.Add(key, v)
 			}
 		}
+	}
+	if account.IsOpenAISIWC() {
+		rawSession := strings.TrimSpace(req.Header.Get("session_id"))
+		if rawSession == "" {
+			rawSession = strings.TrimSpace(req.Header.Get("session-id"))
+		}
+		if rawSession == "" {
+			rawSession = strings.TrimSpace(gjson.GetBytes(body, "prompt_cache_key").String())
+		}
+		req.Header.Del("session-id")
+		if rawSession != "" {
+			req.Header.Set("session_id", isolateOpenAIUpstreamSessionID(getAPIKeyIDFromContext(c), codexAccountIdentitySource(c, account), rawSession))
+		}
+		ApplyOpenAISIWCHeaders(req.Header)
+		if isOpenAIResponsesCompactPath(c) || isOpenAIImagesSelfBuiltRequest(ctx) {
+			req.Header.Set("accept", "application/json")
+		} else {
+			req.Header.Set("accept", "text/event-stream")
+		}
+		account.ApplyHeaderOverrides(req.Context(), req.Header)
+		if !isOpenAIImagesSelfBuiltRequest(ctx) {
+			req.Header.Del("content-type")
+			req.Header.Set("content-type", "application/json")
+		}
+		return req, nil
 	}
 	// 客户端回带的 x-codex-turn-state 若已知由其他账号铸造（failover 换号），
 	// 剥离后再出站——异账号 blob 与本账号的（指纹收敛后）出站身份自相矛盾。

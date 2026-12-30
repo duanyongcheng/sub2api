@@ -1477,6 +1477,9 @@ func isOfficialOpenAICodexAccount(account *Account) bool {
 	if account == nil || account.Platform != PlatformOpenAI {
 		return false
 	}
+	if account.IsOpenAISIWC() {
+		return isOfficialOpenAIModelsBaseURL(openAIStandardModelsBaseURL(account))
+	}
 	if account.IsOpenAIOAuth() {
 		return true
 	}
@@ -1876,6 +1879,38 @@ func (s *OpenAIGatewayService) FetchCodexModelsManifest(ctx context.Context, acc
 	credAccount, err := resolveCredentialAccount(ctx, s.accountRepo, account)
 	if err != nil {
 		return nil, infraerrors.Newf(http.StatusInternalServerError, "OPENAI_CODEX_MODELS_CREDENTIALS_FAILED", "resolve credential account: %v", err)
+	}
+	if credAccount.IsOpenAISIWC() {
+		baseURL := credAccount.GetOpenAISIWCBaseURL()
+		if baseURL == "" {
+			baseURL = "https://api.openai.com"
+		}
+		normalizedBaseURL, validateErr := s.validateUpstreamBaseURL(baseURL)
+		if validateErr != nil {
+			return nil, infraerrors.Newf(http.StatusBadGateway, "OPENAI_CODEX_MODELS_UPSTREAM_INVALID", "invalid SIWC models upstream base URL: %v", validateErr)
+		}
+		authToken := resolveOpenAISIWCAccessToken(ctx, s.openAITokenProvider, credAccount)
+		if authToken == "" {
+			return nil, infraerrors.New(http.StatusBadGateway, "OPENAI_CODEX_MODELS_TOKEN_MISSING", "account has no SIWC access token")
+		}
+		headers := make(http.Header)
+		headers.Set("Authorization", "Bearer "+authToken)
+		headers.Set("Accept", "application/json")
+		ApplyOpenAISIWCHeaders(headers)
+		credAccount.ApplyHeaderOverrides(ctx, headers)
+		request := openAIModelsRequest{
+			url: buildOpenAIModelsURL(normalizedBaseURL), headers: headers, proxyURL: resolveAccountProxyURL(credAccount),
+			accountID: account.ID, credentialAccountID: credAccount.ID, credentialAccount: credAccount,
+			accountConcurrency: account.Concurrency, useAPIKeyUpstream: true, standardModelsList: false,
+		}
+		siwcFetch := func(fetchCtx context.Context, ifNoneMatch string) (*OpenAIModelsResponse, error) {
+			manifest, fetchErr := s.fetchCodexModelsManifestUpstream(fetchCtx, request, ifNoneMatch)
+			// The SIWC models endpoint authenticates with the forwarding bearer,
+			// so a real 401 invalidates the token cache like the OAuth branch.
+			s.handleCodexModelsManifestAccountAuthError(fetchCtx, account, credAccount, fetchErr)
+			return manifest, fetchErr
+		}
+		return s.fetchCachedOpenAIModels(ctx, request, siwcFetch, ifNoneMatch)
 	}
 
 	clientVersion = strings.TrimSpace(clientVersion)
@@ -2431,7 +2466,9 @@ func convertOpenAIModelListToCodexManifestForAccount(body []byte, account *Accou
 // contract immediately before a group-specific API key manifest is returned.
 // The shared upstream cache remains independent from local group policy.
 func (s *OpenAIGatewayService) CompleteAPIKeyCodexModelsManifestForClient(manifest *OpenAIModelsResponse, account *Account) error {
-	if manifest == nil || account == nil || !account.IsOpenAIApiKey() || manifest.NotModified || len(manifest.Body) == 0 {
+	// SIWC manifests come from a standard /v1/models list exactly like API key
+	// upstreams, so synced UpstreamModelMetadata must be merged for them too.
+	if manifest == nil || account == nil || (!account.IsOpenAIApiKey() && !account.IsOpenAISIWC()) || manifest.NotModified || len(manifest.Body) == 0 {
 		return nil
 	}
 	body := manifest.Body
@@ -2584,7 +2621,7 @@ func completeAPIKeyCodexModelsManifestMetadata(body []byte, completeAll bool, ac
 		return nil, fmt.Errorf("decode top-level models array: %w", err)
 	}
 
-	officialOpenAI := account != nil && isOfficialOpenAIModelsBaseURL(account.GetOpenAIBaseURL())
+	officialOpenAI := account != nil && isOfficialOpenAIModelsBaseURL(openAIStandardModelsBaseURL(account))
 	changed := false
 	if officialOpenAI {
 		filtered := make([]json.RawMessage, 0, len(models))
@@ -2881,6 +2918,23 @@ func codexModelsManifestETagMatches(ifNoneMatch, etag string) bool {
 // catalog ETag, including weak and comma-separated validators.
 func CodexModelsManifestETagMatches(ifNoneMatch, etag string) bool {
 	return codexModelsManifestETagMatches(ifNoneMatch, etag)
+}
+
+// openAIStandardModelsBaseURL resolves the base URL whose /models list feeds an
+// API key or SIWC manifest. GetOpenAIBaseURL always reports the official host
+// for OAuth accounts, so SIWC must read its own optional base_url instead; an
+// empty SIWC base_url means the official endpoint.
+func openAIStandardModelsBaseURL(account *Account) string {
+	if account == nil {
+		return ""
+	}
+	if account.IsOpenAISIWC() {
+		if baseURL := account.GetOpenAISIWCBaseURL(); baseURL != "" {
+			return baseURL
+		}
+		return "https://api.openai.com"
+	}
+	return account.GetOpenAIBaseURL()
 }
 
 func isOfficialOpenAIModelsBaseURL(raw string) bool {

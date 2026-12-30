@@ -531,6 +531,52 @@ describe('EditAccountModal', () => {
     })
   })
 
+  it('strips Codex-only extras when saving an SIWC account while keeping passthrough and WS mode', async () => {
+    const account = buildOpenAIOAuthParentAccount()
+    account.credentials = {
+      access_token: 'oauth-token',
+      refresh_token: 'refresh-token',
+      auth_mode: 'siwc',
+      client_id: 'issued-client'
+    }
+    account.extra = {
+      codex_image_generation_bridge: true,
+      codex_video_read_bridge: true,
+      codex_cli_only: true,
+      codex_request_compression: true,
+      codex_fingerprint_mode: 'full',
+      openai_responses_flatten_namespaces: true,
+      privacy_mode: 'training_off',
+      openai_oauth_responses_websockets_v2_mode: 'ctx_pool',
+      openai_oauth_responses_websockets_v2_enabled: true,
+      openai_passthrough: true,
+      openai_passthrough_model_filter: true
+    }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+
+    const wrapper = mountModal(account)
+    expect(wrapper.find('[data-testid="edit-openai-passthrough-toggle"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="codex-image-tool-enabled"]').exists()).toBe(false)
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+
+    const extra = updateAccountMock.mock.calls[0]?.[1]?.extra
+    expect(extra).toMatchObject({
+      openai_oauth_responses_websockets_v2_mode: 'ctx_pool',
+      openai_oauth_responses_websockets_v2_enabled: true,
+      openai_passthrough: true,
+      openai_passthrough_model_filter: true
+    })
+    expect(extra).not.toHaveProperty('codex_image_generation_bridge')
+    expect(extra).not.toHaveProperty('codex_video_read_bridge')
+    expect(extra).not.toHaveProperty('codex_cli_only')
+    expect(extra).not.toHaveProperty('codex_request_compression')
+    expect(extra).not.toHaveProperty('codex_fingerprint_mode')
+    expect(extra).not.toHaveProperty('openai_responses_flatten_namespaces')
+    expect(extra).not.toHaveProperty('privacy_mode')
+    wrapper.unmount()
+  })
+
   it('preserves OpenCode Zen account type and endpoints on submit', async () => {
     const account = buildAccount()
     account.platform = 'opencode_go'

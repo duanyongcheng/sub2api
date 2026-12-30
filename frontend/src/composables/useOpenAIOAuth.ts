@@ -2,7 +2,7 @@ import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { adminAPI } from '@/api/admin'
-import { extractApiErrorMessage, extractI18nErrorMessage } from '@/utils/apiError'
+import { extractI18nErrorMessage } from '@/utils/apiError'
 
 export interface OpenAITokenInfo {
   access_token?: string
@@ -13,6 +13,8 @@ export interface OpenAITokenInfo {
   expires_in?: number
   expires_at?: number
   scope?: string
+  auth_mode?: string
+  device_id?: string
   email?: string
   name?: string
   plan_type?: string
@@ -51,7 +53,8 @@ export function useOpenAIOAuth() {
   // Generate auth URL for OpenAI OAuth
   const generateAuthUrl = async (
     proxyId?: number | null,
-    redirectUri?: string
+    redirectUri?: string,
+    flow?: 'codex' | 'siwc'
   ): Promise<boolean> => {
     loading.value = true
     authUrl.value = ''
@@ -67,6 +70,7 @@ export function useOpenAIOAuth() {
       if (redirectUri) {
         payload.redirect_uri = redirectUri
       }
+      if (flow) payload.flow = flow
 
       const response = await adminAPI.accounts.generateAuthUrl(
         `${endpointPrefix}/generate-auth-url`,
@@ -82,7 +86,12 @@ export function useOpenAIOAuth() {
       }
       return true
     } catch (err: any) {
-      error.value = extractApiErrorMessage(err, t('admin.accounts.oauth.openai.failedToGenerateUrl'))
+      error.value = extractI18nErrorMessage(
+        err,
+        t,
+        'admin.accounts.oauth.openai.errors',
+        t('admin.accounts.oauth.openai.failedToGenerateUrl')
+      )
       appStore.showError(error.value)
       return false
     } finally {
@@ -94,10 +103,11 @@ export function useOpenAIOAuth() {
   const exchangeAuthCode = async (
     code: string,
     currentSessionId: string,
-    state: string,
-    proxyId?: number | null
+    state?: string,
+    proxyId?: number | null,
+    clientId?: string
   ): Promise<OpenAITokenInfo | null> => {
-    if (!code.trim() || !currentSessionId || !state.trim()) {
+    if (!code.trim() || !currentSessionId || (!state?.trim() && !code.includes('://'))) {
       error.value = 'Missing auth code, session ID, or state'
       return null
     }
@@ -106,11 +116,12 @@ export function useOpenAIOAuth() {
     error.value = ''
 
     try {
-      const payload: { session_id: string; code: string; state: string; proxy_id?: number } = {
+      const payload: { session_id: string; code: string; state?: string; client_id?: string; proxy_id?: number } = {
         session_id: currentSessionId,
-        code: code.trim(),
-        state: state.trim()
+        code: code.trim()
       }
+      if (state?.trim()) payload.state = state.trim()
+      if (clientId?.trim()) payload.client_id = clientId.trim()
       if (proxyId) {
         payload.proxy_id = proxyId
       }
@@ -203,6 +214,11 @@ export function useOpenAIOAuth() {
     }
     if (tokenInfo.client_id) {
       creds.client_id = tokenInfo.client_id
+    }
+    if (tokenInfo.auth_mode === 'siwc') {
+      creds.auth_mode = 'siwc'
+      if (tokenInfo.scope) creds.scope = tokenInfo.scope
+      if (tokenInfo.device_id) creds.device_id = tokenInfo.device_id
     }
 
     return creds

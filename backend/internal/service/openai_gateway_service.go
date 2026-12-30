@@ -644,8 +644,9 @@ func (s *OpenAIGatewayService) ResolveChannelMappingAndRestrict(ctx context.Cont
 // image_generation 工具。该工具是 OpenAI Responses 专属能力，Kimi / DeepSeek /
 // MiniMax 等经 OpenAI 网关转发的原生 Responses 上游不识别，注入后会被 400 拒绝，
 // 因此非 OpenAI 平台账号一律不桥接，后续再按账号 → 渠道 → 全局的优先级取开关。
+// SIWC 不参与 Codex 专属能力，一律视为关闭，不受渠道/全局配置或残留 extra 影响。
 func (s *OpenAIGatewayService) isCodexImageGenerationBridgeEnabled(ctx context.Context, account *Account, apiKey *APIKey) bool {
-	if account == nil || account.Platform != PlatformOpenAI {
+	if account == nil || account.Platform != PlatformOpenAI || account.IsOpenAISIWC() {
 		return false
 	}
 	if override := account.CodexImageGenerationBridgeOverride(); override != nil {

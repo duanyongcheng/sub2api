@@ -140,7 +140,7 @@ func (s *OpenAIGatewayService) ResolvePluginOutboundIdentity(ctx context.Context
 	}
 	// Credential minting is OpenAI-specific; degrade to (nil, nil) for kinds this
 	// resolver cannot issue tokens for.
-	if account.Type != AccountTypeOAuth || !account.IsOpenAIOAuthLike() {
+	if account.Type != AccountTypeOAuth || !account.IsOpenAIOAuthLike() || account.IsOpenAISIWC() {
 		return nil, nil
 	}
 	token, _, err := s.GetAccessToken(ctx, account)

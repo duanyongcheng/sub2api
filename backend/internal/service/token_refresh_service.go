@@ -988,8 +988,9 @@ func (s *TokenRefreshService) refreshWithRetryWithRateGate(
 
 		// Provider-wide OAuth client/scope failures are not evidence that every
 		// account is invalid. Return a typed internal signal so the cycle contains
-		// the provider without mutating account state.
-		if isSharedProviderRefreshError(err) {
+		// the provider without mutating account state. SIWC accounts are exempt:
+		// each carries its own issued client_id, so the failure is account-scoped.
+		if isSharedProviderRefreshError(account, err) {
 			return &providerConfigurationRefreshError{err: err}
 		}
 
@@ -1396,8 +1397,16 @@ func (e *providerConfigurationRefreshError) Unwrap() error {
 	return e.err
 }
 
-func isSharedProviderRefreshError(err error) bool {
+// isSharedProviderRefreshError reports OAuth client/scope rejections that
+// describe a client shared by every account of the provider (e.g. the Codex
+// client_id). OpenAI SIWC accounts each use their own issued client_id, so the
+// same rejection only proves that one account is broken; it is left to
+// isNonRetryableRefreshError instead of opening the provider breaker.
+func isSharedProviderRefreshError(account *Account, err error) bool {
 	if err == nil {
+		return false
+	}
+	if account != nil && account.IsOpenAISIWC() {
 		return false
 	}
 	msg := strings.ToLower(err.Error())
@@ -1414,6 +1423,17 @@ func isSharedProviderRefreshError(err error) bool {
 	return false
 }
 
+// nonRetryableRefreshReasons are typed SIWC account-configuration failures:
+// the account lacks its issued client_id/refresh_token or its grant lacks the
+// direct-token scope. Retrying never heals them; re-authorization does.
+// Transient SIWC reasons such as OPENAI_SIWC_UNAVAILABLE are intentionally
+// absent.
+var nonRetryableRefreshReasons = map[string]struct{}{
+	"OPENAI_SIWC_CREDENTIALS_MISSING": {},
+	"OPENAI_SIWC_CLIENT_ID_REQUIRED":  {},
+	"OPENAI_SIWC_GRANT_INVALID":       {},
+}
+
 // isNonRetryableRefreshError 判断是否为不可重试的刷新错误
 // 这些错误通常表示凭证已失效或配置确实缺失，需要用户重新授权
 // 注意：missing_project_id 错误只在真正缺失（从未获取过）时返回，临时获取失败不会返回此错误
@@ -1421,7 +1441,15 @@ func isNonRetryableRefreshError(err error) bool {
 	if err == nil {
 		return false
 	}
+	if _, ok := nonRetryableRefreshReasons[infraerrors.Reason(err)]; ok {
+		return true
+	}
 	msg := strings.ToLower(err.Error())
+	for reason := range nonRetryableRefreshReasons {
+		if strings.Contains(msg, strings.ToLower(reason)) {
+			return true
+		}
+	}
 	nonRetryable := []string{
 		"invalid_grant",             // refresh_token 已失效
 		"invalid_refresh_token",     // refresh_token 无效, team 账号工作区被删除会出现
@@ -1452,7 +1480,7 @@ func isNonRetryableRefreshError(err error) bool {
 // ensureOpenAIPrivacy 检查 OpenAI OAuth 账号是否已设置 privacy_mode，
 // 未设置则调用 disableOpenAITraining 并持久化结果到 Extra。
 func (s *TokenRefreshService) ensureOpenAIPrivacy(ctx context.Context, account *Account) {
-	if account.Platform != PlatformOpenAI || account.Type != AccountTypeOAuth {
+	if account.Platform != PlatformOpenAI || account.Type != AccountTypeOAuth || account.IsOpenAISIWC() {
 		return
 	}
 	if s.privacyClientFactory == nil {

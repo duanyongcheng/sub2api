@@ -1185,6 +1185,13 @@ func (h *AccountHandler) Update(c *gin.Context) {
 	// 确定是否跳过混合渠道检查
 	skipCheck := req.ConfirmMixedChannelRisk != nil && *req.ConfirmMixedChannelRisk
 
+	// Snapshot the stored grant so a token / auth_mode replacement can drop the
+	// cached token below (Re-Auth and imports already do this).
+	var previous *service.Account
+	if len(req.Credentials) > 0 && h.tokenCacheInvalidator != nil {
+		previous, _ = h.adminService.GetAccount(c.Request.Context(), accountID)
+	}
+
 	account, err := h.adminService.UpdateAccount(c.Request.Context(), accountID, &service.UpdateAccountInput{
 		Name:                  req.Name,
 		Notes:                 req.Notes,
@@ -1227,7 +1234,41 @@ func (h *AccountHandler) Update(c *gin.Context) {
 		h.scheduleOpenAIResponsesProbe(account)
 	}
 
+	if len(req.Credentials) > 0 && h.tokenCacheInvalidator != nil && account != nil && account.IsOAuth() {
+		replaced := previous == nil && oauthGrantFieldsPresent(req.Credentials)
+		if previous != nil {
+			replaced = oauthGrantReplaced(previous.Credentials, account.Credentials)
+		}
+		if replaced {
+			if invalidateErr := h.tokenCacheInvalidator.InvalidateToken(c.Request.Context(), account); invalidateErr != nil {
+				slog.Warn("update_account.invalidate_token_failed", "account_id", accountID, "err", invalidateErr)
+			}
+		}
+	}
+
 	response.Success(c, h.buildAccountResponseWithRuntime(c.Request.Context(), account))
+}
+
+// oauthGrantReplaced reports whether an update replaced the stored OAuth grant:
+// a different access / refresh token or a different auth_mode (protocol).
+func oauthGrantReplaced(before, after map[string]any) bool {
+	for _, key := range []string{"access_token", "refresh_token"} {
+		if codexCredentialString(before, key) != codexCredentialString(after, key) {
+			return true
+		}
+	}
+	return !strings.EqualFold(strings.TrimSpace(codexCredentialString(before, "auth_mode")), strings.TrimSpace(codexCredentialString(after, "auth_mode")))
+}
+
+// oauthGrantFieldsPresent is the conservative fallback when the previous state
+// could not be read: any explicit token or auth_mode in the request counts.
+func oauthGrantFieldsPresent(credentials map[string]any) bool {
+	for _, key := range []string{"access_token", "refresh_token", "auth_mode"} {
+		if strings.TrimSpace(codexCredentialString(credentials, key)) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // scheduleOpenAIResponsesProbe 异步触发 OpenAI APIKey 账号的 Responses API 能力探测。
@@ -1657,9 +1698,19 @@ func (h *AccountHandler) ApplyOAuthCredentials(c *gin.Context) {
 	// Re-auth only returns authentication fields. Preserve account configuration
 	// stored alongside them (for example model_mapping), while allowing the new
 	// OAuth values to replace their existing counterparts.
-	req.Credentials = service.MergeCredentials(existing.Credentials, req.Credentials)
+	if existing.Platform == service.PlatformOpenAI && existing.IsOpenAIOAuth() {
+		req.Credentials = service.MergeOpenAIOAuthCredentials(existing.Credentials, req.Credentials)
+	} else {
+		req.Credentials = service.MergeCredentials(existing.Credentials, req.Credentials)
+	}
 	// Drop SSO/password residue; re-auth must leave only OAuth tokens on disk.
 	req.Credentials = service.SanitizeStoredCredentials(existing.Platform, req.Credentials)
+	// UpdateAccount purges stored Codex-only extra on a switch to SIWC; make
+	// sure the extra patch merged below cannot write those keys straight back.
+	if existing.Platform == service.PlatformOpenAI && existing.IsOpenAIOAuth() &&
+		strings.EqualFold(strings.TrimSpace(codexCredentialString(req.Credentials, "auth_mode")), service.OpenAIAuthModeSIWC) {
+		req.Extra = service.StripOpenAICodexOnlyExtra(req.Extra)
+	}
 
 	updatedAccount, err := h.adminService.UpdateAccount(ctx, accountID, &service.UpdateAccountInput{
 		Type:        req.Type,
@@ -3206,6 +3257,10 @@ func (h *AccountHandler) SetPrivacy(c *gin.Context) {
 	}
 	if account.Type != service.AccountTypeOAuth {
 		response.BadRequest(c, "Only OAuth accounts support privacy setting")
+		return
+	}
+	if account.IsOpenAISIWC() {
+		response.Error(c, http.StatusBadRequest, "OPENAI_SIWC_PRIVACY_UNSUPPORTED")
 		return
 	}
 	var mode string

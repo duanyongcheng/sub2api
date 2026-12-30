@@ -63,6 +63,19 @@ func newOpenAIWSDownstreamWriteContext(controlCtx context.Context, hooks *OpenAI
 	return context.WithTimeout(writeParent, timeout)
 }
 
+// applyOpenAIWSCodexAccountIdentityPayload scopes Codex identity fields
+// (client_metadata ids and prompt_cache_key) in a client WS frame by the
+// selected credential. It is shared by the ctx_pool ingress and the v2
+// passthrough adapter so both match HTTP Forward/passthrough, which rewrite the
+// body only on the Codex protocol path: SIWC keeps the client body intact and is
+// isolated solely through the outbound session_id header.
+func applyOpenAIWSCodexAccountIdentityPayload(c *gin.Context, account *Account, payload []byte) ([]byte, bool, error) {
+	if !account.SupportsCodexOnlyFeatures() {
+		return payload, false, nil
+	}
+	return applyCodexAccountIdentityClientMetadataRaw(payload, codexAccountIdentitySource(c, account), getAPIKeyIDFromContext(c), codexClientSessionID(c))
+}
+
 func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	ctx context.Context,
 	c *gin.Context,
@@ -288,7 +301,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		} else if compatibilityChanged {
 			normalized = compatibilityBody
 		}
-		if account.IsOpenAIOAuthLike() {
+		if account.SupportsCodexOnlyFeatures() {
 			aliasedBody, reverse, aliased, aliasErr := aliasOpenAIOAuthReservedToolNamesBody(normalized)
 			if aliasErr != nil {
 				return openAIWSClientPayload{}, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, aliasErr.Error(), aliasErr)
@@ -352,7 +365,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			normalized = next
 		}
 		accountIdentitySourceRaw := append([]byte(nil), normalized...)
-		accountScopedPayload, accountScoped, scopeErr := applyCodexAccountIdentityClientMetadataRaw(normalized, codexAccountIdentitySource(c, account), getAPIKeyIDFromContext(c), codexClientSessionID(c))
+		accountScopedPayload, accountScoped, scopeErr := applyOpenAIWSCodexAccountIdentityPayload(c, account, normalized)
 		if scopeErr != nil {
 			return openAIWSClientPayload{}, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket identity metadata", scopeErr)
 		}

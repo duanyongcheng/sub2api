@@ -804,8 +804,28 @@ func (s *AccountUsageService) getOpenAIUsage(ctx context.Context, account *Accou
 	}
 
 	applyExtraToUsage(usage, account.Extra, now)
+	if account.IsOpenAISIWC() && (force || shouldRefreshOpenAICodexSnapshot(account, usage, now)) && s.shouldProbeOpenAICodexSnapshot(account.ID, now, force) {
+		if s.openAIQuotaService != nil {
+			if quotaUsage, err := s.openAIQuotaService.QueryUsage(WithScopedAdminAccountOperation(ctx, "accounts.usage.read"), account.ID); err == nil {
+				updates := buildOpenAIAutoResetUsageUpdates(quotaUsage, now)
+				if hasOpenAIQuotaObservation(updates) {
+					mergeAccountExtra(account, updates)
+					s.persistOpenAICodexProbeSnapshotContext(ctx, account.ID, updates)
+					applyExtraToUsage(usage, account.Extra, now)
+					usage.Source = "active"
+				}
+				if usage.Source != "active" {
+					usage.ErrorCode = errorCodeQuotaRefreshFailed
+					usage.Error = "Unable to refresh OpenAI quota; displayed values may be from an earlier observation"
+				}
+			} else {
+				usage.ErrorCode = errorCodeQuotaRefreshFailed
+				usage.Error = "Unable to refresh OpenAI quota; displayed values may be from an earlier observation"
+			}
+		}
+	}
 
-	if (force || shouldRefreshOpenAICodexSnapshot(account, usage, now)) && s.shouldProbeOpenAICodexSnapshot(account.ID, now, force) {
+	if !account.IsOpenAISIWC() && (force || shouldRefreshOpenAICodexSnapshot(account, usage, now)) && s.shouldProbeOpenAICodexSnapshot(account.ID, now, force) {
 		if adminaccess.RestrictedFromContext(ctx) != nil {
 			// 受限额度读取只调用额度 API，不生成 /responses 合成请求或消费重置次数。
 			if s.openAIQuotaService != nil {
@@ -900,7 +920,7 @@ func isOpenAICodexSnapshotStale(account *Account, now time.Time) bool {
 	// (/wham/usage body 的 codex_bengalfox),与 WSv2 无关——不能用 WSv2 门控其 staleness,否则首刷后
 	// codex_5h/7d 已存在→staleness 恒 false→spark 窗口永久冻结(外审第9轮 P1)。影子改按
 	// codex_usage_updated_at TTL 判定;实际查询频率仍由 shouldProbeOpenAICodexSnapshot 的缓存 TTL 节流。
-	if !account.IsShadow() && !account.IsOpenAIResponsesWebSocketV2Enabled() {
+	if !account.IsShadow() && !account.IsOpenAISIWC() && !account.IsOpenAIResponsesWebSocketV2Enabled() {
 		return false
 	}
 	if account.Extra == nil {
@@ -934,7 +954,7 @@ func (s *AccountUsageService) shouldProbeOpenAICodexSnapshot(accountID int64, no
 }
 
 func (s *AccountUsageService) probeOpenAICodexSnapshot(ctx context.Context, account *Account) (map[string]any, error) {
-	if account == nil || !account.IsOAuth() {
+	if account == nil || !account.IsOAuth() || account.IsOpenAISIWC() {
 		return nil, nil
 	}
 	accessToken := ""

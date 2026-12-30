@@ -20,6 +20,11 @@ type OpenAIOAuthService struct {
 	privacyClientFactory PrivacyClientFactory // 用于调用 chatgpt.com/backend-api（ImpersonateChrome）
 }
 
+const (
+	OpenAIAuthFlowCodex = "codex"
+	OpenAIAuthFlowSIWC  = "siwc"
+)
+
 // NewOpenAIOAuthService creates a new OpenAI OAuth service
 func NewOpenAIOAuthService(proxyRepo ProxyRepository, oauthClient OpenAIOAuthClient) *OpenAIOAuthService {
 	return &OpenAIOAuthService{
@@ -43,6 +48,18 @@ type OpenAIAuthURLResult struct {
 
 // GenerateAuthURL generates an OpenAI OAuth authorization URL
 func (s *OpenAIOAuthService) GenerateAuthURL(ctx context.Context, proxyID *int64, redirectURI, platform string) (*OpenAIAuthURLResult, error) {
+	return s.GenerateAuthURLWithFlow(ctx, proxyID, redirectURI, platform, OpenAIAuthFlowCodex)
+}
+
+// GenerateAuthURLWithFlow generates a Codex or SIWC authorization URL.
+func (s *OpenAIOAuthService) GenerateAuthURLWithFlow(ctx context.Context, proxyID *int64, redirectURI, platform, flow string) (*OpenAIAuthURLResult, error) {
+	flow = strings.ToLower(strings.TrimSpace(flow))
+	if flow == "" {
+		flow = OpenAIAuthFlowCodex
+	}
+	if flow != OpenAIAuthFlowCodex && flow != OpenAIAuthFlowSIWC {
+		return nil, infraerrors.New(http.StatusBadRequest, "OPENAI_OAUTH_FLOW_INVALID", "unsupported OpenAI OAuth flow")
+	}
 	// Generate PKCE values
 	state, err := openai.GenerateState()
 	if err != nil {
@@ -55,6 +72,17 @@ func (s *OpenAIOAuthService) GenerateAuthURL(ctx context.Context, proxyID *int64
 	}
 
 	codeChallenge := openai.GenerateCodeChallenge(codeVerifier)
+	nonce, deviceID := "", ""
+	if flow == OpenAIAuthFlowSIWC {
+		nonce, err = openai.GenerateRandomBase64URL()
+		if err != nil {
+			return nil, infraerrors.Newf(http.StatusInternalServerError, "OPENAI_SIWC_NONCE_FAILED", "failed to generate SIWC nonce: %v", err)
+		}
+		deviceID, err = openai.GenerateUUID()
+		if err != nil {
+			return nil, infraerrors.Newf(http.StatusInternalServerError, "OPENAI_SIWC_DEVICE_FAILED", "failed to generate SIWC device id: %v", err)
+		}
+	}
 
 	// Generate session ID
 	sessionID, err := openai.GenerateSessionID()
@@ -77,9 +105,15 @@ func (s *OpenAIOAuthService) GenerateAuthURL(ctx context.Context, proxyID *int64
 	// Use default redirect URI if not specified
 	if redirectURI == "" {
 		redirectURI = openai.DefaultRedirectURI
+		if flow == OpenAIAuthFlowSIWC {
+			redirectURI = openai.SIWCRedirectURI
+		}
 	}
 	normalizedPlatform := normalizeOpenAIOAuthPlatform(platform)
 	clientID, _ := openai.OAuthClientConfigByPlatform(normalizedPlatform)
+	if flow == OpenAIAuthFlowSIWC {
+		clientID = openai.SIWCDynamicClientID
+	}
 
 	// Store session
 	session := &openai.OAuthSession{
@@ -89,11 +123,17 @@ func (s *OpenAIOAuthService) GenerateAuthURL(ctx context.Context, proxyID *int64
 		RedirectURI:  redirectURI,
 		ProxyURL:     proxyURL,
 		CreatedAt:    time.Now(),
+		Flow:         flow,
+		Nonce:        nonce,
+		DeviceID:     deviceID,
 	}
 	s.sessionStore.Set(sessionID, session)
 
 	// Build authorization URL
 	authURL := openai.BuildAuthorizationURLForPlatform(state, codeChallenge, redirectURI, normalizedPlatform)
+	if flow == OpenAIAuthFlowSIWC {
+		authURL = openai.BuildSIWCAuthorizationURL(state, nonce, deviceID, codeChallenge, redirectURI)
+	}
 
 	return &OpenAIAuthURLResult{
 		AuthURL:   authURL,
@@ -108,6 +148,7 @@ type OpenAIExchangeCodeInput struct {
 	State       string
 	RedirectURI string
 	ProxyID     *int64
+	ClientID    string
 }
 
 // OpenAITokenInfo represents the token information for OpenAI
@@ -119,6 +160,8 @@ type OpenAITokenInfo struct {
 	ExpiresAt             int64  `json:"expires_at"`
 	ClientID              string `json:"client_id,omitempty"`
 	AuthMode              string `json:"auth_mode,omitempty"`
+	Scope                 string `json:"scope,omitempty"`
+	DeviceID              string `json:"device_id,omitempty"`
 	Email                 string `json:"email,omitempty"`
 	ChatGPTAccountID      string `json:"chatgpt_account_id,omitempty"`
 	ChatGPTUserID         string `json:"chatgpt_user_id,omitempty"`
@@ -135,6 +178,9 @@ func (s *OpenAIOAuthService) ExchangeCode(ctx context.Context, input *OpenAIExch
 	session, ok := s.sessionStore.Get(input.SessionID)
 	if !ok {
 		return nil, infraerrors.New(http.StatusBadRequest, "OPENAI_OAUTH_SESSION_NOT_FOUND", "session not found or expired")
+	}
+	if session.Flow == OpenAIAuthFlowSIWC {
+		return s.exchangeSIWCCode(ctx, input, session)
 	}
 	if input.State == "" {
 		return nil, infraerrors.New(http.StatusBadRequest, "OPENAI_OAUTH_STATE_REQUIRED", "oauth state is required")
@@ -359,6 +405,9 @@ func (s *OpenAIOAuthService) RefreshAccountToken(ctx context.Context, account *A
 		}
 		return s.ValidateCodexPersonalAccessToken(ctx, accessToken, proxyURL)
 	}
+	if account.IsOpenAISIWC() {
+		return s.refreshSIWCAccountToken(ctx, account, proxyURL)
+	}
 
 	refreshToken := account.GetCredential("refresh_token")
 	if refreshToken == "" {
@@ -426,7 +475,15 @@ func (s *OpenAIOAuthService) BuildAccountCredentials(tokenInfo *OpenAITokenInfo)
 	if strings.TrimSpace(tokenInfo.ClientID) != "" {
 		creds["client_id"] = strings.TrimSpace(tokenInfo.ClientID)
 	}
-	if tokenInfo.AuthMode == OpenAIAuthModePersonalAccessToken {
+	if tokenInfo.AuthMode == OpenAIAuthModeSIWC {
+		creds[openAIAuthModeCredentialKey] = OpenAIAuthModeSIWC
+		if strings.TrimSpace(tokenInfo.Scope) != "" {
+			creds["scope"] = tokenInfo.Scope
+		}
+		if strings.TrimSpace(tokenInfo.DeviceID) != "" {
+			creds["device_id"] = tokenInfo.DeviceID
+		}
+	} else if tokenInfo.AuthMode == OpenAIAuthModePersonalAccessToken {
 		creds[openAIAuthModeCredentialKey] = OpenAIAuthModePersonalAccessToken
 		creds[openAIAuthModeLegacyCredentialKey] = "personal_access_token"
 		creds["token_type"] = "Bearer"
