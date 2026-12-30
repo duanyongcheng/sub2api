@@ -938,6 +938,225 @@ describe('IQDetectionView', () => {
       vi.useRealTimers()
     }
   })
+
+  it('switches historical detection batches, sibling probe models, and sample status filters inside the detail dialog, and filters history by model', async () => {
+    const makeFpSample = (index: number, accountName: string, matched: boolean, prob: number, prediction = 'GPT-6.2') => ({
+      ...sampleRun().samples[0],
+      run_index: index,
+      account_id: 200 + index,
+      account_name: accountName,
+      ok: matched,
+      graded: true,
+      verdict: (matched ? 'normal' : 'degraded') as 'normal' | 'degraded',
+      fingerprint_eval: {
+        decision: 'scored' as const,
+        matched,
+        match_probability: prob,
+        probability: prob,
+        prediction,
+        expected_model: 'gpt-6.2-sol',
+        confidence_threshold: 75,
+        match_mode: 'family' as const,
+        used_outputs: 3
+      }
+    })
+
+    const solBatchLatest: IQDetectionRun = {
+      ...sampleRun(),
+      id: 952,
+      benchmark_type: 'dubias_fingerprint',
+      run_mode: 'account_patrol',
+      trigger_type: 'scheduled',
+      requested_model: 'gpt-6.2-sol',
+      tests_count: 6,
+      graded_count: 6,
+      correct_count: 5,
+      verdict: 'warning',
+      completed_at: '2026-12-30T04:30:07Z',
+      created_at: '2026-12-30T04:30:07Z',
+      samples: [
+        makeFpSample(1, 'sol-acc-1', true, 0.91),
+        makeFpSample(2, 'sol-acc-2', true, 0.89),
+        makeFpSample(3, 'sol-acc-bad', false, 0.96, 'GPT-5-mini'),
+        makeFpSample(4, 'sol-acc-4', true, 0.85),
+        makeFpSample(5, 'sol-acc-5', true, 0.88),
+        makeFpSample(6, 'sol-acc-6', true, 0.92)
+      ]
+    }
+    const solBatchMid: IQDetectionRun = {
+      ...solBatchLatest,
+      id: 948,
+      correct_count: 6,
+      verdict: 'normal',
+      completed_at: '2026-12-30T04:25:07Z',
+      created_at: '2026-12-30T04:25:07Z',
+      samples: [1, 2, 3, 4, 5, 6].map((idx) => makeFpSample(idx, `sol-mid-${idx}`, true, 0.95))
+    }
+    const solBatchOld: IQDetectionRun = {
+      ...solBatchLatest,
+      id: 940,
+      correct_count: 3,
+      verdict: 'warning',
+      completed_at: '2026-12-30T04:20:07Z',
+      created_at: '2026-12-30T04:20:07Z',
+      samples: [1, 2, 3, 4, 5, 6].map((idx) =>
+        makeFpSample(idx, `sol-old-${idx}`, idx <= 3, idx <= 3 ? 0.9 : 0.92, idx <= 3 ? 'GPT-6.2' : 'GPT-4o-mini')
+      )
+    }
+
+    const astraBatchLatest: IQDetectionRun = {
+      ...sampleRun(),
+      id: 953,
+      benchmark_type: 'dubias_fingerprint',
+      run_mode: 'account_patrol',
+      trigger_type: 'scheduled',
+      requested_model: 'gpt-6.3-astra',
+      tests_count: 1,
+      graded_count: 1,
+      correct_count: 0,
+      verdict: 'degraded',
+      completed_at: '2026-12-30T04:30:09Z',
+      created_at: '2026-12-30T04:30:09Z',
+      samples: [makeFpSample(1, 'astra-degraded-acc', false, 1.0, 'GPT-5-mini')]
+    }
+    const astraBatchPrev: IQDetectionRun = {
+      ...astraBatchLatest,
+      id: 949,
+      correct_count: 1,
+      verdict: 'normal',
+      completed_at: '2026-12-30T04:25:09Z',
+      created_at: '2026-12-30T04:25:09Z',
+      samples: [makeFpSample(1, 'astra-good-acc', true, 0.99, 'GPT-6.3')]
+    }
+
+    const overview = sampleOverview()
+    overview.groups[0].configured_benchmarks = ['dubias_fingerprint']
+    overview.groups[0].latest_run = astraBatchLatest
+    overview.groups[0].latest_runs_by_benchmark = { dubias_fingerprint: astraBatchLatest }
+    overview.groups[0].latest_runs_by_benchmark_model = {
+      dubias_fingerprint: {
+        'gpt-6.2-sol': solBatchLatest,
+        'gpt-6.3-astra': astraBatchLatest
+      }
+    }
+    apiMocks.getIQDetectionOverview.mockResolvedValue(overview)
+    apiMocks.listIQDetectionRuns.mockImplementation(async (params: { model?: string; group_id?: number } = {}) => {
+      if (params.model === 'gpt-6.2-sol') {
+        return { items: [solBatchLatest, solBatchMid, solBatchOld], total: 3, page: 1, page_size: 24, pages: 1 }
+      }
+      if (params.model === 'gpt-6.3-astra') {
+        return { items: [astraBatchLatest, astraBatchPrev], total: 2, page: 1, page_size: 24, pages: 1 }
+      }
+      return {
+        items: [astraBatchLatest, solBatchLatest, astraBatchPrev, solBatchMid, solBatchOld],
+        total: 5,
+        page: 1,
+        page_size: 20,
+        pages: 1
+      }
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    // Click gpt-6.2-sol line in overview Model Fingerprint column
+    const solEntry = wrapper.get('[data-testid="iq-group-fingerprint-detail-10"][data-model="gpt-6.2-sol"]')
+    await solEntry.trigger('click')
+    await flushPromises()
+
+    expect(apiMocks.listIQDetectionRuns).toHaveBeenCalledWith(
+      expect.objectContaining({
+        group_id: 10,
+        benchmark_type: 'dubias_fingerprint',
+        model: 'gpt-6.2-sol',
+        page_size: 24
+      }),
+      expect.any(AbortSignal)
+    )
+    expect(wrapper.get('[data-testid="iq-detail-batch-position"]').text()).toBe('第 1 / 3 批')
+    expect(wrapper.findAll('[data-testid^="iq-detail-batch-item-"]')).toHaveLength(3)
+    expect(wrapper.get('[data-testid="iq-detail-batch-newer"]').attributes('disabled')).toBeDefined()
+
+    // Filter samples to abnormal only -> reveals just #3 sol-acc-bad
+    expect(wrapper.findAll('[data-testid^="iq-fingerprint-sample-"]')).toHaveLength(6)
+    await wrapper.get('[data-testid="iq-detail-sample-filter-abnormal"]').trigger('click')
+    const abnormalCards = wrapper.findAll('[data-testid^="iq-fingerprint-sample-"]')
+    expect(abnormalCards).toHaveLength(1)
+    expect(abnormalCards[0].text()).toContain('sol-acc-bad')
+
+    // Step to older batch (#948) -> resets sample filter and updates batch metrics
+    await wrapper.get('[data-testid="iq-detail-batch-older"]').trigger('click')
+    expect(wrapper.get('[data-testid="iq-detail-batch-position"]').text()).toBe('第 2 / 3 批')
+    expect(wrapper.get('[data-testid="iq-fingerprint-run-summary"]').text()).toContain('通过率 100%')
+    expect(wrapper.get('[data-testid="iq-fingerprint-run-summary"]').text()).toContain('6/6')
+    expect(wrapper.findAll('[data-testid^="iq-fingerprint-sample-"]')).toHaveLength(6)
+
+    // Jump directly to oldest batch (#940) via batch card, then step back to newer (#948)
+    await wrapper.get('[data-testid="iq-detail-batch-item-940"]').trigger('click')
+    expect(wrapper.get('[data-testid="iq-detail-batch-position"]').text()).toBe('第 3 / 3 批')
+    expect(wrapper.get('[data-testid="iq-detail-batch-older"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-testid="iq-fingerprint-run-summary"]').text()).toContain('通过率 50%')
+    await wrapper.get('[data-testid="iq-detail-batch-newer"]').trigger('click')
+    expect(wrapper.get('[data-testid="iq-detail-batch-position"]').text()).toBe('第 2 / 3 批')
+
+    // Switch probe model inside dialog to gpt-6.3-astra
+    await wrapper.get('[data-testid="iq-detail-model-tab-gpt-6.3-astra"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="iq-detail-batch-position"]').text()).toBe('第 1 / 2 批')
+    expect(wrapper.get('[data-testid="iq-fingerprint-detail"]').text()).toContain('astra-degraded-acc')
+    await wrapper.get('[data-testid="iq-detail-batch-older"]').trigger('click')
+    expect(wrapper.get('[data-testid="iq-fingerprint-detail"]').text()).toContain('astra-good-acc')
+
+    // Filter Detection History table by model via toolbar Select
+    const modelFilter = wrapper.get('[data-testid="iq-history-model-filter"]')
+    await selectOption(modelFilter.get('.select-trigger').element as HTMLElement, 'gpt-6.2-sol')
+    expect(apiMocks.listIQDetectionRuns).toHaveBeenLastCalledWith(
+      expect.objectContaining({ model: 'gpt-6.2-sol', page: 1 }),
+      expect.any(AbortSignal)
+    )
+    expect(wrapper.find('[data-testid="iq-history-reset-filters"]').exists()).toBe(true)
+
+    await wrapper.get('[data-testid="iq-history-reset-filters"]').trigger('click')
+    await flushPromises()
+    expect(apiMocks.listIQDetectionRuns).toHaveBeenLastCalledWith(
+      expect.not.objectContaining({ model: 'gpt-6.2-sol' }),
+      expect.any(AbortSignal)
+    )
+  })
+
+  it('keeps the selected batch readable when batch history loading fails and recovers on retry', async () => {
+    const run = sampleRun()
+    run.benchmark_type = 'dubias_fingerprint'
+    const overview = sampleOverview()
+    overview.groups[0].configured_benchmarks = ['dubias_fingerprint']
+    overview.groups[0].latest_run = run
+    overview.groups[0].latest_runs_by_benchmark_model = { dubias_fingerprint: { 'gpt-5.4': run } }
+    apiMocks.getIQDetectionOverview.mockResolvedValue(overview)
+    apiMocks.listIQDetectionRuns
+      .mockResolvedValueOnce({ items: [run], total: 1, page: 1, page_size: 20, pages: 1 })
+      .mockRejectedValueOnce(new Error('network timeout'))
+      .mockResolvedValueOnce({
+        items: [run, { ...run, id: 899, completed_at: '2026-11-15T08:05:00Z' }],
+        total: 2,
+        page: 1,
+        page_size: 24,
+        pages: 1
+      })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="iq-group-fingerprint-detail-10"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="detail-dialog"]').text()).toContain('codex-team-01')
+    expect(wrapper.find('[data-testid="iq-detail-batch-retry"]').exists()).toBe(true)
+
+    await wrapper.get('[data-testid="iq-detail-batch-retry"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="iq-detail-batch-retry"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="iq-detail-batch-position"]').text()).toBe('第 1 / 2 批')
+  })
 })
 
 describe('IQDetectionSettingsPanel', () => {
