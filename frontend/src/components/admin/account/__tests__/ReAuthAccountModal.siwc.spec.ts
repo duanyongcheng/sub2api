@@ -1,5 +1,5 @@
 import { defineComponent, h, nextTick } from 'vue'
-import { mount } from '@vue/test-utils'
+import { mount, flushPromises } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
@@ -22,7 +22,8 @@ const mocks = vi.hoisted(() => ({
       device_id: 'device-id'
     }),
     buildCredentials: vi.fn((token: Record<string, unknown>) => token),
-    buildExtraInfo: vi.fn(() => ({}))
+    buildExtraInfo: vi.fn(() => ({})),
+    validateRefreshToken: vi.fn()
   }
 }))
 
@@ -108,5 +109,68 @@ describe('admin ReAuthAccountModal SIWC', () => {
     const wrapper = mountModal(openAIAccount())
     wrapper.findComponent(OAuthAuthorizationFlow).vm.$emit('reset-authorization')
     expect(mocks.openaiOAuthState.resetState).toHaveBeenCalled()
+  })
+
+  it('requests the SIWC flow after manually switching a Codex account to the SIWC radio', async () => {
+    const wrapper = mountModal(openAIAccount())
+    const flow = wrapper.findComponent(OAuthAuthorizationFlow)
+
+    flow.vm.$emit('generate-url')
+    await nextTick()
+    expect(mocks.openaiOAuthState.generateAuthUrl).toHaveBeenLastCalledWith(null, undefined, 'codex')
+
+    await flow.find('input[value="siwc"]').setValue()
+    expect(mocks.openaiOAuthState.resetState).toHaveBeenCalledTimes(1)
+    flow.vm.$emit('generate-url')
+    await nextTick()
+    expect(mocks.openaiOAuthState.generateAuthUrl).toHaveBeenLastCalledWith(null, undefined, 'siwc')
+  })
+
+  it('requests the Codex flow after manually switching a SIWC account back to manual', async () => {
+    const wrapper = mountModal(openAIAccount('siwc'))
+    const flow = wrapper.findComponent(OAuthAuthorizationFlow)
+
+    flow.vm.$emit('generate-url')
+    await nextTick()
+    expect(mocks.openaiOAuthState.generateAuthUrl).toHaveBeenLastCalledWith(null, undefined, 'siwc')
+
+    await flow.find('input[value="manual"]').setValue()
+    expect(mocks.openaiOAuthState.resetState).toHaveBeenCalledTimes(1)
+    flow.vm.$emit('generate-url')
+    await nextTick()
+    expect(mocks.openaiOAuthState.generateAuthUrl).toHaveBeenLastCalledWith(null, undefined, 'codex')
+  })
+
+  it('switches a SIWC account back to Codex via the refresh-token radio', async () => {
+    const codexToken = { access_token: 'codex-at', refresh_token: 'codex-rt', client_id: 'app_codex' }
+    mocks.openaiOAuthState.validateRefreshToken.mockResolvedValueOnce(codexToken)
+    mocks.applyOAuthCredentials.mockResolvedValueOnce({ ...openAIAccount(), id: 7 })
+    const wrapper = mountModal(openAIAccount('siwc'))
+    const flow = wrapper.findComponent(OAuthAuthorizationFlow)
+
+    await flow.find('input[value="refresh_token"]').setValue()
+    expect(mocks.openaiOAuthState.resetState).toHaveBeenCalledTimes(1)
+    flow.vm.$emit('validate-refresh-token', 'codex-rt')
+    await flushPromises()
+
+    expect(mocks.openaiOAuthState.validateRefreshToken).toHaveBeenCalledWith('codex-rt', null)
+    expect(mocks.applyOAuthCredentials).toHaveBeenCalledWith(7, expect.objectContaining({
+      type: 'oauth',
+      credentials: codexToken
+    }))
+    expect(mocks.applyOAuthCredentials.mock.calls[0]?.[1]?.credentials).not.toHaveProperty('auth_mode')
+  })
+
+  it('falls back to the raw API message for RT re-auth failures without a mapped code', async () => {
+    mocks.openaiOAuthState.validateRefreshToken.mockResolvedValueOnce({ access_token: 'at', refresh_token: 'rt' })
+    mocks.applyOAuthCredentials.mockRejectedValueOnce({ status: 400, reason: 'UNKNOWN_REASON', message: 'backend says no' })
+    const wrapper = mountModal(openAIAccount('siwc'))
+    const flow = wrapper.findComponent(OAuthAuthorizationFlow)
+
+    await flow.find('input[value="refresh_token"]').setValue()
+    flow.vm.$emit('validate-refresh-token', 'rt')
+    await flushPromises()
+
+    expect(mocks.showError).toHaveBeenCalledWith('backend says no')
   })
 })

@@ -3678,6 +3678,7 @@ import {
   parseDateTimeLocalInput
 } from '@/utils/format'
 import { extractApiErrorMessage, extractI18nErrorMessage } from '@/utils/apiError'
+import { isOpenAISiwcCredentials, stripSiwcCodexExtra } from '@/utils/openaiSiwc'
 import { createStableObjectKeyResolver } from '@/utils/stableObjectKey'
 import { supportsAccountQuota } from '@/utils/accountQuota'
 import { getAccountExpiryTimestamp } from '@/components/account/accountExpiry'
@@ -4380,7 +4381,7 @@ const customBaseUrl = ref('')
 
 // OpenAI 自动透传开关（OAuth/API Key）
 const openaiPassthroughEnabled = ref(false)
-const isOpenAISiwc = computed(() => (props.account?.credentials as Record<string, unknown> | undefined)?.auth_mode === 'siwc')
+const isOpenAISiwc = computed(() => isOpenAISiwcCredentials(props.account?.credentials))
 const openaiPassthroughModelFilterEnabled = ref(false)
 // OpenAI Codex namespace 工具摊平兼容开关（仅 OAuth），缺省关闭即原样保留
 const openaiFlattenNamespacesEnabled = ref(false)
@@ -6785,18 +6786,7 @@ const handleSubmit = async () => {
       }
 
       if (isOpenAISiwc.value) {
-        for (const key of [
-          'openai_responses_flatten_namespaces',
-          'codex_image_generation_bridge',
-          'codex_image_generation_bridge_enabled',
-          'codex_image_generation_explicit_tool_policy',
-          'codex_video_read_bridge',
-          'codex_video_read_bridge_enabled',
-          'codex_cli_only',
-          'codex_cli_only_allow_app_server',
-          'codex_request_compression',
-          'codex_fingerprint_mode'
-        ]) delete newExtra[key]
+        stripSiwcCodexExtra(newExtra, { includePrivacyMode: true })
       }
 
       updatePayload.extra = newExtra

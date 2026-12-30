@@ -546,6 +546,7 @@ describe('EditAccountModal', () => {
       codex_request_compression: true,
       codex_fingerprint_mode: 'full',
       openai_responses_flatten_namespaces: true,
+      privacy_mode: 'training_off',
       openai_oauth_responses_websockets_v2_mode: 'ctx_pool',
       openai_oauth_responses_websockets_v2_enabled: true,
       openai_passthrough: true,
@@ -571,6 +572,8 @@ describe('EditAccountModal', () => {
     expect(extra).not.toHaveProperty('codex_cli_only')
     expect(extra).not.toHaveProperty('codex_request_compression')
     expect(extra).not.toHaveProperty('codex_fingerprint_mode')
+    expect(extra).not.toHaveProperty('openai_responses_flatten_namespaces')
+    expect(extra).not.toHaveProperty('privacy_mode')
     wrapper.unmount()
   })
 

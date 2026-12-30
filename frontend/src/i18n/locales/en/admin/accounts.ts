@@ -1377,6 +1377,12 @@ export default {
             OPENAI_SIWC_NONCE_INVALID: 'The SIWC nonce is invalid.',
             OPENAI_SIWC_CREDENTIALS_MISSING: 'The SIWC credentials are incomplete.',
             OPENAI_SIWC_AUDIENCE_INVALID: 'The SIWC token audience is invalid.',
+            OPENAI_SIWC_CODE_REQUIRED: 'The SIWC authorization code is required.',
+            OPENAI_SIWC_UNAVAILABLE: 'SIWC authorization is temporarily unavailable. Please retry later.',
+            OPENAI_SIWC_NONCE_FAILED: 'Failed to generate the SIWC nonce. Please retry.',
+            OPENAI_SIWC_DEVICE_FAILED: 'Failed to generate the SIWC device ID. Please retry.',
+            OPENAI_SIWC_PRIVACY_UNSUPPORTED: 'SIWC accounts do not support privacy settings.',
+            OPENAI_OAUTH_FLOW_INVALID: 'Unsupported OpenAI authorization flow.',
             OPENAI_OAUTH_PROXY_REQUIRED:
               'No proxy is configured and this server could not reach OpenAI directly, so the OpenAI OAuth request failed. Select a proxy that can access OpenAI and retry; if the authorization code has expired, regenerate the authorization URL.'
           },

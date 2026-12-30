@@ -4399,6 +4399,7 @@ import {
 } from '@/composables/useAccountOAuth'
 import { useOpenAIOAuth } from '@/composables/useOpenAIOAuth'
 import { extractI18nErrorMessage } from '@/utils/apiError'
+import { codexImportContainsSiwc, stripSiwcCodexExtra } from '@/utils/openaiSiwc'
 import { useGeminiOAuth } from '@/composables/useGeminiOAuth'
 import { useAntigravityOAuth } from '@/composables/useAntigravityOAuth'
 import { useGrokOAuth } from '@/composables/useGrokOAuth'
@@ -7096,18 +7097,7 @@ const handleOpenAIExchange = async (authCode: string) => {
     const extra = buildOpenAIExtra(oauthExtra)
     const shouldCreateOpenAI = form.platform === 'openai'
     if (shouldCreateOpenAI && isSiwc && extra) {
-      for (const key of [
-        'openai_responses_flatten_namespaces',
-        'codex_image_generation_bridge',
-        'codex_image_generation_bridge_enabled',
-        'codex_image_generation_explicit_tool_policy',
-        'codex_video_read_bridge',
-        'codex_video_read_bridge_enabled',
-        'codex_cli_only',
-        'codex_cli_only_allow_app_server',
-        'codex_request_compression',
-        'codex_fingerprint_mode'
-      ]) delete extra[key]
+      stripSiwcCodexExtra(extra)
     }
 
     // Add model mapping for OpenAI OAuth accounts（透传模式下不应用）
@@ -7237,7 +7227,11 @@ const handleOpenAIImportCodexSession = async (content: string) => {
   oauthClient.error.value = ''
 
   try {
-    const extra = buildOpenAICodexImportExtra()
+    let extra = buildOpenAICodexImportExtra()
+    if (extra && codexImportContainsSiwc(trimmed)) {
+      stripSiwcCodexExtra(extra)
+      if (Object.keys(extra).length === 0) extra = undefined
+    }
     const result = await adminAPI.accounts.importCodexSession({
       content: trimmed,
       name: form.name,
@@ -7287,11 +7281,12 @@ const handleOpenAIImportCodexSession = async (content: string) => {
 
     appStore.showError(t('admin.accounts.oauth.openai.codexSessionImportFailed'))
   } catch (error: any) {
-    oauthClient.error.value =
-      error.response?.data?.detail ||
-      error.response?.data?.message ||
-      error.message ||
+    oauthClient.error.value = extractI18nErrorMessage(
+      error,
+      t,
+      'admin.accounts.oauth.openai.errors',
       t('admin.accounts.oauth.openai.codexSessionImportFailed')
+    )
     appStore.showError(oauthClient.error.value)
   } finally {
     oauthClient.loading.value = false

@@ -664,11 +664,12 @@ const handleValidateRefreshToken = async (refreshTokenInput: string) => {
       emit('reauthorized', updatedAccount)
       handleClose()
     } catch (error: any) {
-      openaiOAuth.error.value =
-        error.response?.data?.detail ||
-        error.response?.data?.message ||
-        error.message ||
+      openaiOAuth.error.value = extractI18nErrorMessage(
+        error,
+        t,
+        'admin.accounts.oauth.openai.errors',
         t('admin.accounts.oauth.authFailed')
+      )
       appStore.showError(openaiOAuth.error.value)
     } finally {
       openaiOAuth.loading.value = false

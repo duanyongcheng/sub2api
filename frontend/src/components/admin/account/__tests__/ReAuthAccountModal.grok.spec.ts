@@ -33,7 +33,9 @@ describe('ReAuthAccountModal Grok re-auth paths', () => {
 
   it('defaults reauth to refresh_token or sso_cookie (not password)', () => {
     expect(source).toContain('grokInitialInputMethod')
-    expect(source).toContain(':initial-input-method="grokInitialInputMethod"')
+    expect(source).toContain(
+      ':initial-input-method="isSIWC && !hasSparkShadow ? \'siwc\' : grokInitialInputMethod"'
+    )
     expect(source).toContain("return 'sso_cookie'")
     expect(source).toContain("return 'refresh_token'")
     expect(source).not.toContain("return 'email_password'")

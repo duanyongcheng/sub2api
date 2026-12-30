@@ -1483,6 +1483,12 @@ export default {
             OPENAI_SIWC_NONCE_INVALID: 'SIWC nonce 无效。',
             OPENAI_SIWC_CREDENTIALS_MISSING: 'SIWC 凭据不完整。',
             OPENAI_SIWC_AUDIENCE_INVALID: 'SIWC Token audience 无效。',
+            OPENAI_SIWC_CODE_REQUIRED: '缺少 SIWC 授权码。',
+            OPENAI_SIWC_UNAVAILABLE: 'SIWC 授权暂时不可用，请稍后重试。',
+            OPENAI_SIWC_NONCE_FAILED: '生成 SIWC nonce 失败，请重试。',
+            OPENAI_SIWC_DEVICE_FAILED: '生成 SIWC 设备 ID 失败，请重试。',
+            OPENAI_SIWC_PRIVACY_UNSUPPORTED: 'SIWC 账号不支持隐私设置。',
+            OPENAI_OAUTH_FLOW_INVALID: '不支持的 OpenAI 授权方式。',
             OPENAI_OAUTH_PROXY_REQUIRED:
               '未设置代理，当前服务器无法直连 OpenAI，导致 OpenAI OAuth 请求失败。请先选择可访问 OpenAI 的代理后重试；如果授权码已失效，请重新生成授权链接。'
           },

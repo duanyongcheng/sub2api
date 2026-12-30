@@ -8,12 +8,22 @@ vi.mock('vue-i18n', async (importOriginal) => {
 
 import PlatformTypeBadge from '../PlatformTypeBadge.vue'
 
+const mountBadge = (props: Record<string, unknown>) => mount(PlatformTypeBadge, {
+  props: { platform: 'openai', type: 'oauth', ...props },
+  global: { stubs: { Icon: true, PlatformIcon: true, GrokFreeIcon: true } }
+})
+
 describe('PlatformTypeBadge SIWC', () => {
   it('renders SIWC as the OpenAI OAuth mode label', () => {
-    const wrapper = mount(PlatformTypeBadge, {
-      props: { platform: 'openai', type: 'oauth', authMode: 'siwc' },
-      global: { stubs: { Icon: true, PlatformIcon: true, GrokFreeIcon: true } }
-    })
-    expect(wrapper.text()).toContain('SIWC')
+    expect(mountBadge({ authMode: 'siwc' }).text()).toContain('SIWC')
+  })
+
+  it('hides the privacy badge for SIWC accounts even with a stale privacy_mode', () => {
+    const siwc = mountBadge({ authMode: 'siwc', privacyMode: 'training_off' })
+    expect(siwc.text()).not.toContain('Private')
+    expect(siwc.html()).not.toContain('admin.accounts.privacyTrainingOff')
+
+    const codex = mountBadge({ privacyMode: 'training_off' })
+    expect(codex.text()).toContain('Private')
   })
 })

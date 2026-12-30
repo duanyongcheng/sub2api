@@ -991,9 +991,12 @@ const emailPasswordOptionEnabled = computed(
 const showLocalCallbackNotice = computed(() => props.platform === 'openai' || props.platform === 'grok')
 
 // Local state used by the platform-specific authorization labels below.
-const inputMethod = ref<AuthInputMethod>(
-  !props.showSiwcOption && props.initialInputMethod === 'siwc' ? 'manual' : props.initialInputMethod
-)
+// SIWC can only be selected when the parent enables the SIWC option; otherwise
+// fall back to the Codex manual flow. Shared by init, the prop watcher and reset().
+const resolveInputMethod = (method: AuthInputMethod): AuthInputMethod =>
+  !props.showSiwcOption && method === 'siwc' ? 'manual' : method
+
+const inputMethod = ref<AuthInputMethod>(resolveInputMethod(props.initialInputMethod))
 
 // Get translation key based on platform
 const getOAuthKey = (key: string) => {
@@ -1125,7 +1128,7 @@ const handleAuthorizePassword = () => {
 
 // Watchers
 watch(() => props.initialInputMethod, (newVal) => {
-  inputMethod.value = !props.showSiwcOption && newVal === 'siwc' ? 'manual' : newVal
+  inputMethod.value = resolveInputMethod(newVal)
 })
 
 watch(() => props.showSiwcOption, (enabled) => {
@@ -1262,7 +1265,7 @@ defineExpose({
     codexPATInput.value = ''
     ssoCookieInput.value = ''
     emailPasswordInput.value = ''
-    inputMethod.value = props.initialInputMethod
+    inputMethod.value = resolveInputMethod(props.initialInputMethod)
     showHelpDialog.value = false
   }
 })

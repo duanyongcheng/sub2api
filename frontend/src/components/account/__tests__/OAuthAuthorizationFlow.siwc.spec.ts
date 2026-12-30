@@ -53,4 +53,50 @@ describe('OAuthAuthorizationFlow SIWC', () => {
 
     expect(wrapper.emitted('reset-authorization')).toHaveLength(2)
   })
+
+  it('falls back to manual on init and reset() when SIWC is requested but not offered', async () => {
+    const wrapper = mount(OAuthAuthorizationFlow, {
+      props: {
+        addMethod: 'oauth',
+        platform: 'openai',
+        showManualOption: true,
+        showSiwcOption: false,
+        showRefreshTokenOption: true,
+        showCookieOption: false,
+        initialInputMethod: 'siwc'
+      },
+      global: { plugins: [createPinia()], stubs: { Icon: true } }
+    })
+    const vm = wrapper.vm as unknown as { inputMethod: string; reset: () => void }
+    expect(vm.inputMethod).toBe('manual')
+    expect(wrapper.find('input[value="siwc"]').exists()).toBe(false)
+
+    await wrapper.find('input[value="refresh_token"]').setValue()
+    expect(vm.inputMethod).toBe('refresh_token')
+
+    vm.reset()
+    await flushPromises()
+    expect(vm.inputMethod).toBe('manual')
+  })
+
+  it('reset() restores SIWC when the option is offered', async () => {
+    const wrapper = mount(OAuthAuthorizationFlow, {
+      props: {
+        addMethod: 'oauth',
+        platform: 'openai',
+        showManualOption: true,
+        showSiwcOption: true,
+        showCookieOption: false,
+        initialInputMethod: 'siwc'
+      },
+      global: { plugins: [createPinia()], stubs: { Icon: true } }
+    })
+    const vm = wrapper.vm as unknown as { inputMethod: string; reset: () => void }
+    await wrapper.find('input[value="manual"]').setValue()
+    expect(vm.inputMethod).toBe('manual')
+
+    vm.reset()
+    await flushPromises()
+    expect(vm.inputMethod).toBe('siwc')
+  })
 })
