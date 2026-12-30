@@ -766,6 +766,7 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		}
 	}
 	wasOveragesEnabled := account.IsOveragesEnabled()
+	previousCredentials := maps.Clone(account.Credentials)
 
 	if input.Name != "" {
 		account.Name = input.Name
@@ -877,6 +878,12 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 	}
 	if input.Extra == nil {
 		account.Extra = prepareCodexFingerprintExtraForUpdate(account, account.Extra)
+	}
+	// Every OpenAI OAuth credential replacement (Re-Auth, JSON / Custom Admin
+	// Key import, PUT) lands here, and the repository persists the full extra
+	// map, so purging on the fresh row is what actually deletes the keys.
+	if account.Platform == PlatformOpenAI && account.IsOpenAIOAuth() && !account.IsCredentialShadow() {
+		PurgeOpenAIOAuthSwitchExtra(account.Extra, previousCredentials, account.Credentials)
 	}
 	if groupSyncUpdate != nil && *groupSyncUpdate {
 		if requestedProbeEnabledUpdate != nil && !*requestedProbeEnabledUpdate {

@@ -176,6 +176,10 @@ type OpenAIRefreshTokenRequest struct {
 	RT           string `json:"rt"`
 	ClientID     string `json:"client_id"`
 	ProxyID      *int64 `json:"proxy_id"`
+	// AuthMode "siwc" refreshes against the SIWC token endpoint with the issued
+	// client_id; empty keeps the Codex refresh flow.
+	AuthMode string `json:"auth_mode"`
+	DeviceID string `json:"device_id"`
 }
 
 type OpenAICodexPATCreateRequest struct {
@@ -228,6 +232,32 @@ func (h *OpenAIOAuthHandler) RefreshToken(c *gin.Context) {
 		if err == nil && proxy != nil {
 			proxyURL = proxy.URL()
 		}
+	}
+
+	// SIWC grants are bound to their issued client_id and a different token
+	// URL; never let them fall through to the Codex refresh request.
+	authMode := strings.TrimSpace(req.AuthMode)
+	if authMode != "" && !strings.EqualFold(authMode, service.OpenAIAuthModeSIWC) {
+		response.ErrorFrom(c, infraerrors.BadRequest("OPENAI_REFRESH_AUTH_MODE_UNSUPPORTED", "auth_mode must be empty or siwc"))
+		return
+	}
+	if authMode != "" || strings.EqualFold(strings.TrimSpace(req.ClientID), openai.SIWCDynamicClientID) {
+		clientID := strings.TrimSpace(req.ClientID)
+		if clientID == "" || strings.EqualFold(clientID, openai.SIWCDynamicClientID) {
+			response.ErrorFrom(c, infraerrors.BadRequest("OPENAI_SIWC_CLIENT_ID_REQUIRED", "SIWC requires the issued client_id"))
+			return
+		}
+		tokenInfo, err := h.openaiOAuthService.RefreshSIWCTokenWithClientID(c.Request.Context(), refreshToken, proxyURL, clientID, req.DeviceID)
+		if err != nil {
+			if scoped {
+				response.Error(c, 502, "调用方令牌刷新失败")
+				return
+			}
+			response.ErrorFrom(c, err)
+			return
+		}
+		response.Success(c, tokenInfo)
+		return
 	}
 
 	// 未指定 client_id 时，根据请求路径平台自动设置默认值，避免 repository 层盲猜

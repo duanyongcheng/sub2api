@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -291,6 +292,8 @@ func (h *AccountHandler) importCodexSessions(ctx context.Context, req CodexSessi
 			}
 			mergedCredentials := mergeCodexImportCredentials(existing.Credentials, credentials, item)
 			mergedExtra := mergeCodexImportMap(existing.Extra, extra)
+			service.PurgeOpenAIOAuthSwitchExtra(mergedExtra, existing.Credentials, mergedCredentials)
+			grantReplaced := oauthGrantReplaced(existing.Credentials, mergedCredentials)
 			updateInput := &service.UpdateAccountInput{
 				Credentials:        mergedCredentials,
 				Extra:              mergedExtra,
@@ -324,6 +327,15 @@ func (h *AccountHandler) importCodexSessions(ctx context.Context, req CodexSessi
 					Message: updateErr.Error(),
 				})
 				continue
+			}
+			if grantReplaced {
+				// Same as Re-Auth: a new grant / protocol must not stay blocked by
+				// the error or rate-limit state the previous grant accumulated.
+				if cleared, clearErr := h.adminService.ClearAccountError(ctx, existing.ID); clearErr != nil {
+					slog.Warn("codex_import.clear_error_failed", "account_id", existing.ID, "err", clearErr)
+				} else if cleared != nil {
+					updated = cleared
+				}
 			}
 			if h.tokenCacheInvalidator != nil && updated != nil {
 				_ = h.tokenCacheInvalidator.InvalidateToken(ctx, updated)
@@ -1169,6 +1181,7 @@ func mergeCodexImportCredentials(existing, incoming map[string]any, item *codexI
 	} else if item.AuthMode == service.OpenAIAuthModeSIWC {
 		purgeCodexImportCrossProtocolCredentials(out)
 		out["auth_mode"] = service.OpenAIAuthModeSIWC
+		service.PurgeOpenAIOAuthStaleSubjectCredentials(out, existing, incoming)
 		out["client_id"] = item.ClientID
 		if item.Scope != "" {
 			out["scope"] = item.Scope
@@ -1190,6 +1203,7 @@ func mergeCodexImportCredentials(existing, incoming map[string]any, item *codexI
 			out["client_id"] = openai.ClientID
 		}
 		purgeCodexImportCrossProtocolCredentials(out)
+		service.PurgeOpenAIOAuthStaleSubjectCredentials(out, existing, incoming)
 	} else if (item.RefreshToken != "" || item.AuthMode != "") && !strings.EqualFold(item.AuthMode, service.OpenAIAuthModeAgentIdentity) {
 		purgeCodexImportCrossProtocolCredentials(out)
 	}
@@ -1198,6 +1212,7 @@ func mergeCodexImportCredentials(existing, incoming map[string]any, item *codexI
 		delete(out, "scope")
 		delete(out, "device_id")
 		purgeCodexImportCrossProtocolCredentials(out)
+		service.PurgeOpenAIOAuthStaleSubjectCredentials(out, existing, incoming)
 	}
 	return out
 }
@@ -1224,7 +1239,7 @@ func validateCodexImportCredentialTransition(existing map[string]any, item *code
 }
 
 func purgeCodexImportCrossProtocolCredentials(credentials map[string]any) {
-	for _, key := range []string{"openai_auth_mode", "token_type", "agent_runtime_id", "agent_private_key", "task_id"} {
+	for _, key := range []string{"openai_auth_mode", "token_type", "agent_runtime_id", "agent_private_key", "task_id", "chatgpt_account_is_fedramp"} {
 		delete(credentials, key)
 	}
 }
