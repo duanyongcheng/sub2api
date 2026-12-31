@@ -60,6 +60,7 @@ func normalizeOpenAISIWCBody(body []byte, compact, websocket bool) ([]byte, erro
 		items := make([]string, 0, len(input.Array()))
 		effort := ""
 		changed := false
+		var itemErr error
 		input.ForEach(func(_, item gjson.Result) bool {
 			if item.Get("type").String() == "configuration_update" {
 				changed = true
@@ -68,9 +69,20 @@ func normalizeOpenAISIWCBody(body []byte, compact, websocket bool) ([]byte, erro
 				}
 				return true
 			}
-			items = append(items, item.Raw)
+			rewritten, roleChanged, rewriteErr := rewriteOpenAISIWCSystemMessageItem(item)
+			if rewriteErr != nil {
+				itemErr = rewriteErr
+				return false
+			}
+			if roleChanged {
+				changed = true
+			}
+			items = append(items, rewritten)
 			return true
 		})
+		if itemErr != nil {
+			return nil, itemErr
+		}
 		if changed {
 			normalized = replaceOpenAIRawInput(normalized, input, items)
 			if effort != "" {
@@ -78,6 +90,17 @@ func normalizeOpenAISIWCBody(body []byte, compact, websocket bool) ([]byte, erro
 				if err != nil {
 					return nil, err
 				}
+			}
+		}
+	} else if input.IsObject() {
+		rewritten, roleChanged, rewriteErr := rewriteOpenAISIWCSystemMessageItem(input)
+		if rewriteErr != nil {
+			return nil, rewriteErr
+		}
+		if roleChanged {
+			normalized, err = sjson.SetRawBytes(normalized, "input", []byte(rewritten))
+			if err != nil {
+				return nil, err
 			}
 		}
 	}
@@ -99,4 +122,49 @@ func normalizeOpenAISIWCBody(body []byte, compact, websocket bool) ([]byte, erro
 		}
 	}
 	return sjson.SetBytes(normalized, "store", false)
+}
+
+func rewriteOpenAISIWCSystemMessageItem(item gjson.Result) (string, bool, error) {
+	if !item.IsObject() {
+		return item.Raw, false, nil
+	}
+	itemType := ""
+	role := ""
+	roleCount := 0
+	item.ForEach(func(key, value gjson.Result) bool {
+		switch key.Str {
+		case "type":
+			if value.Type == gjson.String {
+				itemType = strings.TrimSpace(value.String())
+			} else {
+				itemType = value.Raw
+			}
+		case "role":
+			roleCount++
+			if value.Type == gjson.String {
+				role = strings.TrimSpace(value.String())
+			} else {
+				role = ""
+			}
+		}
+		return true
+	})
+	if roleCount == 0 || (itemType != "" && itemType != "message") || !strings.EqualFold(role, "system") {
+		return item.Raw, false, nil
+	}
+	raw := item.Raw
+	if roleCount > 1 {
+		for i := 0; i < roleCount; i++ {
+			var err error
+			raw, err = sjson.Delete(raw, "role")
+			if err != nil {
+				return "", false, err
+			}
+		}
+	}
+	rewritten, err := sjson.Set(raw, "role", "developer")
+	if err != nil {
+		return "", false, err
+	}
+	return rewritten, true, nil
 }

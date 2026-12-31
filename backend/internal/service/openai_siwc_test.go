@@ -51,13 +51,103 @@ func TestApplyOpenAISIWCHeaders(t *testing.T) {
 }
 
 func TestNormalizeOpenAISIWCBody(t *testing.T) {
-	body, err := normalizeOpenAISIWCBody([]byte(`{"model":"gpt","input":[{"type":"configuration_update","reasoning":{"effort":"high"}},{"role":"user","content":"hi"}],"temperature":0.2,"instructions":"  ","background":true}`), false, false)
+	body, err := normalizeOpenAISIWCBody([]byte(`{"model":"gpt","input":[{"type":"configuration_update","reasoning":{"effort":"high"}},{"role":"system","content":"be terse","large_id":9007199254740993},{"type":"message","role":"system","content":[{"type":"input_text","text":"follow rules"}]},{"role":"user","content":"hi"}],"temperature":0.2,"instructions":"  ","background":true}`), false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	root := gjson.ParseBytes(body)
-	if root.Get("temperature").Exists() || root.Get("instructions").Exists() || !root.Get("stream").Bool() || root.Get("store").Bool() || root.Get("reasoning.effort").String() != "high" || len(root.Get("input").Array()) != 1 || !root.Get("background").Bool() {
+	if root.Get("temperature").Exists() || root.Get("instructions").Exists() || !root.Get("stream").Bool() || root.Get("store").Bool() || root.Get("reasoning.effort").String() != "high" || len(root.Get("input").Array()) != 3 || !root.Get("background").Bool() {
 		t.Fatalf("unexpected normalized body: %s", body)
+	}
+	require.Equal(t, "developer", root.Get("input.0.role").String())
+	require.Equal(t, "9007199254740993", root.Get("input.0.large_id").Raw)
+	require.Equal(t, "developer", root.Get("input.1.role").String())
+	require.Equal(t, "user", root.Get("input.2.role").String())
+
+	singleObjBody, err := normalizeOpenAISIWCBody([]byte(`{"model":"gpt-6.2-sol","input":{"role":"system","content":"你好，测试一下"}}`), false, false)
+	require.NoError(t, err)
+	require.Equal(t, "developer", gjson.GetBytes(singleObjBody, "input.role").String())
+}
+
+func TestOpenAIGatewayForwardAsChatCompletionsSIWCRewritesSystemRoleToDeveloper(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	for _, tc := range []struct {
+		name               string
+		body               string
+		want               []string
+		wantPromptCacheKey bool
+	}{
+		{
+			name:               "system-only chat completions message",
+			body:               `{"model":"gpt-6.2-sol","messages":[{"role":"system","content":"你好，测试一下"}]}`,
+			want:               []string{"developer"},
+			wantPromptCacheKey: true,
+		},
+		{
+			name:               "system and user chat completions messages",
+			body:               `{"model":"gpt-6.2-sol","messages":[{"role":"system","content":"You are helpful."},{"role":"user","content":"你好，测试一下"}]}`,
+			want:               []string{"developer", "user"},
+			wantPromptCacheKey: true,
+		},
+		{
+			name:               "responses-shaped body on chat completions endpoint",
+			body:               `{"model":"gpt-6.2-sol","input":[{"role":"system","content":"你好，测试一下"}]}`,
+			want:               []string{"developer"},
+			wantPromptCacheKey: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(tc.body))
+			c.Request.Header.Set("Content-Type", "application/json")
+
+			sse := strings.Join([]string{
+				`data: {"type":"response.created","response":{"id":"resp-siwc-cc","model":"gpt-6.2-sol","status":"in_progress","output":[]}}`,
+				"",
+				`data: {"type":"response.output_text.delta","delta":"你好！"}`,
+				"",
+				`data: {"type":"response.completed","response":{"id":"resp-siwc-cc","object":"response","model":"gpt-6.2-sol","status":"completed","output":[{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"你好！"}]}],"usage":{"input_tokens":8,"output_tokens":3,"total_tokens":11}}}`,
+				"",
+				"data: [DONE]",
+				"",
+			}, "\n")
+			upstream := &httpUpstreamRecorder{resp: &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+				Body:       io.NopCloser(strings.NewReader(sse)),
+			}}
+			svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream}
+			account := &Account{
+				ID:          15,
+				Platform:    PlatformOpenAI,
+				Type:        AccountTypeOAuth,
+				Concurrency: 1,
+				Credentials: map[string]any{"auth_mode": OpenAIAuthModeSIWC, "access_token": "siwc-token"},
+				Status:      StatusActive,
+				Schedulable: true,
+			}
+
+			result, err := svc.ForwardAsChatCompletions(context.Background(), c, account, []byte(tc.body), "", "")
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			require.Equal(t, "https://api.openai.com/v1/responses", upstream.lastReq.URL.String())
+
+			var gotRoles []string
+			gjson.GetBytes(upstream.lastBody, "input").ForEach(func(_, item gjson.Result) bool {
+				gotRoles = append(gotRoles, item.Get("role").String())
+				return true
+			})
+			require.Equal(t, tc.want, gotRoles, "upstream body: %s", upstream.lastBody)
+			if tc.wantPromptCacheKey {
+				require.NotEmpty(t, gjson.GetBytes(upstream.lastBody, "prompt_cache_key").String())
+			} else {
+				require.Empty(t, gjson.GetBytes(upstream.lastBody, "prompt_cache_key").String())
+			}
+			require.Equal(t, http.StatusOK, recorder.Code)
+			require.Contains(t, recorder.Body.String(), "你好！")
+		})
 	}
 }
 
