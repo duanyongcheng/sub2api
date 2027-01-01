@@ -179,6 +179,64 @@ describe('BulkEditAccountModal', () => {
     })
   })
 
+  it('批量编辑同时配置模型白名单与模型映射时，无论停留在哪个标签页提交都会合并保留两者', async () => {
+    const wrapper = mountModal({
+      selectedPlatforms: ['openai'],
+      selectedTypes: ['oauth']
+    })
+
+    await wrapper.get('#bulk-edit-model-restriction-enabled').setValue(true)
+    const selector = wrapper.getComponent(ModelWhitelistSelector)
+    selector.vm.$emit('update:modelValue', ['codex-auto-review', 'gpt-6-astra'])
+    await nextTick()
+
+    const mappingTab = wrapper.findAll('button').find((btn) => btn.text().includes('admin.accounts.modelMapping'))
+    expect(mappingTab).toBeTruthy()
+    await mappingTab!.trigger('click')
+
+    expect(wrapper.find('[data-testid="active-whitelist-models-summary"]').exists()).toBe(true)
+
+    const addMappingBtn = wrapper.findAll('button').find((btn) => btn.text().includes('admin.accounts.addMapping'))
+    await addMappingBtn!.trigger('click')
+    await wrapper.get('input[placeholder="admin.accounts.requestModel"]').setValue('claude-opus-4-6')
+    await wrapper.get('input[placeholder="admin.accounts.actualModel"]').setValue('gpt-5.4')
+
+    // 1) 停留在「模型映射」标签页直接提交：应同时包含白名单身份项与显式映射项
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith([1, 2], {
+      credentials: {
+        model_mapping: {
+          'codex-auto-review': 'codex-auto-review',
+          'gpt-6-astra': 'gpt-6-astra',
+          'claude-opus-4-6': 'gpt-5.4'
+        }
+      }
+    })
+
+    // 2) 切回「模型白名单」标签页：展示已配置映射提示且提交结果一致
+    vi.mocked(adminAPI.accounts.bulkUpdate).mockClear()
+    const whitelistTab = wrapper.findAll('button').find((btn) => btn.text().includes('admin.accounts.modelWhitelist'))
+    await whitelistTab!.trigger('click')
+    expect(wrapper.find('[data-testid="active-model-mappings-summary"]').exists()).toBe(true)
+
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith([1, 2], {
+      credentials: {
+        model_mapping: {
+          'codex-auto-review': 'codex-auto-review',
+          'gpt-6-astra': 'gpt-6-astra',
+          'claude-opus-4-6': 'gpt-5.4'
+        }
+      }
+    })
+
+    wrapper.unmount()
+  })
+
   it('全部目标为 Grok OAuth 时，官方主机 base_url 作为手动端点切换正常提交', async () => {
     const wrapper = mountModal({
       selectedPlatforms: ['grok'],

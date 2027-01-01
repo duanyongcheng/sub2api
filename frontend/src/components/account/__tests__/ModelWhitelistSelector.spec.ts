@@ -201,6 +201,19 @@ describe('ModelWhitelistSelector', () => {
     expect(showInfo).toHaveBeenCalledWith(expect.stringContaining('gpt-latest → deepseek-chat'))
   })
 
+  it('rejects checking a dropdown whitelist model that is already mapped to a different target', async () => {
+    const wrapper = mountSelector({
+      platform: 'openai',
+      modelMappings: [{ from: 'gpt-6-astra', to: 'gpt-5.4' }]
+    })
+    await wrapper.get('div.cursor-pointer').trigger('click')
+    const row = findModelRow(wrapper, 'gpt-6-astra')
+    await row.get('[data-testid="select-model"]').trigger('click')
+
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    expect(showInfo).toHaveBeenCalledWith(expect.stringContaining('gpt-6-astra → gpt-5.4'))
+  })
+
   it('keeps the existing duplicate identity warning before checking mappings', async () => {
     const wrapper = mountSelector({ modelValue: ['gpt-latest'], modelMappings: [{ from: 'gpt-latest', to: 'deepseek-chat' }] })
     await wrapper.get('input[placeholder="admin.accounts.enterCustomModelName"]').setValue('gpt-latest')

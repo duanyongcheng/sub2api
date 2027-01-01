@@ -4,7 +4,7 @@ vi.mock('@/api/admin/accounts', () => ({
   getAntigravityDefaultModelMapping: vi.fn()
 }))
 
-import { buildModelMappingObject, claudeModels, getModelsByPlatform, getPresetMappingsByPlatform, splitModelMappingObject } from '../useModelWhitelist'
+import { buildModelMappingObject, claudeModels, countValidModelMappings, getModelsByPlatform, getPresetMappingsByPlatform, splitModelMappingObject } from '../useModelWhitelist'
 import { BUILTIN_PLATFORM_CATALOG, resetPlatformCatalog, setPlatformCatalog } from '@/constants/platformCatalog'
 
 describe('useModelWhitelist', () => {
@@ -355,5 +355,17 @@ describe('useModelWhitelist', () => {
       allowedModels: ['gpt-5.4'],
       modelMappings: [{ from: 'gpt-latest', to: 'gpt-5.4' }]
     })
+  })
+
+  it('countValidModelMappings 仅统计非空且通配符格式合法的映射行', () => {
+    expect(countValidModelMappings(null)).toBe(0)
+    expect(countValidModelMappings([
+      { from: '', to: '' },
+      { from: 'gpt-5.4', to: '' },
+      { from: '*invalid', to: 'gpt-5.4' },
+      { from: 'claude-*', to: 'gpt-*' },
+      { from: 'claude-opus-4-6', to: 'gpt-5.4' },
+      { from: 'claude-*', to: 'gpt-5.4' }
+    ])).toBe(2)
   })
 })

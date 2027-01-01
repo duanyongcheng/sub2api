@@ -455,6 +455,7 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     await wrapper.get('form#create-account-form input[type="text"]').setValue('Mapped account')
     await wrapper.get('form#create-account-form input[type="password"]').setValue('test-api-key')
     await selectButtonByText(wrapper, 'admin.accounts.modelMapping')
+    await wrapper.get('[data-testid="clear-active-whitelist"]').trigger('click')
     await selectButtonByText(wrapper, 'admin.accounts.addMapping')
     await wrapper.get('input[placeholder="admin.accounts.requestModel"]').setValue('public-glm')
     await wrapper.get('input[placeholder="admin.accounts.actualModel"]').setValue('glm-5.3')
@@ -465,6 +466,46 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
       'public-glm': 'glm-5.3'
     })
     expect(syncUpstreamModelsMock).toHaveBeenCalledWith(42)
+  })
+
+  it('preserves both custom whitelist models and model mappings across tab switches and batch import', async () => {
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'OpenAI')
+    // Customize whitelist to 2 models on OAuth batch import screen
+    wrapper.getComponent(ModelWhitelistSelectorStub).vm.$emit('update:modelValue', [
+      'codex-auto-review',
+      'gpt-6-astra'
+    ])
+    await flushPromises()
+
+    // Switch to Model Mapping tab and add a mapping
+    await selectButtonByText(wrapper, 'admin.accounts.modelMapping')
+    expect(wrapper.find('[data-testid="active-whitelist-models-summary"]').exists()).toBe(true)
+    await selectButtonByText(wrapper, 'admin.accounts.addMapping')
+    await wrapper.get('input[placeholder="admin.accounts.requestModel"]').setValue('claude-opus-4-6')
+    await wrapper.get('input[placeholder="admin.accounts.actualModel"]').setValue('gpt-5.4')
+
+    // Switch back to Model Whitelist tab: customized whitelist must NOT be overwritten by platform defaults
+    await selectButtonByText(wrapper, 'admin.accounts.modelWhitelist')
+    expect(wrapper.getComponent(ModelWhitelistSelectorStub).props('modelValue')).toEqual([
+      'codex-auto-review',
+      'gpt-6-astra'
+    ])
+    expect(wrapper.find('[data-testid="active-model-mappings-summary"]').exists()).toBe(true)
+
+    // Advance to OAuth step 2 and trigger batch Codex session import
+    await wrapper.get('form#create-account-form input[type="text"]').setValue('Codex batch import')
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await wrapper.get('[data-testid="import-codex-session"]').trigger('click')
+    await flushPromises()
+
+    expect(importCodexSessionMock).toHaveBeenCalledTimes(1)
+    expect(importCodexSessionMock.mock.calls[0]?.[0]?.credential_extras?.model_mapping).toEqual({
+      'codex-auto-review': 'codex-auto-review',
+      'gpt-6-astra': 'gpt-6-astra',
+      'claude-opus-4-6': 'gpt-5.4'
+    })
+    wrapper.unmount()
   })
 
   it('warns when post-create capability metadata remains incomplete', async () => {

@@ -263,10 +263,20 @@ const removeModel = (model: string) => {
   emit('update:modelValue', props.modelValue.filter(m => m !== model))
 }
 
+const findMappingConflict = (model: string) =>
+  props.modelMappings?.find(
+    mapping => mapping.from.trim() === model && mapping.to.trim() && mapping.to.trim() !== model
+  )
+
 const toggleModel = (model: string) => {
   if (props.modelValue.includes(model)) {
     removeModel(model)
   } else {
+    const conflict = findMappingConflict(model)
+    if (conflict) {
+      appStore.showInfo(t('admin.accounts.modelMappingConflict', { from: model, to: conflict.to.trim() }))
+      return
+    }
     emit('update:modelValue', [...props.modelValue, model])
   }
 }
@@ -286,7 +296,7 @@ const addCustom = () => {
     appStore.showInfo(t('admin.accounts.modelExists'))
     return
   }
-  const conflict = props.modelMappings?.find(mapping => mapping.from.trim() === model && mapping.to.trim() && mapping.to.trim() !== model)
+  const conflict = findMappingConflict(model)
   if (conflict) {
     appStore.showInfo(t('admin.accounts.modelMappingConflict', { from: model, to: conflict.to.trim() }))
     return

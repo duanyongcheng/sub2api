@@ -399,9 +399,16 @@
             <div v-if="modelRestrictionMode === 'whitelist'">
               <p class="text-xs text-gray-500 dark:text-gray-400">
                 {{ t('admin.accounts.selectedModels', { count: allowedModels.length }) }}
-                <span v-if="allowedModels.length === 0 && modelMappings.length === 0">{{
+                <span v-if="allowedModels.length === 0 && configuredModelMappingsCount === 0">{{
                   t('admin.accounts.supportsAllModels')
                 }}</span>
+              </p>
+              <p
+                v-if="configuredModelMappingsCount > 0"
+                data-testid="active-model-mappings-summary"
+                class="mt-1 text-xs text-purple-600 dark:text-purple-400"
+              >
+                {{ t('admin.accounts.activeModelMappingsSummary', { count: configuredModelMappingsCount }) }}
               </p>
             </div>
 
@@ -425,6 +432,22 @@
                   </svg>
                   {{ t('admin.accounts.mapRequestModels') }}
                 </p>
+              </div>
+
+              <div
+                v-if="allowedModels.length > 0"
+                data-testid="active-whitelist-models-summary"
+                class="mb-3 flex items-center justify-between gap-2 rounded-lg bg-primary-50 px-3 py-2 text-xs text-primary-700 dark:bg-primary-900/20 dark:text-primary-300"
+              >
+                <span>{{ t('admin.accounts.activeWhitelistModelsSummary', { count: allowedModels.length }) }}</span>
+                <button
+                  type="button"
+                  data-testid="clear-active-whitelist"
+                  class="shrink-0 font-medium underline hover:no-underline"
+                  @click="allowedModels = []"
+                >
+                  {{ t('admin.accounts.clearWhitelistModels') }}
+                </button>
               </div>
 
               <div
@@ -996,9 +1019,16 @@
           <div v-if="modelRestrictionMode === 'whitelist'">
             <p class="text-xs text-gray-500 dark:text-gray-400">
               {{ t('admin.accounts.selectedModels', { count: allowedModels.length }) }}
-              <span v-if="allowedModels.length === 0 && modelMappings.length === 0">{{
+              <span v-if="allowedModels.length === 0 && configuredModelMappingsCount === 0">{{
                 t('admin.accounts.supportsAllModels')
               }}</span>
+            </p>
+            <p
+              v-if="configuredModelMappingsCount > 0"
+              data-testid="active-model-mappings-summary"
+              class="mt-1 text-xs text-purple-600 dark:text-purple-400"
+            >
+              {{ t('admin.accounts.activeModelMappingsSummary', { count: configuredModelMappingsCount }) }}
             </p>
           </div>
 
@@ -1008,6 +1038,22 @@
               <p :class="account.platform === 'grok' ? 'text-xs text-gray-500 dark:text-dark-400' : 'text-xs text-purple-700 dark:text-purple-400'">
                 {{ t('admin.accounts.mapRequestModels') }}
               </p>
+            </div>
+
+            <div
+              v-if="allowedModels.length > 0"
+              data-testid="active-whitelist-models-summary"
+              class="mb-3 flex items-center justify-between gap-2 rounded-lg bg-primary-50 px-3 py-2 text-xs text-primary-700 dark:bg-primary-900/20 dark:text-primary-300"
+            >
+              <span>{{ t('admin.accounts.activeWhitelistModelsSummary', { count: allowedModels.length }) }}</span>
+              <button
+                type="button"
+                data-testid="clear-active-whitelist"
+                class="shrink-0 font-medium underline hover:no-underline"
+                @click="allowedModels = []"
+              >
+                {{ t('admin.accounts.clearWhitelistModels') }}
+              </button>
             </div>
 
             <div
@@ -1259,9 +1305,16 @@
             <ModelWhitelistSelector v-model="allowedModels" :model-mappings="modelMappings" :platform="account?.platform || 'anthropic'" :account-id="account?.id" />
             <p class="text-xs text-gray-500 dark:text-gray-400">
               {{ t('admin.accounts.selectedModels', { count: allowedModels.length }) }}
-              <span v-if="allowedModels.length === 0 && modelMappings.length === 0">{{
+              <span v-if="allowedModels.length === 0 && configuredModelMappingsCount === 0">{{
                 t('admin.accounts.supportsAllModels')
               }}</span>
+            </p>
+            <p
+              v-if="configuredModelMappingsCount > 0"
+              data-testid="active-model-mappings-summary"
+              class="mt-1 text-xs text-purple-600 dark:text-purple-400"
+            >
+              {{ t('admin.accounts.activeModelMappingsSummary', { count: configuredModelMappingsCount }) }}
             </p>
           </div>
 
@@ -1284,6 +1337,22 @@
                 </svg>
                 {{ t('admin.accounts.mapRequestModels') }}
               </p>
+            </div>
+
+            <div
+              v-if="allowedModels.length > 0"
+              data-testid="active-whitelist-models-summary"
+              class="mb-3 flex items-center justify-between gap-2 rounded-lg bg-primary-50 px-3 py-2 text-xs text-primary-700 dark:bg-primary-900/20 dark:text-primary-300"
+            >
+              <span>{{ t('admin.accounts.activeWhitelistModelsSummary', { count: allowedModels.length }) }}</span>
+              <button
+                type="button"
+                data-testid="clear-active-whitelist"
+                class="shrink-0 font-medium underline hover:no-underline"
+                @click="allowedModels = []"
+              >
+                {{ t('admin.accounts.clearWhitelistModels') }}
+              </button>
             </div>
 
             <!-- Model Mapping List -->
@@ -1481,12 +1550,34 @@
             <ModelWhitelistSelector v-model="allowedModels" :model-mappings="modelMappings" platform="anthropic" />
             <p class="text-xs text-gray-500 dark:text-gray-400">
               {{ t('admin.accounts.selectedModels', { count: allowedModels.length }) }}
-              <span v-if="allowedModels.length === 0 && modelMappings.length === 0">{{ t('admin.accounts.supportsAllModels') }}</span>
+              <span v-if="allowedModels.length === 0 && configuredModelMappingsCount === 0">{{ t('admin.accounts.supportsAllModels') }}</span>
+            </p>
+            <p
+              v-if="configuredModelMappingsCount > 0"
+              data-testid="active-model-mappings-summary"
+              class="mt-1 text-xs text-purple-600 dark:text-purple-400"
+            >
+              {{ t('admin.accounts.activeModelMappingsSummary', { count: configuredModelMappingsCount }) }}
             </p>
           </div>
 
           <!-- Mapping Mode -->
           <div v-else class="space-y-3">
+            <div
+              v-if="allowedModels.length > 0"
+              data-testid="active-whitelist-models-summary"
+              class="flex items-center justify-between gap-2 rounded-lg bg-primary-50 px-3 py-2 text-xs text-primary-700 dark:bg-primary-900/20 dark:text-primary-300"
+            >
+              <span>{{ t('admin.accounts.activeWhitelistModelsSummary', { count: allowedModels.length }) }}</span>
+              <button
+                type="button"
+                data-testid="clear-active-whitelist"
+                class="shrink-0 font-medium underline hover:no-underline"
+                @click="allowedModels = []"
+              >
+                {{ t('admin.accounts.clearWhitelistModels') }}
+              </button>
+            </div>
             <div v-for="(mapping, index) in modelMappings" :key="getModelMappingKey(mapping)" class="flex items-center gap-2">
               <input v-model="mapping.from" type="text" class="input flex-1" :placeholder="t('admin.accounts.fromModel')" />
               <span class="text-gray-400">→</span>
@@ -3702,6 +3793,7 @@ import {
   getPresetMappingsByPlatform,
   commonErrorCodes,
   buildModelMappingObject,
+  countValidModelMappings,
   splitModelMappingObject,
   isValidWildcardPattern
 } from '@/composables/useModelWhitelist'
@@ -4873,6 +4965,8 @@ const loadModelRestrictionFromMapping = (rawMapping?: Record<string, unknown>) =
       ? 'mapping'
       : 'whitelist'
 }
+
+const configuredModelMappingsCount = computed(() => countValidModelMappings(modelMappings.value))
 
 const buildModelRestrictionMapping = () =>
   buildModelMappingObject('combined', allowedModels.value, modelMappings.value)
