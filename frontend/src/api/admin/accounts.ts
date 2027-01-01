@@ -8,6 +8,7 @@ import type { OpenAIReferralRefreshResult, OpenAIReferralSendResult } from '@/ty
 import type {
   Account,
   AccountListItem,
+  BulkBindAccountsRequest,
   CreateAccountRequest,
   UpdateAccountRequest,
   PaginatedResponse,
@@ -50,6 +51,9 @@ export async function list(
     type?: string
     status?: string
     group?: string
+    source?: string
+    effective_group?: string
+    purpose?: string
     search?: string
     privacy_mode?: string
     lite?: string
@@ -125,6 +129,9 @@ export async function listWithEtag(
     type?: string
     status?: string
     group?: string
+    source?: string
+    effective_group?: string
+    purpose?: string
     search?: string
     privacy_mode?: string
     lite?: string
@@ -556,6 +563,26 @@ export async function bulkUpdate(
     long_context_inherited_count?: number
     results: Array<{ account_id: number; success: boolean; error?: string }>
   }>('/admin/accounts/bulk-update', payload)
+  return data
+}
+
+/**
+ * Bulk append, remove, or replace group/pool bindings across accounts
+ */
+export async function bulkBind(payload: BulkBindAccountsRequest): Promise<{
+  success: number
+  failed: number
+  success_ids?: number[]
+  failed_ids?: number[]
+  results: Array<{ account_id: number; success: boolean; error?: string }>
+}> {
+  const { data } = await apiClient.post<{
+    success: number
+    failed: number
+    success_ids?: number[]
+    failed_ids?: number[]
+    results: Array<{ account_id: number; success: boolean; error?: string }>
+  }>('/admin/accounts/bulk-bind', payload)
   return data
 }
 
@@ -1188,6 +1215,7 @@ export const accountsAPI = {
   batchCreate,
   batchUpdateCredentials,
   bulkUpdate,
+  bulkBind,
   previewFromCrs,
   syncFromCrs,
   exportData,

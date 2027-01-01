@@ -111,6 +111,10 @@ func (h *AccountHandler) ScopedAdminKeyAccounts(c *gin.Context) {
 	}
 	ctx := c.Request.Context()
 	if path == base && c.Request.Method == "GET" {
+		if strings.TrimSpace(c.Query("effective_group")) != "" {
+			response.Error(c, 403, "有效分组账号查询未开放给受限管理密钥")
+			return
+		}
 		page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
 		size, _ := strconv.Atoi(c.DefaultQuery("page_size", "20"))
 		if page < 1 {

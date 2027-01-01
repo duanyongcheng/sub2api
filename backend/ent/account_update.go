@@ -302,6 +302,33 @@ func (_u *AccountUpdate) ClearErrorMessage() *AccountUpdate {
 	return _u
 }
 
+// SetBlockingErrorCode sets the "blocking_error_code" field.
+func (_u *AccountUpdate) SetBlockingErrorCode(v int) *AccountUpdate {
+	_u.mutation.ResetBlockingErrorCode()
+	_u.mutation.SetBlockingErrorCode(v)
+	return _u
+}
+
+// SetNillableBlockingErrorCode sets the "blocking_error_code" field if the given value is not nil.
+func (_u *AccountUpdate) SetNillableBlockingErrorCode(v *int) *AccountUpdate {
+	if v != nil {
+		_u.SetBlockingErrorCode(*v)
+	}
+	return _u
+}
+
+// AddBlockingErrorCode adds value to the "blocking_error_code" field.
+func (_u *AccountUpdate) AddBlockingErrorCode(v int) *AccountUpdate {
+	_u.mutation.AddBlockingErrorCode(v)
+	return _u
+}
+
+// ClearBlockingErrorCode clears the value of the "blocking_error_code" field.
+func (_u *AccountUpdate) ClearBlockingErrorCode() *AccountUpdate {
+	_u.mutation.ClearBlockingErrorCode()
+	return _u
+}
+
 // SetLastUsedAt sets the "last_used_at" field.
 func (_u *AccountUpdate) SetLastUsedAt(v time.Time) *AccountUpdate {
 	_u.mutation.SetLastUsedAt(v)
@@ -877,6 +904,15 @@ func (_u *AccountUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	if _u.mutation.ErrorMessageCleared() {
 		_spec.ClearField(account.FieldErrorMessage, field.TypeString)
 	}
+	if value, ok := _u.mutation.BlockingErrorCode(); ok {
+		_spec.SetField(account.FieldBlockingErrorCode, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedBlockingErrorCode(); ok {
+		_spec.AddField(account.FieldBlockingErrorCode, field.TypeInt, value)
+	}
+	if _u.mutation.BlockingErrorCodeCleared() {
+		_spec.ClearField(account.FieldBlockingErrorCode, field.TypeInt)
+	}
 	if value, ok := _u.mutation.LastUsedAt(); ok {
 		_spec.SetField(account.FieldLastUsedAt, field.TypeTime, value)
 	}
@@ -1439,6 +1475,33 @@ func (_u *AccountUpdateOne) SetNillableErrorMessage(v *string) *AccountUpdateOne
 // ClearErrorMessage clears the value of the "error_message" field.
 func (_u *AccountUpdateOne) ClearErrorMessage() *AccountUpdateOne {
 	_u.mutation.ClearErrorMessage()
+	return _u
+}
+
+// SetBlockingErrorCode sets the "blocking_error_code" field.
+func (_u *AccountUpdateOne) SetBlockingErrorCode(v int) *AccountUpdateOne {
+	_u.mutation.ResetBlockingErrorCode()
+	_u.mutation.SetBlockingErrorCode(v)
+	return _u
+}
+
+// SetNillableBlockingErrorCode sets the "blocking_error_code" field if the given value is not nil.
+func (_u *AccountUpdateOne) SetNillableBlockingErrorCode(v *int) *AccountUpdateOne {
+	if v != nil {
+		_u.SetBlockingErrorCode(*v)
+	}
+	return _u
+}
+
+// AddBlockingErrorCode adds value to the "blocking_error_code" field.
+func (_u *AccountUpdateOne) AddBlockingErrorCode(v int) *AccountUpdateOne {
+	_u.mutation.AddBlockingErrorCode(v)
+	return _u
+}
+
+// ClearBlockingErrorCode clears the value of the "blocking_error_code" field.
+func (_u *AccountUpdateOne) ClearBlockingErrorCode() *AccountUpdateOne {
+	_u.mutation.ClearBlockingErrorCode()
 	return _u
 }
 
@@ -2046,6 +2109,15 @@ func (_u *AccountUpdateOne) sqlSave(ctx context.Context) (_node *Account, err er
 	}
 	if _u.mutation.ErrorMessageCleared() {
 		_spec.ClearField(account.FieldErrorMessage, field.TypeString)
+	}
+	if value, ok := _u.mutation.BlockingErrorCode(); ok {
+		_spec.SetField(account.FieldBlockingErrorCode, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedBlockingErrorCode(); ok {
+		_spec.AddField(account.FieldBlockingErrorCode, field.TypeInt, value)
+	}
+	if _u.mutation.BlockingErrorCodeCleared() {
+		_spec.ClearField(account.FieldBlockingErrorCode, field.TypeInt)
 	}
 	if value, ok := _u.mutation.LastUsedAt(); ok {
 		_spec.SetField(account.FieldLastUsedAt, field.TypeTime, value)

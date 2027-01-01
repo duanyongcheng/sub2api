@@ -212,7 +212,8 @@ const searchRunner = useKeyedDebouncedSearch<SimpleAccount[]>({
       {
         search: keyword,
         platform: "openai",
-        group: String(props.groupId),
+        effective_group: String(props.groupId),
+        purpose: "codex_manifest",
       },
       { signal },
     );

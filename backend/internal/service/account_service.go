@@ -156,6 +156,19 @@ type AdminAccountRepository interface {
 	AccountBillingSettingsRepository
 }
 
+// AccountEffectiveGroupRepository lists deduplicated effective accounts for a
+// user group (direct + active referenced pools), used by admin pickers such as
+// Codex Manifest without altering ordinary direct account list semantics.
+type AccountEffectiveGroupRepository interface {
+	ListEffectiveWithFilters(ctx context.Context, params pagination.PaginationParams, platform, accountType, status, search string, userGroupID int64, privacyMode string) ([]Account, *pagination.PaginationResult, error)
+}
+
+// AccountGroupBindModeRepository supports explicit append / remove / replace
+// group binding mutations while preserving existing priorities and outbox events.
+type AccountGroupBindModeRepository interface {
+	BindGroupsWithMode(ctx context.Context, accountID int64, groupIDs []int64, mode string) error
+}
+
 // AccountBulkUpdate describes the fields that can be updated in a bulk operation.
 // Nil pointers mean "do not change".
 type AccountBulkUpdate struct {
@@ -237,6 +250,9 @@ func (s *AccountService) Create(ctx context.Context, req CreateAccountRequest) (
 		if err := s.validateGroupIDsExist(ctx, req.GroupIDs); err != nil {
 			return nil, err
 		}
+		if err := s.validateAccountGroupPoolAndOAuthPolicies(ctx, req.Platform, req.Type, req.GroupIDs); err != nil {
+			return nil, err
+		}
 	}
 
 	// 创建账号
@@ -269,19 +285,6 @@ func (s *AccountService) Create(ctx context.Context, req CreateAccountRequest) (
 
 	if err := s.accountRepo.Create(ctx, account); err != nil {
 		return nil, fmt.Errorf("create account: %w", err)
-	}
-
-	// require_oauth_only 检查：apikey 类型账号不可加入限制分组
-	if account.Type == AccountTypeAPIKey && len(req.GroupIDs) > 0 {
-		for _, gid := range req.GroupIDs {
-			g, err := s.groupRepo.GetByID(ctx, gid)
-			if err != nil {
-				return nil, err
-			}
-			if g.RequireOAuthOnly && (g.Platform == PlatformOpenAI || g.Platform == PlatformAntigravity || g.Platform == PlatformAnthropic || g.Platform == PlatformGemini || g.Platform == PlatformGrok) {
-				return nil, fmt.Errorf("分组 [%s] 仅允许 OAuth 账号，apikey 类型账号无法加入", g.Name)
-			}
-		}
 	}
 
 	// 绑定分组
@@ -394,6 +397,9 @@ func (s *AccountService) Update(ctx context.Context, id int64, req UpdateAccount
 		if err := s.validateGroupIDsExist(ctx, *req.GroupIDs); err != nil {
 			return nil, err
 		}
+		if err := s.validateAccountGroupPoolAndOAuthPolicies(ctx, account.Platform, account.Type, *req.GroupIDs); err != nil {
+			return nil, err
+		}
 	}
 
 	// B2-③ 保存期无价门禁：ollama_cloud 账号的可出站模型名必须全部可定价。
@@ -411,19 +417,6 @@ func (s *AccountService) Update(ctx context.Context, id int64, req UpdateAccount
 		return nil, fmt.Errorf("update account: %w", err)
 	}
 
-	// require_oauth_only 检查
-	if account.Type == AccountTypeAPIKey && req.GroupIDs != nil {
-		for _, gid := range *req.GroupIDs {
-			g, err := s.groupRepo.GetByID(ctx, gid)
-			if err != nil {
-				return nil, err
-			}
-			if g.RequireOAuthOnly && (g.Platform == PlatformOpenAI || g.Platform == PlatformAntigravity || g.Platform == PlatformAnthropic || g.Platform == PlatformGemini || g.Platform == PlatformGrok) {
-				return nil, fmt.Errorf("分组 [%s] 仅允许 OAuth 账号，apikey 类型账号无法加入", g.Name)
-			}
-		}
-	}
-
 	// 绑定分组
 	if req.GroupIDs != nil {
 		if err := s.accountRepo.BindGroups(ctx, account.ID, *req.GroupIDs); err != nil {
@@ -432,6 +425,29 @@ func (s *AccountService) Update(ctx context.Context, id int64, req UpdateAccount
 	}
 
 	return account, nil
+}
+
+func (s *AccountService) validateAccountGroupPoolAndOAuthPolicies(ctx context.Context, platform, accountType string, groupIDs []int64) error {
+	if len(groupIDs) == 0 || s.groupRepo == nil {
+		return nil
+	}
+	for _, gid := range groupIDs {
+		g, err := s.groupRepo.GetByID(ctx, gid)
+		if err != nil {
+			return err
+		}
+		if g == nil {
+			continue
+		}
+		if g.IsPool() && platform != PlatformOpenAI {
+			return ErrPoolPlatformMismatch
+		}
+		if accountType == AccountTypeAPIKey && g.RequireOAuthOnly &&
+			(g.Platform == PlatformOpenAI || g.Platform == PlatformAntigravity || g.Platform == PlatformAnthropic || g.Platform == PlatformGemini || g.Platform == PlatformGrok) {
+			return fmt.Errorf("分组 [%s] 仅允许 OAuth 账号，apikey 类型账号无法加入", g.Name)
+		}
+	}
+	return nil
 }
 
 // Delete 删除账号

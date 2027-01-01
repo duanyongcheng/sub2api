@@ -81,6 +81,7 @@ type OpenAIAccountScheduleRequest struct {
 	// DisableStickyEscape keeps task-owner lookups on their account even when
 	// generic sticky health or concurrency heuristics would prefer another.
 	DisableStickyEscape     bool
+	RequireOAuthOnly        bool
 	RequirePrivacySet       bool
 	PreviousResponseID      string
 	PreviousResponseCanMove bool
@@ -411,8 +412,8 @@ func (s *defaultOpenAIAccountScheduler) attemptPreviousResponseLayer(
 		compatible, _ := s.isAccountRequestCompatibleReason(withOpenAIImageSizeStickyAccount(ctx, selection.Account.ID), selection.Account, req)
 		hasGroupMetadata := len(selection.Account.GroupIDs) > 0 || len(selection.Account.AccountGroups) > 0
 		groupCompatible := !hasGroupMetadata || selection.Account.matchesSchedulingGroup(req.GroupID)
-		if hasGroupMetadata && s.service != nil {
-			groupCompatible = s.service.openAIAccountMatchesSchedulingGroup(selection.Account, req.GroupID)
+		if s.service != nil && (hasGroupMetadata || (s.service.schedulerSnapshot != nil && s.service.schedulerSnapshot.groupRepo != nil)) {
+			groupCompatible = s.service.openAIAccountMatchesSchedulingGroupWithContext(ctx, selection.Account, req.GroupID)
 		}
 		if !groupCompatible ||
 			!compatible || !s.isAccountTransportCompatible(selection.Account, req.RequiredTransport) {
@@ -439,8 +440,14 @@ func (s *defaultOpenAIAccountScheduler) Select(
 	ctx context.Context,
 	req OpenAIAccountScheduleRequest,
 ) (selection *AccountSelectionResult, decision OpenAIAccountScheduleDecision, err error) {
-	if s != nil && s.service != nil && s.service.openAIGroupRequiresPrivacySet(ctx, req.GroupID) {
-		req.RequirePrivacySet = true
+	ctx = withSelectionScheduledGroupID(ctx, req.GroupID)
+	if s != nil && s.service != nil {
+		if s.service.openAIGroupRequiresPrivacySet(ctx, req.GroupID) {
+			req.RequirePrivacySet = true
+		}
+		if s.service.openAIGroupRequiresOAuthOnly(ctx, req.GroupID) {
+			req.RequireOAuthOnly = true
+		}
 	}
 	ctx = withOpenAIImageSizeStickyAccount(withOpenAIImageSizeStickyAccount(ctx, req.StickyAccountID), req.StickyPreviousAccountID)
 	start := time.Now()
@@ -566,13 +573,15 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 		return nil, false, nil
 	}
 	if !s.isAccountTransportCompatible(account, req.RequiredTransport) {
+		return nil, true, nil
+	}
+	account = s.service.recheckSelectedOpenAIAccountFromDB(ctx, account, req.GroupID, req.Platform, req.RequestedModel, req.RequireCompact, req.RequiredCapability)
+	if account == nil || !s.service.openAIAccountMatchesSchedulingGroupWithContext(ctx, account, req.GroupID) || !s.isAccountRequestCompatible(ctx, account, req) {
 		clearBinding()
 		return nil, false, nil
 	}
-	account = s.service.recheckSelectedOpenAIAccountFromDB(ctx, account, req.GroupID, req.Platform, req.RequestedModel, req.RequireCompact, req.RequiredCapability)
-	if account == nil || !s.service.openAIAccountMatchesSchedulingGroup(account, req.GroupID) || !s.isAccountRequestCompatible(ctx, account, req) || !s.isAccountTransportCompatible(account, req.RequiredTransport) {
-		clearBinding()
-		return nil, false, nil
+	if !s.isAccountTransportCompatible(account, req.RequiredTransport) {
+		return nil, true, nil
 	}
 	// Free-tier soft gate: sticky session must not pin an over-quota free OAuth account.
 	// Admin QueryQuota / import probes do not use this path.
@@ -1311,7 +1320,7 @@ func (s *defaultOpenAIAccountScheduler) tryFallbackToWeightedSticky(
 			}
 			continue
 		}
-		if !s.service.openAIAccountMatchesSchedulingGroup(account, req.GroupID) {
+		if !s.service.openAIAccountMatchesSchedulingGroupWithContext(ctx, account, req.GroupID) {
 			if accountID == req.StickyAccountID && strings.TrimSpace(req.SessionHash) != "" {
 				_ = s.service.deleteStickySessionAccountID(ctx, req.GroupID, req.SessionHash)
 			}
@@ -1499,6 +1508,10 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 		// shared account: another group may intentionally allow accounts whose
 		// upstream privacy setting has not been confirmed.
 		// Select already resolved the group requirement into req.
+		if req.RequireOAuthOnly && account.Type == AccountTypeAPIKey {
+			filterStats.exclude("oauth_only_required")
+			continue
+		}
 		if req.RequirePrivacySet && !account.IsPrivacySet() {
 			filterStats.exclude("privacy_not_set")
 			continue
@@ -1815,6 +1828,9 @@ func (s *defaultOpenAIAccountScheduler) isAccountRequestCompatibleReason(ctx con
 		if publicModel, modelOK := RequestedPublicModelFromContext(ctx); modelOK && !CompositeAccountMeetsClaimTier(ctx, account, publicModel) {
 			return false, "account_model_not_owned"
 		}
+	}
+	if req.RequireOAuthOnly && account.Type == AccountTypeAPIKey {
+		return false, "oauth_only_required"
 	}
 	if req.RequirePrivacySet && !account.IsPrivacySet() {
 		return false, "privacy_not_set"
@@ -2286,6 +2302,44 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerBySize(
 	})
 }
 
+type openAIGroupOAuthOnlyRequirementContextKey struct{}
+
+type openAIGroupOAuthOnlyRequirement struct {
+	groupID  int64
+	required bool
+}
+
+func (s *OpenAIGatewayService) withOpenAIGroupOAuthOnlyRequirement(ctx context.Context, groupID *int64) context.Context {
+	return context.WithValue(ctx, openAIGroupOAuthOnlyRequirementContextKey{}, openAIGroupOAuthOnlyRequirement{
+		groupID:  derefGroupID(groupID),
+		required: s.loadOpenAIGroupRequiresOAuthOnly(ctx, groupID),
+	})
+}
+
+func (s *OpenAIGatewayService) openAIGroupRequiresOAuthOnly(ctx context.Context, groupID *int64) bool {
+	if cached, ok := ctx.Value(openAIGroupOAuthOnlyRequirementContextKey{}).(openAIGroupOAuthOnlyRequirement); ok && cached.groupID == derefGroupID(groupID) {
+		return cached.required
+	}
+	return s.loadOpenAIGroupRequiresOAuthOnly(ctx, groupID)
+}
+
+func (s *OpenAIGatewayService) loadOpenAIGroupRequiresOAuthOnly(ctx context.Context, groupID *int64) bool {
+	if s == nil || groupID == nil {
+		return false
+	}
+	if ctxGroup, ok := ctx.Value(ctxkey.Group).(*Group); ok && IsGroupContextValid(ctxGroup) && ctxGroup.ID == *groupID {
+		return ctxGroup.RequireOAuthOnly
+	}
+	if s.schedulerSnapshot == nil {
+		return false
+	}
+	group, err := s.schedulerSnapshot.GetGroupByIDLite(ctx, *groupID)
+	if err != nil {
+		return false
+	}
+	return group != nil && group.RequireOAuthOnly
+}
+
 type openAIGroupPrivacyRequirementContextKey struct{}
 
 type openAIGroupPrivacyRequirement struct {
@@ -2380,9 +2434,10 @@ func (s *OpenAIGatewayService) selectLegacyAccountByPreviousResponse(
 		RequiredImageCapability: requiredImageCapability,
 		RequireCompact:          requireCompact,
 		ExcludedIDs:             excludedIDs,
+		RequireOAuthOnly:        s.openAIGroupRequiresOAuthOnly(ctx, groupID),
 		RequirePrivacySet:       s.openAIGroupRequiresPrivacySet(ctx, groupID),
 	})
-	if !s.openAIAccountMatchesSchedulingGroup(account, groupID) || !compatible || !scheduler.isAccountTransportCompatible(account, requiredTransport) {
+	if !s.openAIAccountMatchesSchedulingGroupWithContext(ctx, account, groupID) || !compatible || !scheduler.isAccountTransportCompatible(account, requiredTransport) {
 		if selection.ReleaseFunc != nil {
 			selection.ReleaseFunc()
 		}
@@ -2409,8 +2464,10 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 	previousResponseCanMove bool,
 	useUpstreamTokenCost bool,
 ) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
+	ctx = withSelectionScheduledGroupIDAndConfig(ctx, groupID, s.cfg)
 	ctx = s.withOpenAIQuotaAutoPauseContext(ctx)
 	ctx = s.withOpenAIGroupPrivacyRequirement(ctx, groupID)
+	ctx = s.withOpenAIGroupOAuthOnlyRequirement(ctx, groupID)
 	ctx = s.withOpenAIVideoSchedulingChannelContext(ctx, groupID)
 	// 分组利润控制：唯一文本调度入口的防御性装门。handler 文本
 	// 入口已在请求开始经 WithOpenAIRequestPricingContext 装门并固定 pricingAt，
@@ -2457,6 +2514,7 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 				RequiredImageCapability: requiredImageCapability,
 				RequireCompact:          requireCompact,
 				ExcludedIDs:             excludedIDs,
+				RequireOAuthOnly:        s.openAIGroupRequiresOAuthOnly(ctx, groupID),
 				RequirePrivacySet:       s.openAIGroupRequiresPrivacySet(ctx, groupID),
 			})
 			if err != nil {
@@ -2487,6 +2545,7 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 				RequiredImageCapability: requiredImageCapability,
 				RequireCompact:          requireCompact,
 				ExcludedIDs:             excludedIDs,
+				RequireOAuthOnly:        s.openAIGroupRequiresOAuthOnly(ctx, groupID),
 				RequirePrivacySet:       s.openAIGroupRequiresPrivacySet(ctx, groupID),
 				PreviousResponseID:      previousResponseID,
 			}, &decision)
@@ -2558,6 +2617,7 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 		StickyWeighted:          stickyWeighted,
 		SubscriptionPriority:    subscriptionPriority,
 		PreserveStickyBinding:   preserveStickyBinding,
+		RequireOAuthOnly:        s.openAIGroupRequiresOAuthOnly(ctx, groupID),
 		RequirePrivacySet:       s.openAIGroupRequiresPrivacySet(ctx, groupID),
 		PreviousResponseID:      previousResponseID,
 		PreviousResponseCanMove: previousResponseCanMove,

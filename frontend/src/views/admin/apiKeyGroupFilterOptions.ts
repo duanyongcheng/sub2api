@@ -46,6 +46,7 @@ export function buildApiKeyGroupFilterOptions(
   const disabledGroups: ApiKeyGroupFilterOption[] = []
 
   for (const grp of groups) {
+    if (grp.kind === 'pool') continue
     const item: ApiKeyGroupFilterOption = { value: grp.id, label: grp.name }
     if (grp.status !== 'active') {
       disabledGroups.push(item)

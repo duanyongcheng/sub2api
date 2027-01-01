@@ -210,6 +210,20 @@ const (
 	SubscriptionTypeSubscription = domain.SubscriptionTypeSubscription // 订阅模式（按限额控制）
 )
 
+// Group kind constants
+const (
+	GroupKindUser  = domain.GroupKindUser
+	GroupKindPool  = domain.GroupKindPool
+	StatusInactive = domain.StatusInactive
+)
+
+// Account group bind mode constants
+const (
+	AccountGroupBindModeAppend  = domain.AccountGroupBindModeAppend
+	AccountGroupBindModeRemove  = domain.AccountGroupBindModeRemove
+	AccountGroupBindModeReplace = domain.AccountGroupBindModeReplace
+)
+
 // Subscription status constants
 const (
 	SubscriptionStatusActive    = domain.SubscriptionStatusActive

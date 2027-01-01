@@ -140,34 +140,48 @@ func GroupFromService(g *service.Group) *Group {
 	return GroupFromServiceShallow(g)
 }
 
+func groupFromServiceAdminShallow(g *service.Group) *AdminGroup {
+	if g == nil {
+		return nil
+	}
+	summary := g.HealthSummary()
+	return &AdminGroup{
+		Group:                        groupFromServiceBase(g),
+		Kind:                         g.EffectiveKind(),
+		ForceOpenAIFast:              g.ForceOpenAIFast,
+		ForceOpenAIUltrafast:         g.ForceOpenAIUltrafast,
+		FreeOpenAIFast:               g.FreeOpenAIFast,
+		ProfitControlEnabled:         g.ProfitControlEnabled,
+		ProfitMinMargin:              g.ProfitMinMargin,
+		ProfitSafetyBuffer:           g.ProfitSafetyBuffer,
+		ModelPricing:                 g.ModelPricing,
+		ModelRouting:                 g.ModelRouting,
+		ModelRoutingEnabled:          g.ModelRoutingEnabled,
+		MCPXMLInject:                 g.MCPXMLInject,
+		DefaultMappedModel:           g.DefaultMappedModel,
+		MessagesDispatchModelConfig:  g.MessagesDispatchModelConfig,
+		ModelAllowlist:               g.ModelAllowlist,
+		CodexModelsManifestConfig:    g.CodexModelsManifestConfig,
+		SupportedModelScopes:         g.SupportedModelScopes,
+		DirectAccountCount:           summary.DirectAccountCount,
+		AccountCount:                 summary.AccountCount,
+		AvailableAccountCount:        summary.AvailableAccountCount,
+		ActiveAccountCount:           summary.ActiveAccountCount,
+		RateLimitedAccountCount:      summary.RateLimitedAccountCount,
+		AuthFailed401Count:           summary.AuthFailed401Count,
+		OtherUnavailableAccountCount: summary.OtherUnavailableAccountCount,
+		PoolRefCount:                 summary.PoolRefCount,
+		SortOrder:                    g.SortOrder,
+	}
+}
+
 // GroupFromServiceAdmin converts a service Group to DTO for admin users.
 // It includes internal fields like model_routing and account_count.
 func GroupFromServiceAdmin(g *service.Group) *AdminGroup {
 	if g == nil {
 		return nil
 	}
-	out := &AdminGroup{
-		Group:                       groupFromServiceBase(g),
-		ForceOpenAIFast:             g.ForceOpenAIFast,
-		ForceOpenAIUltrafast:        g.ForceOpenAIUltrafast,
-		FreeOpenAIFast:              g.FreeOpenAIFast,
-		ProfitControlEnabled:        g.ProfitControlEnabled,
-		ProfitMinMargin:             g.ProfitMinMargin,
-		ProfitSafetyBuffer:          g.ProfitSafetyBuffer,
-		ModelPricing:                g.ModelPricing,
-		ModelRouting:                g.ModelRouting,
-		ModelRoutingEnabled:         g.ModelRoutingEnabled,
-		MCPXMLInject:                g.MCPXMLInject,
-		DefaultMappedModel:          g.DefaultMappedModel,
-		MessagesDispatchModelConfig: g.MessagesDispatchModelConfig,
-		ModelAllowlist:              g.ModelAllowlist,
-		CodexModelsManifestConfig:   g.CodexModelsManifestConfig,
-		SupportedModelScopes:        g.SupportedModelScopes,
-		AccountCount:                g.AccountCount,
-		ActiveAccountCount:          g.ActiveAccountCount,
-		RateLimitedAccountCount:     g.RateLimitedAccountCount,
-		SortOrder:                   g.SortOrder,
-	}
+	out := groupFromServiceAdminShallow(g)
 	if len(g.AccountGroups) > 0 {
 		out.AccountGroups = make([]AccountGroup, 0, len(g.AccountGroups))
 		for i := range g.AccountGroups {
@@ -272,6 +286,7 @@ func AccountFromServiceShallow(a *service.Account) *Account {
 		RateMultiplier:          a.BillingRateMultiplier(),
 		Status:                  a.Status,
 		ErrorMessage:            a.ErrorMessage,
+		BlockingErrorCode:       a.BlockingErrorCode,
 		LastUsedAt:              a.LastUsedAt,
 		ExpiresAt:               timeToUnixSeconds(a.ExpiresAt),
 		AutoPauseOnExpired:      a.AutoPauseOnExpired,
@@ -454,9 +469,9 @@ func AccountFromService(a *service.Account) *Account {
 		}
 	}
 	if len(a.Groups) > 0 {
-		out.Groups = make([]*Group, 0, len(a.Groups))
+		out.Groups = make([]*AdminGroup, 0, len(a.Groups))
 		for _, g := range a.Groups {
-			out.Groups = append(out.Groups, GroupFromServiceShallow(g))
+			out.Groups = append(out.Groups, groupFromServiceAdminShallow(g))
 		}
 	}
 	return out
@@ -475,7 +490,7 @@ func AccountListItemFromAccount(a *Account) *AccountListItem {
 		OllamaCloudUsage: a.OllamaCloudUsage, OpenCodeGoUsage: a.OpenCodeGoUsage,
 		ProxyID: a.ProxyID, ProxyFallbackOriginID: a.ProxyFallbackOriginID, ProxyFallbackOriginName: a.ProxyFallbackOriginName,
 		Concurrency: a.Concurrency, LoadFactor: a.LoadFactor, Priority: a.Priority, RateMultiplier: a.RateMultiplier,
-		Status: a.Status, ErrorMessage: a.ErrorMessage, LastUsedAt: a.LastUsedAt, ExpiresAt: a.ExpiresAt,
+		Status: a.Status, ErrorMessage: a.ErrorMessage, BlockingErrorCode: a.BlockingErrorCode, LastUsedAt: a.LastUsedAt, ExpiresAt: a.ExpiresAt,
 		AutoPauseOnExpired: a.AutoPauseOnExpired, CreatedAt: a.CreatedAt, UpdatedAt: a.UpdatedAt,
 		Schedulable: a.Schedulable, RateLimitedAt: a.RateLimitedAt, RateLimitResetAt: a.RateLimitResetAt,
 		OverloadUntil: a.OverloadUntil, TempUnschedulableUntil: a.TempUnschedulableUntil,
@@ -521,7 +536,7 @@ func AccountGroupFromService(ag *service.AccountGroup) *AccountGroup {
 		Priority:  ag.Priority,
 		CreatedAt: ag.CreatedAt,
 		Account:   AccountFromServiceShallow(ag.Account),
-		Group:     GroupFromServiceShallow(ag.Group),
+		Group:     groupFromServiceAdminShallow(ag.Group),
 	}
 }
 

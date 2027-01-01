@@ -422,7 +422,7 @@ describe('GroupsView duplicate action', () => {
       await vi.advanceTimersByTimeAsync(300)
       await flushPromises()
       expect(adminAPI.accounts.list).toHaveBeenCalledWith(
-        1, 20, { search: '', platform: 'openai', group: '42' }, expect.anything()
+        1, 20, { search: '', platform: 'openai', effective_group: '42', purpose: 'codex_manifest' }, expect.anything()
       )
       await wrapper.get('[data-testid="codex-manifest-dropdown"] button').trigger('click')
       expect(wrapper.get('[data-testid="codex-manifest-selected-tags"]').text()).toContain('Manifest account')

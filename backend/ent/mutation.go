@@ -29,6 +29,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/ent/compositemodelroute"
 	"github.com/Wei-Shaw/sub2api/ent/errorpassthroughrule"
 	"github.com/Wei-Shaw/sub2api/ent/group"
+	"github.com/Wei-Shaw/sub2api/ent/grouppoolref"
 	"github.com/Wei-Shaw/sub2api/ent/idempotencyrecord"
 	"github.com/Wei-Shaw/sub2api/ent/identityadoptiondecision"
 	"github.com/Wei-Shaw/sub2api/ent/paymentauditlog"
@@ -81,6 +82,7 @@ const (
 	TypeCompositeModelRoute           = "CompositeModelRoute"
 	TypeErrorPassthroughRule          = "ErrorPassthroughRule"
 	TypeGroup                         = "Group"
+	TypeGroupPoolRef                  = "GroupPoolRef"
 	TypeIdempotencyRecord             = "IdempotencyRecord"
 	TypeIdentityAdoptionDecision      = "IdentityAdoptionDecision"
 	TypePaymentAuditLog               = "PaymentAuditLog"
@@ -2306,6 +2308,8 @@ type AccountMutation struct {
 	addrate_multiplier          *float64
 	status                      *string
 	error_message               *string
+	blocking_error_code         *int
+	addblocking_error_code      *int
 	last_used_at                *time.Time
 	expires_at                  *time.Time
 	auto_pause_on_expired       *bool
@@ -3228,6 +3232,76 @@ func (m *AccountMutation) ResetErrorMessage() {
 	delete(m.clearedFields, account.FieldErrorMessage)
 }
 
+// SetBlockingErrorCode sets the "blocking_error_code" field.
+func (m *AccountMutation) SetBlockingErrorCode(i int) {
+	m.blocking_error_code = &i
+	m.addblocking_error_code = nil
+}
+
+// BlockingErrorCode returns the value of the "blocking_error_code" field in the mutation.
+func (m *AccountMutation) BlockingErrorCode() (r int, exists bool) {
+	v := m.blocking_error_code
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBlockingErrorCode returns the old "blocking_error_code" field's value of the Account entity.
+// If the Account object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AccountMutation) OldBlockingErrorCode(ctx context.Context) (v *int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBlockingErrorCode is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBlockingErrorCode requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBlockingErrorCode: %w", err)
+	}
+	return oldValue.BlockingErrorCode, nil
+}
+
+// AddBlockingErrorCode adds i to the "blocking_error_code" field.
+func (m *AccountMutation) AddBlockingErrorCode(i int) {
+	if m.addblocking_error_code != nil {
+		*m.addblocking_error_code += i
+	} else {
+		m.addblocking_error_code = &i
+	}
+}
+
+// AddedBlockingErrorCode returns the value that was added to the "blocking_error_code" field in this mutation.
+func (m *AccountMutation) AddedBlockingErrorCode() (r int, exists bool) {
+	v := m.addblocking_error_code
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearBlockingErrorCode clears the value of the "blocking_error_code" field.
+func (m *AccountMutation) ClearBlockingErrorCode() {
+	m.blocking_error_code = nil
+	m.addblocking_error_code = nil
+	m.clearedFields[account.FieldBlockingErrorCode] = struct{}{}
+}
+
+// BlockingErrorCodeCleared returns if the "blocking_error_code" field was cleared in this mutation.
+func (m *AccountMutation) BlockingErrorCodeCleared() bool {
+	_, ok := m.clearedFields[account.FieldBlockingErrorCode]
+	return ok
+}
+
+// ResetBlockingErrorCode resets all changes to the "blocking_error_code" field.
+func (m *AccountMutation) ResetBlockingErrorCode() {
+	m.blocking_error_code = nil
+	m.addblocking_error_code = nil
+	delete(m.clearedFields, account.FieldBlockingErrorCode)
+}
+
 // SetLastUsedAt sets the "last_used_at" field.
 func (m *AccountMutation) SetLastUsedAt(t time.Time) {
 	m.last_used_at = &t
@@ -4138,7 +4212,7 @@ func (m *AccountMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *AccountMutation) Fields() []string {
-	fields := make([]string, 0, 31)
+	fields := make([]string, 0, 32)
 	if m.created_at != nil {
 		fields = append(fields, account.FieldCreatedAt)
 	}
@@ -4189,6 +4263,9 @@ func (m *AccountMutation) Fields() []string {
 	}
 	if m.error_message != nil {
 		fields = append(fields, account.FieldErrorMessage)
+	}
+	if m.blocking_error_code != nil {
+		fields = append(fields, account.FieldBlockingErrorCode)
 	}
 	if m.last_used_at != nil {
 		fields = append(fields, account.FieldLastUsedAt)
@@ -4274,6 +4351,8 @@ func (m *AccountMutation) Field(name string) (ent.Value, bool) {
 		return m.Status()
 	case account.FieldErrorMessage:
 		return m.ErrorMessage()
+	case account.FieldBlockingErrorCode:
+		return m.BlockingErrorCode()
 	case account.FieldLastUsedAt:
 		return m.LastUsedAt()
 	case account.FieldExpiresAt:
@@ -4345,6 +4424,8 @@ func (m *AccountMutation) OldField(ctx context.Context, name string) (ent.Value,
 		return m.OldStatus(ctx)
 	case account.FieldErrorMessage:
 		return m.OldErrorMessage(ctx)
+	case account.FieldBlockingErrorCode:
+		return m.OldBlockingErrorCode(ctx)
 	case account.FieldLastUsedAt:
 		return m.OldLastUsedAt(ctx)
 	case account.FieldExpiresAt:
@@ -4501,6 +4582,13 @@ func (m *AccountMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetErrorMessage(v)
 		return nil
+	case account.FieldBlockingErrorCode:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBlockingErrorCode(v)
+		return nil
 	case account.FieldLastUsedAt:
 		v, ok := value.(time.Time)
 		if !ok {
@@ -4622,6 +4710,9 @@ func (m *AccountMutation) AddedFields() []string {
 	if m.addrate_multiplier != nil {
 		fields = append(fields, account.FieldRateMultiplier)
 	}
+	if m.addblocking_error_code != nil {
+		fields = append(fields, account.FieldBlockingErrorCode)
+	}
 	return fields
 }
 
@@ -4640,6 +4731,8 @@ func (m *AccountMutation) AddedField(name string) (ent.Value, bool) {
 		return m.AddedPriority()
 	case account.FieldRateMultiplier:
 		return m.AddedRateMultiplier()
+	case account.FieldBlockingErrorCode:
+		return m.AddedBlockingErrorCode()
 	}
 	return nil, false
 }
@@ -4684,6 +4777,13 @@ func (m *AccountMutation) AddField(name string, value ent.Value) error {
 		}
 		m.AddRateMultiplier(v)
 		return nil
+	case account.FieldBlockingErrorCode:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddBlockingErrorCode(v)
+		return nil
 	}
 	return fmt.Errorf("unknown Account numeric field %s", name)
 }
@@ -4709,6 +4809,9 @@ func (m *AccountMutation) ClearedFields() []string {
 	}
 	if m.FieldCleared(account.FieldErrorMessage) {
 		fields = append(fields, account.FieldErrorMessage)
+	}
+	if m.FieldCleared(account.FieldBlockingErrorCode) {
+		fields = append(fields, account.FieldBlockingErrorCode)
 	}
 	if m.FieldCleared(account.FieldLastUsedAt) {
 		fields = append(fields, account.FieldLastUsedAt)
@@ -4774,6 +4877,9 @@ func (m *AccountMutation) ClearField(name string) error {
 		return nil
 	case account.FieldErrorMessage:
 		m.ClearErrorMessage()
+		return nil
+	case account.FieldBlockingErrorCode:
+		m.ClearBlockingErrorCode()
 		return nil
 	case account.FieldLastUsedAt:
 		m.ClearLastUsedAt()
@@ -4866,6 +4972,9 @@ func (m *AccountMutation) ResetField(name string) error {
 		return nil
 	case account.FieldErrorMessage:
 		m.ResetErrorMessage()
+		return nil
+	case account.FieldBlockingErrorCode:
+		m.ResetBlockingErrorCode()
 		return nil
 	case account.FieldLastUsedAt:
 		m.ResetLastUsedAt()
@@ -22095,6 +22204,7 @@ type GroupMutation struct {
 	peak_rate_multiplier                    *float64
 	addpeak_rate_multiplier                 *float64
 	is_exclusive                            *bool
+	kind                                    *string
 	status                                  *string
 	duplicate_operation_id                  *string
 	platform                                *string
@@ -22798,6 +22908,42 @@ func (m *GroupMutation) OldIsExclusive(ctx context.Context) (v bool, err error) 
 // ResetIsExclusive resets all changes to the "is_exclusive" field.
 func (m *GroupMutation) ResetIsExclusive() {
 	m.is_exclusive = nil
+}
+
+// SetKind sets the "kind" field.
+func (m *GroupMutation) SetKind(s string) {
+	m.kind = &s
+}
+
+// Kind returns the value of the "kind" field in the mutation.
+func (m *GroupMutation) Kind() (r string, exists bool) {
+	v := m.kind
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldKind returns the old "kind" field's value of the Group entity.
+// If the Group object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *GroupMutation) OldKind(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldKind is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldKind requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldKind: %w", err)
+	}
+	return oldValue.Kind, nil
+}
+
+// ResetKind resets all changes to the "kind" field.
+func (m *GroupMutation) ResetKind() {
+	m.kind = nil
 }
 
 // SetStatus sets the "status" field.
@@ -26032,7 +26178,7 @@ func (m *GroupMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *GroupMutation) Fields() []string {
-	fields := make([]string, 0, 69)
+	fields := make([]string, 0, 70)
 	if m.created_at != nil {
 		fields = append(fields, group.FieldCreatedAt)
 	}
@@ -26068,6 +26214,9 @@ func (m *GroupMutation) Fields() []string {
 	}
 	if m.is_exclusive != nil {
 		fields = append(fields, group.FieldIsExclusive)
+	}
+	if m.kind != nil {
+		fields = append(fields, group.FieldKind)
 	}
 	if m.status != nil {
 		fields = append(fields, group.FieldStatus)
@@ -26272,6 +26421,8 @@ func (m *GroupMutation) Field(name string) (ent.Value, bool) {
 		return m.PeakRateMultiplier()
 	case group.FieldIsExclusive:
 		return m.IsExclusive()
+	case group.FieldKind:
+		return m.Kind()
 	case group.FieldStatus:
 		return m.Status()
 	case group.FieldDuplicateOperationID:
@@ -26419,6 +26570,8 @@ func (m *GroupMutation) OldField(ctx context.Context, name string) (ent.Value, e
 		return m.OldPeakRateMultiplier(ctx)
 	case group.FieldIsExclusive:
 		return m.OldIsExclusive(ctx)
+	case group.FieldKind:
+		return m.OldKind(ctx)
 	case group.FieldStatus:
 		return m.OldStatus(ctx)
 	case group.FieldDuplicateOperationID:
@@ -26625,6 +26778,13 @@ func (m *GroupMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetIsExclusive(v)
+		return nil
+	case group.FieldKind:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetKind(v)
 		return nil
 	case group.FieldStatus:
 		v, ok := value.(string)
@@ -27572,6 +27732,9 @@ func (m *GroupMutation) ResetField(name string) error {
 	case group.FieldIsExclusive:
 		m.ResetIsExclusive()
 		return nil
+	case group.FieldKind:
+		m.ResetKind()
+		return nil
 	case group.FieldStatus:
 		m.ResetStatus()
 		return nil
@@ -27959,6 +28122,630 @@ func (m *GroupMutation) ResetEdge(name string) error {
 		return nil
 	}
 	return fmt.Errorf("unknown Group edge %s", name)
+}
+
+// GroupPoolRefMutation represents an operation that mutates the GroupPoolRef nodes in the graph.
+type GroupPoolRefMutation struct {
+	config
+	op                Op
+	typ               string
+	id                *int64
+	sort_order        *int
+	addsort_order     *int
+	created_at        *time.Time
+	clearedFields     map[string]struct{}
+	group             *int64
+	clearedgroup      bool
+	pool_group        *int64
+	clearedpool_group bool
+	done              bool
+	oldValue          func(context.Context) (*GroupPoolRef, error)
+	predicates        []predicate.GroupPoolRef
+}
+
+var _ ent.Mutation = (*GroupPoolRefMutation)(nil)
+
+// grouppoolrefOption allows management of the mutation configuration using functional options.
+type grouppoolrefOption func(*GroupPoolRefMutation)
+
+// newGroupPoolRefMutation creates new mutation for the GroupPoolRef entity.
+func newGroupPoolRefMutation(c config, op Op, opts ...grouppoolrefOption) *GroupPoolRefMutation {
+	m := &GroupPoolRefMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeGroupPoolRef,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withGroupPoolRefID sets the ID field of the mutation.
+func withGroupPoolRefID(id int64) grouppoolrefOption {
+	return func(m *GroupPoolRefMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *GroupPoolRef
+		)
+		m.oldValue = func(ctx context.Context) (*GroupPoolRef, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().GroupPoolRef.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withGroupPoolRef sets the old GroupPoolRef of the mutation.
+func withGroupPoolRef(node *GroupPoolRef) grouppoolrefOption {
+	return func(m *GroupPoolRefMutation) {
+		m.oldValue = func(context.Context) (*GroupPoolRef, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m GroupPoolRefMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m GroupPoolRefMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *GroupPoolRefMutation) ID() (id int64, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *GroupPoolRefMutation) IDs(ctx context.Context) ([]int64, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []int64{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().GroupPoolRef.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetGroupID sets the "group_id" field.
+func (m *GroupPoolRefMutation) SetGroupID(i int64) {
+	m.group = &i
+}
+
+// GroupID returns the value of the "group_id" field in the mutation.
+func (m *GroupPoolRefMutation) GroupID() (r int64, exists bool) {
+	v := m.group
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldGroupID returns the old "group_id" field's value of the GroupPoolRef entity.
+// If the GroupPoolRef object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *GroupPoolRefMutation) OldGroupID(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldGroupID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldGroupID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldGroupID: %w", err)
+	}
+	return oldValue.GroupID, nil
+}
+
+// ResetGroupID resets all changes to the "group_id" field.
+func (m *GroupPoolRefMutation) ResetGroupID() {
+	m.group = nil
+}
+
+// SetPoolGroupID sets the "pool_group_id" field.
+func (m *GroupPoolRefMutation) SetPoolGroupID(i int64) {
+	m.pool_group = &i
+}
+
+// PoolGroupID returns the value of the "pool_group_id" field in the mutation.
+func (m *GroupPoolRefMutation) PoolGroupID() (r int64, exists bool) {
+	v := m.pool_group
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPoolGroupID returns the old "pool_group_id" field's value of the GroupPoolRef entity.
+// If the GroupPoolRef object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *GroupPoolRefMutation) OldPoolGroupID(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPoolGroupID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPoolGroupID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPoolGroupID: %w", err)
+	}
+	return oldValue.PoolGroupID, nil
+}
+
+// ResetPoolGroupID resets all changes to the "pool_group_id" field.
+func (m *GroupPoolRefMutation) ResetPoolGroupID() {
+	m.pool_group = nil
+}
+
+// SetSortOrder sets the "sort_order" field.
+func (m *GroupPoolRefMutation) SetSortOrder(i int) {
+	m.sort_order = &i
+	m.addsort_order = nil
+}
+
+// SortOrder returns the value of the "sort_order" field in the mutation.
+func (m *GroupPoolRefMutation) SortOrder() (r int, exists bool) {
+	v := m.sort_order
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSortOrder returns the old "sort_order" field's value of the GroupPoolRef entity.
+// If the GroupPoolRef object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *GroupPoolRefMutation) OldSortOrder(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSortOrder is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSortOrder requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSortOrder: %w", err)
+	}
+	return oldValue.SortOrder, nil
+}
+
+// AddSortOrder adds i to the "sort_order" field.
+func (m *GroupPoolRefMutation) AddSortOrder(i int) {
+	if m.addsort_order != nil {
+		*m.addsort_order += i
+	} else {
+		m.addsort_order = &i
+	}
+}
+
+// AddedSortOrder returns the value that was added to the "sort_order" field in this mutation.
+func (m *GroupPoolRefMutation) AddedSortOrder() (r int, exists bool) {
+	v := m.addsort_order
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetSortOrder resets all changes to the "sort_order" field.
+func (m *GroupPoolRefMutation) ResetSortOrder() {
+	m.sort_order = nil
+	m.addsort_order = nil
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *GroupPoolRefMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *GroupPoolRefMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the GroupPoolRef entity.
+// If the GroupPoolRef object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *GroupPoolRefMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *GroupPoolRefMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// ClearGroup clears the "group" edge to the Group entity.
+func (m *GroupPoolRefMutation) ClearGroup() {
+	m.clearedgroup = true
+	m.clearedFields[grouppoolref.FieldGroupID] = struct{}{}
+}
+
+// GroupCleared reports if the "group" edge to the Group entity was cleared.
+func (m *GroupPoolRefMutation) GroupCleared() bool {
+	return m.clearedgroup
+}
+
+// GroupIDs returns the "group" edge IDs in the mutation.
+// Note that IDs always returns len(IDs) <= 1 for unique edges, and you should use
+// GroupID instead. It exists only for internal usage by the builders.
+func (m *GroupPoolRefMutation) GroupIDs() (ids []int64) {
+	if id := m.group; id != nil {
+		ids = append(ids, *id)
+	}
+	return
+}
+
+// ResetGroup resets all changes to the "group" edge.
+func (m *GroupPoolRefMutation) ResetGroup() {
+	m.group = nil
+	m.clearedgroup = false
+}
+
+// ClearPoolGroup clears the "pool_group" edge to the Group entity.
+func (m *GroupPoolRefMutation) ClearPoolGroup() {
+	m.clearedpool_group = true
+	m.clearedFields[grouppoolref.FieldPoolGroupID] = struct{}{}
+}
+
+// PoolGroupCleared reports if the "pool_group" edge to the Group entity was cleared.
+func (m *GroupPoolRefMutation) PoolGroupCleared() bool {
+	return m.clearedpool_group
+}
+
+// PoolGroupIDs returns the "pool_group" edge IDs in the mutation.
+// Note that IDs always returns len(IDs) <= 1 for unique edges, and you should use
+// PoolGroupID instead. It exists only for internal usage by the builders.
+func (m *GroupPoolRefMutation) PoolGroupIDs() (ids []int64) {
+	if id := m.pool_group; id != nil {
+		ids = append(ids, *id)
+	}
+	return
+}
+
+// ResetPoolGroup resets all changes to the "pool_group" edge.
+func (m *GroupPoolRefMutation) ResetPoolGroup() {
+	m.pool_group = nil
+	m.clearedpool_group = false
+}
+
+// Where appends a list predicates to the GroupPoolRefMutation builder.
+func (m *GroupPoolRefMutation) Where(ps ...predicate.GroupPoolRef) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the GroupPoolRefMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *GroupPoolRefMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.GroupPoolRef, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *GroupPoolRefMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *GroupPoolRefMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (GroupPoolRef).
+func (m *GroupPoolRefMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *GroupPoolRefMutation) Fields() []string {
+	fields := make([]string, 0, 4)
+	if m.group != nil {
+		fields = append(fields, grouppoolref.FieldGroupID)
+	}
+	if m.pool_group != nil {
+		fields = append(fields, grouppoolref.FieldPoolGroupID)
+	}
+	if m.sort_order != nil {
+		fields = append(fields, grouppoolref.FieldSortOrder)
+	}
+	if m.created_at != nil {
+		fields = append(fields, grouppoolref.FieldCreatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *GroupPoolRefMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case grouppoolref.FieldGroupID:
+		return m.GroupID()
+	case grouppoolref.FieldPoolGroupID:
+		return m.PoolGroupID()
+	case grouppoolref.FieldSortOrder:
+		return m.SortOrder()
+	case grouppoolref.FieldCreatedAt:
+		return m.CreatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *GroupPoolRefMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case grouppoolref.FieldGroupID:
+		return m.OldGroupID(ctx)
+	case grouppoolref.FieldPoolGroupID:
+		return m.OldPoolGroupID(ctx)
+	case grouppoolref.FieldSortOrder:
+		return m.OldSortOrder(ctx)
+	case grouppoolref.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown GroupPoolRef field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *GroupPoolRefMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case grouppoolref.FieldGroupID:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetGroupID(v)
+		return nil
+	case grouppoolref.FieldPoolGroupID:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPoolGroupID(v)
+		return nil
+	case grouppoolref.FieldSortOrder:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSortOrder(v)
+		return nil
+	case grouppoolref.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown GroupPoolRef field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *GroupPoolRefMutation) AddedFields() []string {
+	var fields []string
+	if m.addsort_order != nil {
+		fields = append(fields, grouppoolref.FieldSortOrder)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *GroupPoolRefMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case grouppoolref.FieldSortOrder:
+		return m.AddedSortOrder()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *GroupPoolRefMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case grouppoolref.FieldSortOrder:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddSortOrder(v)
+		return nil
+	}
+	return fmt.Errorf("unknown GroupPoolRef numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *GroupPoolRefMutation) ClearedFields() []string {
+	return nil
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *GroupPoolRefMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *GroupPoolRefMutation) ClearField(name string) error {
+	return fmt.Errorf("unknown GroupPoolRef nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *GroupPoolRefMutation) ResetField(name string) error {
+	switch name {
+	case grouppoolref.FieldGroupID:
+		m.ResetGroupID()
+		return nil
+	case grouppoolref.FieldPoolGroupID:
+		m.ResetPoolGroupID()
+		return nil
+	case grouppoolref.FieldSortOrder:
+		m.ResetSortOrder()
+		return nil
+	case grouppoolref.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown GroupPoolRef field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *GroupPoolRefMutation) AddedEdges() []string {
+	edges := make([]string, 0, 2)
+	if m.group != nil {
+		edges = append(edges, grouppoolref.EdgeGroup)
+	}
+	if m.pool_group != nil {
+		edges = append(edges, grouppoolref.EdgePoolGroup)
+	}
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *GroupPoolRefMutation) AddedIDs(name string) []ent.Value {
+	switch name {
+	case grouppoolref.EdgeGroup:
+		if id := m.group; id != nil {
+			return []ent.Value{*id}
+		}
+	case grouppoolref.EdgePoolGroup:
+		if id := m.pool_group; id != nil {
+			return []ent.Value{*id}
+		}
+	}
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *GroupPoolRefMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 2)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *GroupPoolRefMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *GroupPoolRefMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 2)
+	if m.clearedgroup {
+		edges = append(edges, grouppoolref.EdgeGroup)
+	}
+	if m.clearedpool_group {
+		edges = append(edges, grouppoolref.EdgePoolGroup)
+	}
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *GroupPoolRefMutation) EdgeCleared(name string) bool {
+	switch name {
+	case grouppoolref.EdgeGroup:
+		return m.clearedgroup
+	case grouppoolref.EdgePoolGroup:
+		return m.clearedpool_group
+	}
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *GroupPoolRefMutation) ClearEdge(name string) error {
+	switch name {
+	case grouppoolref.EdgeGroup:
+		m.ClearGroup()
+		return nil
+	case grouppoolref.EdgePoolGroup:
+		m.ClearPoolGroup()
+		return nil
+	}
+	return fmt.Errorf("unknown GroupPoolRef unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *GroupPoolRefMutation) ResetEdge(name string) error {
+	switch name {
+	case grouppoolref.EdgeGroup:
+		m.ResetGroup()
+		return nil
+	case grouppoolref.EdgePoolGroup:
+		m.ResetPoolGroup()
+		return nil
+	}
+	return fmt.Errorf("unknown GroupPoolRef edge %s", name)
 }
 
 // IdempotencyRecordMutation represents an operation that mutates the IdempotencyRecord nodes in the graph.

@@ -144,6 +144,22 @@ type AdminService interface {
 	ResetAccountQuota(ctx context.Context, id int64) error
 }
 
+// AdminGroupPoolService extends AdminService with group kind filtering and pool-reference management
+// without breaking existing AdminService test doubles.
+type AdminGroupPoolService interface {
+	ListGroupsWithKind(ctx context.Context, page, pageSize int, platform, status, search, kind string, isExclusive *bool, sortBy, sortOrder string) ([]Group, int64, error)
+	GetAllGroupsByKind(ctx context.Context, platform, kind string, includeInactive bool) ([]Group, error)
+	GetGroupPoolRefs(ctx context.Context, userGroupID int64) (*GroupPoolRefsView, error)
+	UpdateGroupPoolRefs(ctx context.Context, userGroupID int64, refs []GroupPoolRefInput) (*GroupPoolRefsView, error)
+}
+
+// AdminAccountPoolService extends AdminService with effective account listing and append/remove/replace bulk binding
+// without breaking existing AdminService test doubles.
+type AdminAccountPoolService interface {
+	ListEffectiveAccounts(ctx context.Context, page, pageSize int, platform, accountType, status, search string, userGroupID int64, privacyMode, purpose, sortBy, sortOrder string) ([]Account, int64, error)
+	BulkBindAccountGroups(ctx context.Context, input *BulkBindAccountsInput) (*BulkUpdateAccountsResult, error)
+}
+
 type AdminGroupOperation string
 
 const (
@@ -241,6 +257,7 @@ type CreateGroupInput struct {
 	Description               string
 	I18n                      GroupI18n // 名称与描述的界面语言译文
 	Platform                  string
+	Kind                      string
 	RateMultiplier            float64
 	IsExclusive               bool
 	SubscriptionType          string   // standard/subscription
@@ -324,6 +341,7 @@ type UpdateGroupInput struct {
 	Description               *string
 	I18n                      *GroupI18n // nil 表示不修改；非 nil 整体替换
 	Platform                  string
+	Kind                      string
 	RateMultiplier            *float64 // 使用指针以支持设置为0
 	IsExclusive               *bool
 	Status                    string
@@ -477,6 +495,15 @@ type BulkUpdateAccountsInput struct {
 	ProbeEnabled   *bool
 	// SkipMixedChannelCheck skips the mixed channel risk check when binding groups.
 	// This should only be set when the caller has explicitly confirmed the risk.
+	SkipMixedChannelCheck bool
+}
+
+// BulkBindAccountsInput describes the payload for append/remove/replace group bindings across accounts.
+type BulkBindAccountsInput struct {
+	AccountIDs            []int64
+	Filters               *BulkUpdateAccountFilters
+	GroupIDs              []int64
+	Mode                  string
 	SkipMixedChannelCheck bool
 }
 
@@ -731,12 +758,26 @@ type adminServiceImpl struct {
 	userPlatformQuotaRepo UserPlatformQuotaRepository
 	// 分组平台变更后用来失效渠道缓存；可为 nil（缓存会在 TTL 到期后自然重建）
 	channelCacheInvalidator ChannelCacheInvalidator
+	// 号池引用/状态/成员变更后主动失效分组模型目录缓存（默认 15s TTL）
+	modelsListCacheInvalidator ModelsListCacheInvalidator
 }
 
 // ChannelCacheInvalidator 失效渠道缓存。
 // 窄接口，避免 admin 服务依赖整个 ChannelService——与 APIKeyAuthCacheInvalidator 同一思路。
 type ChannelCacheInvalidator interface {
 	InvalidateCache()
+}
+
+// ModelsListCacheInvalidator 失效分组可用模型目录缓存。
+type ModelsListCacheInvalidator interface {
+	InvalidateAvailableModelsCache(groupID *int64, platform string)
+}
+
+func (s *adminServiceImpl) SetModelsListCacheInvalidator(invalidator ModelsListCacheInvalidator) {
+	if s == nil {
+		return
+	}
+	s.modelsListCacheInvalidator = invalidator
 }
 
 type openAIVideoOptInCacheInvalidator interface {
@@ -751,6 +792,49 @@ func (s *adminServiceImpl) invalidateOpenAIVideoOptInCache() {
 	}
 	if invalidator, ok := s.runtimeBlocker.(openAIVideoOptInCacheInvalidator); ok && invalidator != nil {
 		invalidator.InvalidateVideoOptInCache()
+	}
+}
+
+// invalidateGroupRelatedCaches invalidates both the per-group OpenAI video opt-in cache
+// and the per-group model catalog cache for the given groups and any user groups
+// referencing them as account pools.
+func (s *adminServiceImpl) invalidateGroupRelatedCaches(ctx context.Context, groupIDs ...int64) {
+	if s == nil {
+		return
+	}
+	s.invalidateOpenAIVideoOptInCache()
+	if s.modelsListCacheInvalidator == nil {
+		return
+	}
+	unique := make(map[int64]struct{}, len(groupIDs))
+	seed := make([]int64, 0, len(groupIDs))
+	for _, gid := range groupIDs {
+		if gid <= 0 {
+			continue
+		}
+		if _, ok := unique[gid]; !ok {
+			unique[gid] = struct{}{}
+			seed = append(seed, gid)
+		}
+	}
+	if len(seed) > 0 && s.groupRepo != nil {
+		if poolRepo, ok := s.groupRepo.(GroupPoolRefRepository); ok {
+			if referencing, err := poolRepo.ListReferencingUserGroupIDs(ctx, seed); err == nil {
+				for _, uid := range referencing {
+					if uid > 0 {
+						unique[uid] = struct{}{}
+					}
+				}
+			}
+		}
+	}
+	if len(unique) == 0 {
+		s.modelsListCacheInvalidator.InvalidateAvailableModelsCache(nil, PlatformOpenAI)
+		return
+	}
+	for gid := range unique {
+		id := gid
+		s.modelsListCacheInvalidator.InvalidateAvailableModelsCache(&id, "")
 	}
 }
 

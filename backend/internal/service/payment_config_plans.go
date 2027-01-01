@@ -104,7 +104,7 @@ func (s *PaymentConfigService) GetGroupInfoMap(ctx context.Context, plans []*dbe
 	if len(ids) == 0 {
 		return nil
 	}
-	groups, err := s.entClient.Group.Query().Where(group.IDIn(ids...)).All(ctx)
+	groups, err := s.entClient.Group.Query().Where(group.IDIn(ids...), group.KindEQ(GroupKindUser)).All(ctx)
 	if err != nil {
 		return nil
 	}
@@ -136,8 +136,28 @@ func (s *PaymentConfigService) ListPlansForSale(ctx context.Context) ([]*dbent.S
 	return s.entClient.SubscriptionPlan.Query().Where(subscriptionplan.ForSaleEQ(true)).Order(subscriptionplan.BySortOrder()).All(ctx)
 }
 
+func (s *PaymentConfigService) validatePlanUserGroup(ctx context.Context, groupID int64) error {
+	if s == nil || s.entClient == nil || groupID <= 0 {
+		return nil
+	}
+	g, err := s.entClient.Group.Query().Where(group.IDEQ(groupID)).Only(ctx)
+	if err != nil {
+		if dbent.IsNotFound(err) {
+			return ErrGroupNotFound
+		}
+		return err
+	}
+	if NormalizeGroupKind(g.Kind) == GroupKindPool {
+		return ErrPoolGroupNotBindable
+	}
+	return nil
+}
+
 func (s *PaymentConfigService) CreatePlan(ctx context.Context, req CreatePlanRequest) (*dbent.SubscriptionPlan, error) {
 	if err := validatePlanRequired(req.Name, req.GroupID, req.Price, req.ValidityDays, req.ValidityUnit, req.OriginalPrice); err != nil {
+		return nil, err
+	}
+	if err := s.validatePlanUserGroup(ctx, req.GroupID); err != nil {
 		return nil, err
 	}
 	currency, err := normalizePlanCurrency(req.Currency)
@@ -164,6 +184,9 @@ func (s *PaymentConfigService) UpdatePlan(ctx context.Context, id int64, req Upd
 	}
 	u := s.entClient.SubscriptionPlan.UpdateOneID(id)
 	if req.GroupID != nil {
+		if err := s.validatePlanUserGroup(ctx, *req.GroupID); err != nil {
+			return nil, err
+		}
 		u.SetGroupID(*req.GroupID)
 	}
 	if req.Name != nil {

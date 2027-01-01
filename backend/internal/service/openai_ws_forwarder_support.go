@@ -472,6 +472,7 @@ func (s *OpenAIGatewayService) selectAccountByPreviousResponseIDForCapability(
 	if s == nil {
 		return nil, nil
 	}
+	ctx = withSelectionScheduledGroupID(ctx, groupID)
 	accountID, account, responseID, store := s.resolveAccountByPreviousResponseIDForCapability(ctx, groupID, previousResponseID, requestedModel, excludedIDs, requiredCapability, requireCompact)
 	if accountID <= 0 || account == nil || store == nil {
 		return nil, nil
@@ -585,8 +586,11 @@ func (s *OpenAIGatewayService) resolveAccountByPreviousResponseIDForCapability(
 		dropTransient()
 		return 0, nil, "", nil
 	}
-	if s.cfg.SimpleModeGroupIsolationEnabled() && !account.matchesSchedulingGroup(groupID) {
+	if s.cfg.SimpleModeGroupIsolationEnabled() && !s.openAIAccountMatchesSchedulingGroupWithContext(ctx, account, groupID) {
 		_ = store.DeleteResponseAccount(ctx, derefGroupID(groupID), responseID)
+		return 0, nil, "", nil
+	}
+	if s.openAIGroupRequiresOAuthOnly(ctx, groupID) && account.Type == AccountTypeAPIKey {
 		return 0, nil, "", nil
 	}
 	// OAuth/SetupToken continuation state lives on the WSv2 session and cannot
@@ -652,7 +656,10 @@ func (s *OpenAIGatewayService) resolveAccountByPreviousResponseIDForCapability(
 			dropTransient()
 			return 0, nil, "", nil
 		}
-		if !s.openAIAccountMatchesSchedulingGroup(latest, groupID) {
+		if !s.openAIAccountMatchesSchedulingGroupWithContext(ctx, latest, groupID) {
+			return 0, nil, "", nil
+		}
+		if s.openAIGroupRequiresOAuthOnly(ctx, groupID) && latest.Type == AccountTypeAPIKey {
 			return 0, nil, "", nil
 		}
 		if s.openAIGroupRequiresPrivacySet(ctx, groupID) && !latest.IsPrivacySet() {

@@ -1581,10 +1581,70 @@
             class="rounded border-gray-300 text-primary-600 focus:ring-primary-500"
           />
         </div>
-        <div id="bulk-edit-groups" :class="!enableGroups && 'pointer-events-none opacity-50'">
+        <div id="bulk-edit-groups" :class="!enableGroups && 'pointer-events-none opacity-50'" class="space-y-3">
+          <div>
+            <label class="input-label text-xs">{{ t('admin.accounts.bulkEdit.groupBindMode.label') }}</label>
+            <div class="grid grid-cols-3 gap-2">
+              <button
+                type="button"
+                data-testid="bulk-edit-group-mode-append"
+                :class="[
+                  'rounded-lg px-3 py-2 text-xs font-medium transition-all',
+                  groupBindMode === 'append'
+                    ? 'bg-primary-100 text-primary-700 ring-1 ring-primary-500 dark:bg-primary-900/30 dark:text-primary-300'
+                    : 'bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-dark-600 dark:text-gray-400 dark:hover:bg-dark-500'
+                ]"
+                @click="groupBindMode = 'append'"
+              >
+                {{ t('admin.accounts.bulkEdit.groupBindMode.append') }}
+              </button>
+              <button
+                type="button"
+                data-testid="bulk-edit-group-mode-remove"
+                :class="[
+                  'rounded-lg px-3 py-2 text-xs font-medium transition-all',
+                  groupBindMode === 'remove'
+                    ? 'bg-primary-100 text-primary-700 ring-1 ring-primary-500 dark:bg-primary-900/30 dark:text-primary-300'
+                    : 'bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-dark-600 dark:text-gray-400 dark:hover:bg-dark-500'
+                ]"
+                @click="groupBindMode = 'remove'"
+              >
+                {{ t('admin.accounts.bulkEdit.groupBindMode.remove') }}
+              </button>
+              <button
+                type="button"
+                data-testid="bulk-edit-group-mode-replace"
+                :class="[
+                  'rounded-lg px-3 py-2 text-xs font-medium transition-all',
+                  groupBindMode === 'replace'
+                    ? 'bg-amber-100 text-amber-800 ring-1 ring-amber-500 dark:bg-amber-900/40 dark:text-amber-300'
+                    : 'bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-dark-600 dark:text-gray-400 dark:hover:bg-dark-500'
+                ]"
+                @click="groupBindMode = 'replace'"
+              >
+                {{ t('admin.accounts.bulkEdit.groupBindMode.replace') }}
+              </button>
+            </div>
+            <div
+              v-if="groupBindMode === 'replace'"
+              data-testid="bulk-edit-group-replace-warning"
+              class="mt-2 rounded-lg border border-amber-300 bg-amber-50 p-2.5 text-xs text-amber-800 dark:border-amber-700/60 dark:bg-amber-900/20 dark:text-amber-300"
+            >
+              <Icon name="exclamationTriangle" size="sm" class="mr-1 inline" :stroke-width="2" />
+              {{ t('admin.accounts.bulkEdit.groupBindMode.replaceWarning') }}
+            </div>
+            <p v-else class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
+              {{
+                groupBindMode === 'append'
+                  ? t('admin.accounts.bulkEdit.groupBindMode.appendHint')
+                  : t('admin.accounts.bulkEdit.groupBindMode.removeHint')
+              }}
+            </p>
+          </div>
           <GroupSelector
             v-model="groupIds"
             :groups="groups"
+            :platform="targetSelectedPlatforms.length === 1 ? targetSelectedPlatforms[0] : undefined"
             aria-labelledby="bulk-edit-groups-label"
           />
         </div>
@@ -1650,6 +1710,7 @@ import { adminAPI } from '@/api/admin'
 import type {
   Proxy as ProxyConfig,
   AdminGroup,
+  AccountGroupBindMode,
   AccountPlatform,
   AccountType,
   OpenAICompactMode,
@@ -2166,10 +2227,6 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
     updates.status = status.value
   }
 
-  if (enableGroups.value) {
-    updates.group_ids = groupIds.value
-  }
-
   if (enableBaseUrl.value) {
     const baseUrlValue = baseUrl.value.trim()
     if (baseUrlValue) {
@@ -2396,12 +2453,14 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
   return Object.keys(updates).length > 0 ? updates : null
 }
 
+const groupBindMode = ref<AccountGroupBindMode>('append')
 const mixedChannelConfirmed = ref(false)
 
-// 是否需要预检查：改了分组 + 全是单一的 antigravity 或 anthropic 平台
+// 是否需要预检查：改了分组（非移除模式）+ 全是单一的 antigravity 或 anthropic 平台
 // 多平台混合的情况由 submitBulkUpdate 的 409 catch 兜底
 const canPreCheck = () =>
   enableGroups.value &&
+  groupBindMode.value !== 'remove' &&
   groupIds.value.length > 0 &&
   targetSelectedPlatforms.value.length === 1 &&
   (targetSelectedPlatforms.value[0] === 'antigravity' || targetSelectedPlatforms.value[0] === 'anthropic')
@@ -2506,35 +2565,77 @@ const handleSubmit = async () => {
     }
   }
 
+  if (
+    enableGroups.value &&
+    (groupBindMode.value === 'append' || groupBindMode.value === 'remove') &&
+    groupIds.value.length === 0
+  ) {
+    appStore.showError(t('admin.accounts.bulkEdit.groupBindMode.groupsRequired'))
+    return
+  }
+
   const built = buildUpdatePayload()
-  if (!built) {
+  if (!built && !enableGroups.value) {
     appStore.showError(t('admin.accounts.bulkEdit.noFieldsSelected'))
     return
   }
 
-  const canContinue = await preCheckMixedChannelRisk(built)
+  const pendingPayload = built ?? {}
+  const canContinue = await preCheckMixedChannelRisk(pendingPayload)
   if (!canContinue) return
 
-  await submitBulkUpdate(built)
+  await submitBulkUpdate(pendingPayload)
 }
 
 const submitBulkUpdate = async (baseUpdates: Record<string, unknown>) => {
+  const hasNonGroupUpdates = Object.keys(baseUpdates).length > 0
   // 无论是预检查确认还是 409 兜底确认，只要 mixedChannelConfirmed 为 true 就带上 flag
-  const updates = mixedChannelConfirmed.value
+  const updates = mixedChannelConfirmed.value && hasNonGroupUpdates
     ? { ...baseUpdates, confirm_mixed_channel_risk: true }
     : baseUpdates
 
   submitting.value = true
 
   try {
+    let bindRes: { success: number; failed: number } | null = null
+    if (enableGroups.value) {
+      const bindPayload = {
+        ...(targetMode.value === 'filtered' && props.target?.filters
+          ? { filters: props.target.filters }
+          : { account_ids: props.accountIds }),
+        group_ids: groupIds.value,
+        mode: groupBindMode.value,
+        ...(mixedChannelConfirmed.value ? { confirm_mixed_channel_risk: true } : {})
+      }
+      bindRes = await adminAPI.accounts.bulkBind(bindPayload)
+      // 若仅执行分组绑定，或分组绑定全部失败，则直接按绑定结果汇总反馈
+      if (!hasNonGroupUpdates || ((bindRes.success || 0) === 0 && (bindRes.failed || 0) > 0)) {
+        const success = bindRes.success || 0
+        const failed = bindRes.failed || 0
+        if (success > 0 && failed === 0) {
+          appStore.showSuccess(t('admin.accounts.bulkEdit.success', { count: success }))
+        } else if (success > 0) {
+          appStore.showError(t('admin.accounts.bulkEdit.partialSuccess', { success, failed }))
+        } else {
+          appStore.showError(t('admin.accounts.bulkEdit.failed'))
+        }
+        if (success > 0) {
+          pendingUpdatesForConfirm.value = null
+          emit('updated')
+          handleClose()
+        }
+        return
+      }
+    }
+
     const res = targetMode.value === 'filtered' && props.target?.filters
       ? await adminAPI.accounts.bulkUpdate({
         filters: props.target.filters,
         ...updates
       })
       : await adminAPI.accounts.bulkUpdate(props.accountIds, updates)
-    const success = res.success || 0
-    const failed = res.failed || 0
+    const success = res.success || bindRes?.success || 0
+    const failed = Math.max(res.failed || 0, bindRes?.failed || 0)
     const inherited = res.long_context_inherited_count || 0
 
     if (success > 0 && failed === 0) {
@@ -2658,6 +2759,7 @@ watch(
       rateMultiplier.value = 1
       status.value = 'active'
       groupIds.value = []
+      groupBindMode.value = 'append'
       openaiOAuthResponsesWebSocketV2Mode.value = OPENAI_WS_MODE_OFF
       openaiAPIKeyResponsesWebSocketV2Mode.value = OPENAI_WS_MODE_OFF
       upstreamBillingAutoProbeMode.value = 'enabled'

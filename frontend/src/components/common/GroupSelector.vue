@@ -28,7 +28,7 @@
         v-for="group in filteredGroups"
         :key="group.id"
         class="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 transition-colors hover:bg-white dark:hover:bg-dark-700"
-        :title="group.rate_multiplier == null ? group.name : t('admin.groups.rateAndAccounts', { rate: group.rate_multiplier, count: group.account_count || 0 })"
+        :title="(group as AdminGroup).kind === 'pool' || group.rate_multiplier == null ? group.name : t('admin.groups.rateAndAccounts', { rate: group.rate_multiplier, count: group.account_count || 0 })"
       >
         <input
           type="checkbox"
@@ -40,8 +40,10 @@
         <GroupBadge
           :name="group.name"
           :platform="group.platform"
+          :kind="(group as AdminGroup).kind"
           :subscription-type="group.subscription_type || undefined"
-          :rate-multiplier="group.rate_multiplier == null ? undefined : group.rate_multiplier"
+          :rate-multiplier="(group as AdminGroup).kind === 'pool' || group.rate_multiplier == null ? undefined : group.rate_multiplier"
+          :show-rate="(group as AdminGroup).kind !== 'pool'"
           class="min-w-0 flex-1"
         />
         <span class="shrink-0 text-xs text-gray-400">{{ group.account_count || 0 }}</span>
@@ -61,7 +63,7 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import GroupBadge from './GroupBadge.vue'
 import Icon from '@/components/icons/Icon.vue'
-import type { Group, GroupPlatform } from '@/types'
+import type { AdminGroup, Group, GroupPlatform } from '@/types'
 import { useAuthStore } from '@/stores'
 
 const { t } = useI18n()
@@ -69,7 +71,7 @@ const authStore = useAuthStore()
 
 interface Props {
   modelValue: number[]
-  groups: (Group & { account_count?: number })[]
+  groups: ((Group | AdminGroup) & { account_count?: number })[]
   platform?: GroupPlatform // Optional platform filter
   mixedScheduling?: boolean // For antigravity accounts: allow anthropic/gemini groups
   searchable?: boolean | 'auto'
@@ -98,11 +100,18 @@ const filteredGroups = computed(() => {
     // antigravity 账户启用混合调度后，可选择 anthropic/gemini 分组
     if (props.platform === 'antigravity' && props.mixedScheduling) {
       result = result.filter(
-        (g) => g.platform === 'antigravity' || g.platform === 'anthropic' || g.platform === 'gemini' || g.platform === 'composite'
+        (g) =>
+          (g as AdminGroup).kind !== 'pool' &&
+          (g.platform === 'antigravity' || g.platform === 'anthropic' || g.platform === 'gemini' || g.platform === 'composite')
       )
     } else {
-      // 默认：只能选择同 platform 的分组；composite 分组可接收任意具体平台账号
-      result = result.filter((g) => g.platform === props.platform || g.platform === 'composite')
+      // 默认：只能选择同 platform 的分组；composite 用户分组可接收任意具体平台账号；号池仅支持 openai
+      result = result.filter((g) => {
+        if ((g as AdminGroup).kind === 'pool') {
+          return props.platform === 'openai' && g.platform === 'openai'
+        }
+        return g.platform === props.platform || g.platform === 'composite'
+      })
     }
   }
   if (isSearchable.value && searchText.value) {

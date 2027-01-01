@@ -7,6 +7,11 @@ describe('account pool monitor deep link', () => {
     expect(accountMonitorContext({ source: 'channel-monitor', platform: 'unknown', group: '-1' })).toEqual({ platform: '', group: '', status: '' })
   })
 
+  it('supports account-pool drilldown links and defaults missing platform to openai', () => {
+    expect(accountMonitorContext({ source: 'account-pool', platform: 'openai', group: '21' })).toEqual({ platform: 'openai', group: '21', status: '' })
+    expect(accountMonitorContext({ source: 'account-pool', group: '21' })).toEqual({ platform: 'openai', group: '21', status: '' })
+  })
+
   it('leaves persisted account filters alone for ordinary navigation', () => {
     expect(accountMonitorContext({ platform: 'openai' })).toBeNull()
     expect(accountMonitorContext()).toBeNull()

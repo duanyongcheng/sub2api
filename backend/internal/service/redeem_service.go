@@ -246,12 +246,46 @@ func (s *RedeemService) GenerateCodes(ctx context.Context, req GenerateCodesRequ
 	return codes, nil
 }
 
+func (s *RedeemService) validateRedeemUserGroup(ctx context.Context, groupID int64) error {
+	if groupID <= 0 || s == nil {
+		return nil
+	}
+	if s.subscriptionService != nil && s.subscriptionService.groupRepo != nil {
+		g, err := s.subscriptionService.groupRepo.GetByIDLite(ctx, groupID)
+		if err != nil {
+			return err
+		}
+		if g != nil && g.IsPool() {
+			return ErrPoolGroupNotBindable
+		}
+		return nil
+	}
+	if s.entClient != nil {
+		g, err := s.entClient.Group.Get(ctx, groupID)
+		if err != nil {
+			if dbent.IsNotFound(err) {
+				return ErrGroupNotFound
+			}
+			return err
+		}
+		if NormalizeGroupKind(g.Kind) == GroupKindPool {
+			return ErrPoolGroupNotBindable
+		}
+	}
+	return nil
+}
+
 // CreateCode creates a redeem code with caller-provided code value.
 // It is primarily used by admin integrations that require an external order ID
 // to be mapped to a deterministic redeem code.
 func (s *RedeemService) CreateCode(ctx context.Context, code *RedeemCode) error {
 	if code == nil {
 		return errors.New("redeem code is required")
+	}
+	if code.GroupID != nil && *code.GroupID > 0 {
+		if err := s.validateRedeemUserGroup(ctx, *code.GroupID); err != nil {
+			return err
+		}
 	}
 	code.Code = strings.TrimSpace(code.Code)
 	if code.Code == "" {
@@ -320,8 +354,13 @@ func (s *RedeemService) BatchUpdate(ctx context.Context, input *RedeemCodeBatchU
 		}
 		input.Fields.ExpiresAt.Value = &expiresAt
 	}
-	if input.Fields.GroupID.Set && input.Fields.GroupID.Value != nil && *input.Fields.GroupID.Value <= 0 {
-		return nil, infraerrors.BadRequest("REDEEM_CODE_GROUP_ID_INVALID", "group_id must be positive")
+	if input.Fields.GroupID.Set && input.Fields.GroupID.Value != nil {
+		if *input.Fields.GroupID.Value <= 0 {
+			return nil, infraerrors.BadRequest("REDEEM_CODE_GROUP_ID_INVALID", "group_id must be positive")
+		}
+		if err := s.validateRedeemUserGroup(ctx, *input.Fields.GroupID.Value); err != nil {
+			return nil, err
+		}
 	}
 
 	updated, err := s.redeemRepo.BatchUpdate(ctx, ids, input.Fields)

@@ -712,8 +712,21 @@ export default {
         rateSyncConflict: '无法修改账号倍率：{count} 个目标账号已开启上游倍率同步。',
         longContextShadowHint: '长上下文计费归母账号所有。选中的影子账号仍跟随母账号，筛选全量目标时同样如此。',
         longContextParentRequired: '选中的账号全部是影子账号，请选择母账号修改长上下文计费。',
-        mixedPlatformWarning: '所选账号跨越多个平台（{platforms}）。显示的模型映射预设为合并结果——请确保映射对每个平台都适用。'
+        mixedPlatformWarning: '所选账号跨越多个平台（{platforms}）。显示的模型映射预设为合并结果——请确保映射对每个平台都适用。',
+        groupBindMode: {
+          label: '分组变更方式',
+          append: '追加绑定',
+          appendHint: '保留所选账号原有的分组与号池绑定，仅追加勾选的分组/号池（推荐迁移使用）。',
+          remove: '移除绑定',
+          removeHint: '仅从所选账号解除下方勾选的分组/号池绑定，其余绑定保持不变。',
+          replace: '完整替换',
+          replaceWarning: '高危操作：将清空所选账号原有的全部分组与号池绑定，仅保留下方勾选的项（不勾选则清空全部绑定）。',
+          groupsRequired: '追加或移除绑定时请至少勾选一个分组或号池'
+        }
       },
+      poolBadge: '号池',
+      poolSuppliedEmptyTitle: '当前用户分组无直属账号',
+      poolSuppliedEmptyDesc: '该用户分组当前通过 {pools} 个号池供号（有效账号共 {total} 个）。号池成员不在用户分组直属明细中展开，请前往对应号池查看账号。',
       bulkDeleteTitle: '批量删除账号',
       bulkDeleteConfirm: '确定要删除选中的 {count} 个账号吗？此操作无法撤销。',
       bulkDeleteSuccess: '成功删除 {count} 个账号',

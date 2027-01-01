@@ -130,6 +130,11 @@ func ErrorMessage(v string) predicate.Account {
 	return predicate.Account(sql.FieldEQ(FieldErrorMessage, v))
 }
 
+// BlockingErrorCode applies equality check predicate on the "blocking_error_code" field. It's identical to BlockingErrorCodeEQ.
+func BlockingErrorCode(v int) predicate.Account {
+	return predicate.Account(sql.FieldEQ(FieldBlockingErrorCode, v))
+}
+
 // LastUsedAt applies equality check predicate on the "last_used_at" field. It's identical to LastUsedAtEQ.
 func LastUsedAt(v time.Time) predicate.Account {
 	return predicate.Account(sql.FieldEQ(FieldLastUsedAt, v))
@@ -983,6 +988,56 @@ func ErrorMessageEqualFold(v string) predicate.Account {
 // ErrorMessageContainsFold applies the ContainsFold predicate on the "error_message" field.
 func ErrorMessageContainsFold(v string) predicate.Account {
 	return predicate.Account(sql.FieldContainsFold(FieldErrorMessage, v))
+}
+
+// BlockingErrorCodeEQ applies the EQ predicate on the "blocking_error_code" field.
+func BlockingErrorCodeEQ(v int) predicate.Account {
+	return predicate.Account(sql.FieldEQ(FieldBlockingErrorCode, v))
+}
+
+// BlockingErrorCodeNEQ applies the NEQ predicate on the "blocking_error_code" field.
+func BlockingErrorCodeNEQ(v int) predicate.Account {
+	return predicate.Account(sql.FieldNEQ(FieldBlockingErrorCode, v))
+}
+
+// BlockingErrorCodeIn applies the In predicate on the "blocking_error_code" field.
+func BlockingErrorCodeIn(vs ...int) predicate.Account {
+	return predicate.Account(sql.FieldIn(FieldBlockingErrorCode, vs...))
+}
+
+// BlockingErrorCodeNotIn applies the NotIn predicate on the "blocking_error_code" field.
+func BlockingErrorCodeNotIn(vs ...int) predicate.Account {
+	return predicate.Account(sql.FieldNotIn(FieldBlockingErrorCode, vs...))
+}
+
+// BlockingErrorCodeGT applies the GT predicate on the "blocking_error_code" field.
+func BlockingErrorCodeGT(v int) predicate.Account {
+	return predicate.Account(sql.FieldGT(FieldBlockingErrorCode, v))
+}
+
+// BlockingErrorCodeGTE applies the GTE predicate on the "blocking_error_code" field.
+func BlockingErrorCodeGTE(v int) predicate.Account {
+	return predicate.Account(sql.FieldGTE(FieldBlockingErrorCode, v))
+}
+
+// BlockingErrorCodeLT applies the LT predicate on the "blocking_error_code" field.
+func BlockingErrorCodeLT(v int) predicate.Account {
+	return predicate.Account(sql.FieldLT(FieldBlockingErrorCode, v))
+}
+
+// BlockingErrorCodeLTE applies the LTE predicate on the "blocking_error_code" field.
+func BlockingErrorCodeLTE(v int) predicate.Account {
+	return predicate.Account(sql.FieldLTE(FieldBlockingErrorCode, v))
+}
+
+// BlockingErrorCodeIsNil applies the IsNil predicate on the "blocking_error_code" field.
+func BlockingErrorCodeIsNil() predicate.Account {
+	return predicate.Account(sql.FieldIsNull(FieldBlockingErrorCode))
+}
+
+// BlockingErrorCodeNotNil applies the NotNil predicate on the "blocking_error_code" field.
+func BlockingErrorCodeNotNil() predicate.Account {
+	return predicate.Account(sql.FieldNotNull(FieldBlockingErrorCode))
 }
 
 // LastUsedAtEQ applies the EQ predicate on the "last_used_at" field.

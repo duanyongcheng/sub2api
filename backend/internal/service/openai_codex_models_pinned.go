@@ -195,6 +195,9 @@ func (s *OpenAIGatewayService) fetchPinnedOpenAIModels(ctx context.Context, grou
 		if !ok || member.Platform != PlatformOpenAI {
 			continue
 		}
+		if group.RequireOAuthOnly && member.Type == AccountTypeAPIKey {
+			continue
+		}
 		if !isPinnedCodexModelsAccountUsable(&member) {
 			continue
 		}

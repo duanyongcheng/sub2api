@@ -581,8 +581,21 @@ export default {
         rateSyncConflict: 'Cannot change account rates: {count} target account(s) have upstream rate sync enabled.',
         longContextShadowHint: 'Long-context billing belongs to the parent account. Selected shadow accounts keep following their parent, including when targets come from a filter.',
         longContextParentRequired: 'All selected accounts are shadows. Select the parent account to change long-context billing.',
-        mixedPlatformWarning: 'Selected accounts span multiple platforms ({platforms}). Model mapping presets shown are combined — ensure mappings are appropriate for each platform.'
+        mixedPlatformWarning: 'Selected accounts span multiple platforms ({platforms}). Model mapping presets shown are combined — ensure mappings are appropriate for each platform.',
+        groupBindMode: {
+          label: 'Group Binding Mode',
+          append: 'Append',
+          appendHint: 'Keep existing group and pool bindings on each account and append the checked groups/pools (recommended for migration).',
+          remove: 'Remove',
+          removeHint: 'Detach only the checked groups/pools from each account while keeping all other bindings.',
+          replace: 'Replace All',
+          replaceWarning: 'High-impact operation: clears all existing group and pool bindings on the selected accounts and replaces them with only the checked items (empty clears all bindings).',
+          groupsRequired: 'Select at least one group or account pool when appending or removing bindings'
+        }
       },
+      poolBadge: 'Pool',
+      poolSuppliedEmptyTitle: 'No direct accounts in this user group',
+      poolSuppliedEmptyDesc: 'This user group is supplied by {pools} referenced account pool(s) ({total} effective accounts). Pool members are not expanded in direct account listings; view them under their account pool.',
       bulkDeleteTitle: 'Bulk Delete Accounts',
       bulkDeleteConfirm: 'Delete the selected {count} account(s)? This action cannot be undone.',
       bulkDeleteSuccess: 'Deleted {count} account(s)',

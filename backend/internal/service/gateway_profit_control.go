@@ -81,8 +81,22 @@ func (s *GatewayService) GatewayProfitControlVetoLatest(ctx context.Context, sel
 }
 
 func profitControlVetoLatest(ctx context.Context, selected *Account, snapshot *SchedulerSnapshotService) (*Account, bool, string) {
+	if selected == nil {
+		return selected, false, ""
+	}
+	if snapshot != nil {
+		if scheduledGroupID, fallbackCfg, ok := scheduledGroupIDFromSelectionContext(ctx); ok {
+			refreshed, belongs := snapshot.VerifySelectedAccountEffectiveGroupWithConfig(ctx, fallbackCfg, selected, scheduledGroupID)
+			if refreshed != nil {
+				selected = refreshed
+			}
+			if !belongs {
+				return selected, true, "effective_group_revoked"
+			}
+		}
+	}
 	gate, _ := ctx.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate)
-	if gate == nil || selected == nil {
+	if gate == nil {
 		return selected, false, ""
 	}
 	latest := selected

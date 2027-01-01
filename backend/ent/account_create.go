@@ -223,6 +223,20 @@ func (_c *AccountCreate) SetNillableErrorMessage(v *string) *AccountCreate {
 	return _c
 }
 
+// SetBlockingErrorCode sets the "blocking_error_code" field.
+func (_c *AccountCreate) SetBlockingErrorCode(v int) *AccountCreate {
+	_c.mutation.SetBlockingErrorCode(v)
+	return _c
+}
+
+// SetNillableBlockingErrorCode sets the "blocking_error_code" field if the given value is not nil.
+func (_c *AccountCreate) SetNillableBlockingErrorCode(v *int) *AccountCreate {
+	if v != nil {
+		_c.SetBlockingErrorCode(*v)
+	}
+	return _c
+}
+
 // SetLastUsedAt sets the "last_used_at" field.
 func (_c *AccountCreate) SetLastUsedAt(v time.Time) *AccountCreate {
 	_c.mutation.SetLastUsedAt(v)
@@ -749,6 +763,10 @@ func (_c *AccountCreate) createSpec() (*Account, *sqlgraph.CreateSpec) {
 		_spec.SetField(account.FieldErrorMessage, field.TypeString, value)
 		_node.ErrorMessage = &value
 	}
+	if value, ok := _c.mutation.BlockingErrorCode(); ok {
+		_spec.SetField(account.FieldBlockingErrorCode, field.TypeInt, value)
+		_node.BlockingErrorCode = &value
+	}
 	if value, ok := _c.mutation.LastUsedAt(); ok {
 		_spec.SetField(account.FieldLastUsedAt, field.TypeTime, value)
 		_node.LastUsedAt = &value
@@ -1194,6 +1212,30 @@ func (u *AccountUpsert) UpdateErrorMessage() *AccountUpsert {
 // ClearErrorMessage clears the value of the "error_message" field.
 func (u *AccountUpsert) ClearErrorMessage() *AccountUpsert {
 	u.SetNull(account.FieldErrorMessage)
+	return u
+}
+
+// SetBlockingErrorCode sets the "blocking_error_code" field.
+func (u *AccountUpsert) SetBlockingErrorCode(v int) *AccountUpsert {
+	u.Set(account.FieldBlockingErrorCode, v)
+	return u
+}
+
+// UpdateBlockingErrorCode sets the "blocking_error_code" field to the value that was provided on create.
+func (u *AccountUpsert) UpdateBlockingErrorCode() *AccountUpsert {
+	u.SetExcluded(account.FieldBlockingErrorCode)
+	return u
+}
+
+// AddBlockingErrorCode adds v to the "blocking_error_code" field.
+func (u *AccountUpsert) AddBlockingErrorCode(v int) *AccountUpsert {
+	u.Add(account.FieldBlockingErrorCode, v)
+	return u
+}
+
+// ClearBlockingErrorCode clears the value of the "blocking_error_code" field.
+func (u *AccountUpsert) ClearBlockingErrorCode() *AccountUpsert {
+	u.SetNull(account.FieldBlockingErrorCode)
 	return u
 }
 
@@ -1774,6 +1816,34 @@ func (u *AccountUpsertOne) UpdateErrorMessage() *AccountUpsertOne {
 func (u *AccountUpsertOne) ClearErrorMessage() *AccountUpsertOne {
 	return u.Update(func(s *AccountUpsert) {
 		s.ClearErrorMessage()
+	})
+}
+
+// SetBlockingErrorCode sets the "blocking_error_code" field.
+func (u *AccountUpsertOne) SetBlockingErrorCode(v int) *AccountUpsertOne {
+	return u.Update(func(s *AccountUpsert) {
+		s.SetBlockingErrorCode(v)
+	})
+}
+
+// AddBlockingErrorCode adds v to the "blocking_error_code" field.
+func (u *AccountUpsertOne) AddBlockingErrorCode(v int) *AccountUpsertOne {
+	return u.Update(func(s *AccountUpsert) {
+		s.AddBlockingErrorCode(v)
+	})
+}
+
+// UpdateBlockingErrorCode sets the "blocking_error_code" field to the value that was provided on create.
+func (u *AccountUpsertOne) UpdateBlockingErrorCode() *AccountUpsertOne {
+	return u.Update(func(s *AccountUpsert) {
+		s.UpdateBlockingErrorCode()
+	})
+}
+
+// ClearBlockingErrorCode clears the value of the "blocking_error_code" field.
+func (u *AccountUpsertOne) ClearBlockingErrorCode() *AccountUpsertOne {
+	return u.Update(func(s *AccountUpsert) {
+		s.ClearBlockingErrorCode()
 	})
 }
 
@@ -2559,6 +2629,34 @@ func (u *AccountUpsertBulk) UpdateErrorMessage() *AccountUpsertBulk {
 func (u *AccountUpsertBulk) ClearErrorMessage() *AccountUpsertBulk {
 	return u.Update(func(s *AccountUpsert) {
 		s.ClearErrorMessage()
+	})
+}
+
+// SetBlockingErrorCode sets the "blocking_error_code" field.
+func (u *AccountUpsertBulk) SetBlockingErrorCode(v int) *AccountUpsertBulk {
+	return u.Update(func(s *AccountUpsert) {
+		s.SetBlockingErrorCode(v)
+	})
+}
+
+// AddBlockingErrorCode adds v to the "blocking_error_code" field.
+func (u *AccountUpsertBulk) AddBlockingErrorCode(v int) *AccountUpsertBulk {
+	return u.Update(func(s *AccountUpsert) {
+		s.AddBlockingErrorCode(v)
+	})
+}
+
+// UpdateBlockingErrorCode sets the "blocking_error_code" field to the value that was provided on create.
+func (u *AccountUpsertBulk) UpdateBlockingErrorCode() *AccountUpsertBulk {
+	return u.Update(func(s *AccountUpsert) {
+		s.UpdateBlockingErrorCode()
+	})
+}
+
+// ClearBlockingErrorCode clears the value of the "blocking_error_code" field.
+func (u *AccountUpsertBulk) ClearBlockingErrorCode() *AccountUpsertBulk {
+	return u.Update(func(s *AccountUpsert) {
+		s.ClearBlockingErrorCode()
 	})
 }
 

@@ -23,6 +23,7 @@ vi.mock('@/api/admin', () => ({
   adminAPI: {
     accounts: {
       bulkUpdate: vi.fn(),
+      bulkBind: vi.fn(),
       checkMixedChannelRisk: vi.fn()
     }
   }
@@ -73,7 +74,12 @@ function mountModal(extraProps: Record<string, unknown> = {}) {
           `
         },
         ProxySelector: true,
-        GroupSelector: true,
+        GroupSelector: {
+          name: 'GroupSelector',
+          props: ['modelValue', 'groups', 'platform'],
+          emits: ['update:modelValue'],
+          template: '<div data-testid="group-selector-stub" />'
+        },
         Icon: true
       }
     }
@@ -83,12 +89,18 @@ function mountModal(extraProps: Record<string, unknown> = {}) {
 describe('BulkEditAccountModal', () => {
   beforeEach(() => {
     vi.mocked(adminAPI.accounts.bulkUpdate).mockReset()
+    vi.mocked(adminAPI.accounts.bulkBind).mockReset()
     vi.mocked(adminAPI.accounts.checkMixedChannelRisk).mockReset()
     showError.mockReset()
     showSuccess.mockReset()
     translate.mockClear()
 
     vi.mocked(adminAPI.accounts.bulkUpdate).mockResolvedValue({
+      success: 2,
+      failed: 0,
+      results: []
+    } as any)
+    vi.mocked(adminAPI.accounts.bulkBind).mockResolvedValue({
       success: 2,
       failed: 0,
       results: []
@@ -1354,6 +1366,64 @@ describe('BulkEditAccountModal', () => {
         codex_video_read_bridge_enabled: null
       }
     })
+    wrapper.unmount()
+  })
+
+  it('批量分组变更默认走 append 模式，并支持 remove 与高危 replace 模式', async () => {
+    const wrapper = mountModal({
+      selectedPlatforms: ['openai'],
+      selectedTypes: ['oauth'],
+      groups: [
+        { id: 10, name: 'Plus Pool', platform: 'openai', kind: 'pool', status: 'active' }
+      ]
+    })
+
+    await wrapper.get('#bulk-edit-groups-enabled').setValue(true)
+
+    // append 模式下未选择任何分组/号池时阻止提交
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(adminAPI.accounts.bulkBind).not.toHaveBeenCalled()
+    expect(showError).toHaveBeenCalledWith('admin.accounts.bulkEdit.groupBindMode.groupsRequired')
+
+    // 选择号池后默认按 append 提交，不触发 bulkUpdate
+    showError.mockClear()
+    wrapper.getComponent({ name: 'GroupSelector' }).vm.$emit('update:modelValue', [10])
+    await nextTick()
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(adminAPI.accounts.bulkBind).toHaveBeenCalledWith({
+      account_ids: [1, 2],
+      group_ids: [10],
+      mode: 'append'
+    })
+    expect(adminAPI.accounts.bulkUpdate).not.toHaveBeenCalled()
+
+    // remove 模式
+    vi.mocked(adminAPI.accounts.bulkBind).mockClear()
+    await wrapper.get('[data-testid="bulk-edit-group-mode-remove"]').trigger('click')
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(adminAPI.accounts.bulkBind).toHaveBeenCalledWith({
+      account_ids: [1, 2],
+      group_ids: [10],
+      mode: 'remove'
+    })
+
+    // replace 模式展示高危提示，并允许空列表清空全部绑定
+    vi.mocked(adminAPI.accounts.bulkBind).mockClear()
+    await wrapper.get('[data-testid="bulk-edit-group-mode-replace"]').trigger('click')
+    expect(wrapper.find('[data-testid="bulk-edit-group-replace-warning"]').exists()).toBe(true)
+    wrapper.getComponent({ name: 'GroupSelector' }).vm.$emit('update:modelValue', [])
+    await nextTick()
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(adminAPI.accounts.bulkBind).toHaveBeenCalledWith({
+      account_ids: [1, 2],
+      group_ids: [],
+      mode: 'replace'
+    })
+
     wrapper.unmount()
   })
 })

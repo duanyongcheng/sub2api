@@ -12,6 +12,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/platform/liveattestation"
@@ -140,23 +141,29 @@ type simpleModeGroupResponse struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
 	Platform    string `json:"platform"`
+	Kind        string `json:"kind,omitempty"`
 	Status      string `json:"status"`
 
 	I18n service.GroupI18n `json:"i18n,omitempty"`
 
-	AccountCount            int64     `json:"account_count,omitempty"`
-	ActiveAccountCount      int64     `json:"active_account_count,omitempty"`
-	RateLimitedAccountCount int64     `json:"rate_limited_account_count,omitempty"`
-	SortOrder               int       `json:"sort_order"`
-	CreatedAt               time.Time `json:"created_at"`
-	UpdatedAt               time.Time `json:"updated_at"`
+	DirectAccountCount           *int64    `json:"direct_account_count,omitempty"`
+	AccountCount                 int64     `json:"account_count,omitempty"`
+	AvailableAccountCount        *int64    `json:"available_account_count,omitempty"`
+	ActiveAccountCount           int64     `json:"active_account_count,omitempty"`
+	RateLimitedAccountCount      int64     `json:"rate_limited_account_count,omitempty"`
+	AuthFailed401Count           *int64    `json:"auth_failed_401_count,omitempty"`
+	OtherUnavailableAccountCount *int64    `json:"other_unavailable_account_count,omitempty"`
+	PoolRefCount                 *int64    `json:"pool_ref_count,omitempty"`
+	SortOrder                    int       `json:"sort_order"`
+	CreatedAt                    time.Time `json:"created_at"`
+	UpdatedAt                    time.Time `json:"updated_at"`
 }
 
-func groupForSimpleMode(group *service.Group) *simpleModeGroupResponse {
+func groupForSimpleModeWithConfig(group *service.Group, cfg *config.Config) *simpleModeGroupResponse {
 	if group == nil {
 		return nil
 	}
-	return &simpleModeGroupResponse{
+	resp := &simpleModeGroupResponse{
 		ID: group.ID, Name: group.Name, Description: group.Description, Platform: group.Platform,
 		Status:             group.Status,
 		I18n:               group.I18n,
@@ -164,23 +171,50 @@ func groupForSimpleMode(group *service.Group) *simpleModeGroupResponse {
 		ActiveAccountCount: group.ActiveAccountCount, RateLimitedAccountCount: group.RateLimitedAccountCount,
 		SortOrder: group.SortOrder, CreatedAt: group.CreatedAt, UpdatedAt: group.UpdatedAt,
 	}
+	if cfg != nil && cfg.SimpleModeGroupIsolationEnabled() {
+		summary := group.HealthSummary()
+		resp.Kind = group.EffectiveKind()
+		resp.DirectAccountCount = &summary.DirectAccountCount
+		resp.AvailableAccountCount = &summary.AvailableAccountCount
+		resp.AuthFailed401Count = &summary.AuthFailed401Count
+		resp.OtherUnavailableAccountCount = &summary.OtherUnavailableAccountCount
+		resp.PoolRefCount = &summary.PoolRefCount
+	}
+	return resp
 }
 
-func sanitizeCreateGroupRequestForSimpleMode(req *CreateGroupRequest) {
+func sanitizeCreateGroupRequestForSimpleMode(req *CreateGroupRequest, cfg *config.Config) {
 	if req == nil {
 		return
 	}
-	allowed := CreateGroupRequest{Name: req.Name, Description: req.Description, I18n: req.I18n, Platform: req.Platform}
+	allowed := CreateGroupRequest{
+		Name: req.Name, Description: req.Description, I18n: req.I18n, Platform: req.Platform, Kind: req.Kind,
+	}
 	allowed.RateMultiplier = 1
 	allowed.SubscriptionType = service.SubscriptionTypeStandard
+	if cfg != nil && cfg.SimpleModeGroupIsolationEnabled() && strings.TrimSpace(req.Kind) == service.GroupKindPool {
+		allowed.CopyAccountsFromGroupIDs = req.CopyAccountsFromGroupIDs
+	}
 	*req = allowed
 }
 
-func sanitizeUpdateGroupRequestForSimpleMode(req *UpdateGroupRequest) {
+func sanitizeUpdateGroupRequestForSimpleMode(req *UpdateGroupRequest, cfg *config.Config, isPool bool) {
 	if req == nil {
 		return
 	}
-	*req = UpdateGroupRequest{Name: req.Name, Description: req.Description, I18n: req.I18n}
+	if cfg != nil && cfg.SimpleModeGroupIsolationEnabled() && isPool {
+		*req = UpdateGroupRequest{
+			Name:                     req.Name,
+			Description:              req.Description,
+			I18n:                     req.I18n,
+			Kind:                     req.Kind,
+			Platform:                 req.Platform,
+			Status:                   req.Status,
+			CopyAccountsFromGroupIDs: req.CopyAccountsFromGroupIDs,
+		}
+		return
+	}
+	*req = UpdateGroupRequest{Name: req.Name, Description: req.Description, I18n: req.I18n, Kind: req.Kind}
 }
 
 // CreateGroupRequest represents create group request
@@ -189,6 +223,7 @@ type CreateGroupRequest struct {
 	Description               string                        `json:"description"`
 	I18n                      service.GroupI18n             `json:"i18n"` // 名称与描述的界面语言译文
 	Platform                  string                        `json:"platform" binding:"omitempty,group_platform"`
+	Kind                      string                        `json:"kind"`
 	RateMultiplier            float64                       `json:"rate_multiplier"`
 	IsExclusive               bool                          `json:"is_exclusive"`
 	SubscriptionType          string                        `json:"subscription_type" binding:"omitempty,oneof=standard subscription"`
@@ -266,6 +301,7 @@ type UpdateGroupRequest struct {
 	Description               *string                        `json:"description"`
 	I18n                      *service.GroupI18n             `json:"i18n"` // 缺省不修改，传入则整体替换
 	Platform                  string                         `json:"platform" binding:"omitempty,group_platform"`
+	Kind                      string                         `json:"kind"`
 	RateMultiplier            *float64                       `json:"rate_multiplier"`
 	IsExclusive               *bool                          `json:"is_exclusive"`
 	Status                    string                         `json:"status" binding:"omitempty,oneof=active inactive"`
@@ -363,6 +399,7 @@ func (h *GroupHandler) List(c *gin.Context) {
 	page, pageSize := response.ParsePagination(c)
 	platform := c.Query("platform")
 	status := c.Query("status")
+	kind := strings.TrimSpace(c.Query("kind"))
 	search := c.Query("search")
 	// 标准化和验证 search 参数
 	search = strings.TrimSpace(search)
@@ -379,7 +416,30 @@ func (h *GroupHandler) List(c *gin.Context) {
 		isExclusive = &val
 	}
 
-	groups, total, err := h.adminService.ListGroups(c.Request.Context(), page, pageSize, platform, status, search, isExclusive, sortBy, sortOrder)
+	var groups []service.Group
+	var total int64
+	var err error
+	if poolSvc, ok := h.adminService.(service.AdminGroupPoolService); ok {
+		groups, total, err = poolSvc.ListGroupsWithKind(c.Request.Context(), page, pageSize, platform, status, search, kind, isExclusive, sortBy, sortOrder)
+	} else {
+		if kind != "" && kind != "all" {
+			if _, kindErr := service.ValidateGroupKind(kind); kindErr != nil {
+				response.ErrorFrom(c, kindErr)
+				return
+			}
+		}
+		groups, total, err = h.adminService.ListGroups(c.Request.Context(), page, pageSize, platform, status, search, isExclusive, sortBy, sortOrder)
+		if err == nil && kind != "" && kind != "all" {
+			filtered := make([]service.Group, 0, len(groups))
+			for i := range groups {
+				if groups[i].EffectiveKind() == kind {
+					filtered = append(filtered, groups[i])
+				}
+			}
+			groups = filtered
+			total = int64(len(filtered))
+		}
+	}
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -388,9 +448,13 @@ func (h *GroupHandler) List(c *gin.Context) {
 	if h.isSimpleMode() {
 		simpleGroups := make([]simpleModeGroupResponse, 0, len(groups))
 		for i := range groups {
-			if service.IsGroupBindableInSimpleMode(&groups[i]) {
-				simpleGroups = append(simpleGroups, *groupForSimpleMode(&groups[i]))
+			if !service.IsGroupBindableInSimpleMode(&groups[i]) {
+				continue
 			}
+			if h.cfg != nil && h.cfg.UsesSharedSimpleModePool() && groups[i].IsPool() {
+				continue
+			}
+			simpleGroups = append(simpleGroups, *groupForSimpleModeWithConfig(&groups[i], h.cfg))
 		}
 		response.Paginated(c, simpleGroups, total, page, pageSize)
 		return
@@ -554,17 +618,43 @@ func (h *GroupHandler) GetAll(c *gin.Context) {
 		return
 	}
 	platform := c.Query("platform")
+	kind := strings.TrimSpace(c.Query("kind"))
 	includeInactive := c.Query("include_inactive") == "true"
 
 	var groups []service.Group
 	var err error
 
-	if includeInactive {
-		groups, err = h.adminService.GetAllGroupsIncludingInactive(c.Request.Context())
-	} else if platform != "" {
-		groups, err = h.adminService.GetAllGroupsByPlatform(c.Request.Context(), platform)
+	if poolSvc, ok := h.adminService.(service.AdminGroupPoolService); ok {
+		groups, err = poolSvc.GetAllGroupsByKind(c.Request.Context(), platform, kind, includeInactive)
 	} else {
-		groups, err = h.adminService.GetAllGroups(c.Request.Context())
+		targetKind := service.GroupKindUser
+		if kind == "all" {
+			targetKind = "all"
+		} else if kind != "" {
+			targetKind, err = service.ValidateGroupKind(kind)
+		}
+		if err == nil {
+			if includeInactive {
+				groups, err = h.adminService.GetAllGroupsIncludingInactive(c.Request.Context())
+			} else if platform != "" {
+				groups, err = h.adminService.GetAllGroupsByPlatform(c.Request.Context(), platform)
+			} else {
+				groups, err = h.adminService.GetAllGroups(c.Request.Context())
+			}
+		}
+		if err == nil {
+			filtered := make([]service.Group, 0, len(groups))
+			for i := range groups {
+				if platform != "" && groups[i].Platform != platform {
+					continue
+				}
+				if targetKind != "all" && groups[i].EffectiveKind() != targetKind {
+					continue
+				}
+				filtered = append(filtered, groups[i])
+			}
+			groups = filtered
+		}
 	}
 
 	if err != nil {
@@ -575,9 +665,13 @@ func (h *GroupHandler) GetAll(c *gin.Context) {
 	if h.isSimpleMode() {
 		simpleGroups := make([]simpleModeGroupResponse, 0, len(groups))
 		for i := range groups {
-			if service.IsGroupBindableInSimpleMode(&groups[i]) {
-				simpleGroups = append(simpleGroups, *groupForSimpleMode(&groups[i]))
+			if !service.IsGroupBindableInSimpleMode(&groups[i]) {
+				continue
 			}
+			if h.cfg != nil && h.cfg.UsesSharedSimpleModePool() && groups[i].IsPool() {
+				continue
+			}
+			simpleGroups = append(simpleGroups, *groupForSimpleModeWithConfig(&groups[i], h.cfg))
 		}
 		response.Success(c, simpleGroups)
 		return
@@ -608,7 +702,7 @@ func (h *GroupHandler) GetByID(c *gin.Context) {
 	}
 
 	if h.isSimpleMode() {
-		response.Success(c, groupForSimpleMode(group))
+		response.Success(c, groupForSimpleModeWithConfig(group, h.cfg))
 		return
 	}
 	response.Success(c, dto.GroupFromServiceAdmin(group))
@@ -655,19 +749,26 @@ func (h *GroupHandler) Create(c *gin.Context) {
 		return
 	}
 	if h.isSimpleMode() {
-		sanitizeCreateGroupRequestForSimpleMode(&req)
+		sanitizeCreateGroupRequestForSimpleMode(&req, h.cfg)
 	}
 
-	if err := service.ValidatePeakRateConfig(req.SubscriptionType, req.PeakRateEnabled, req.PeakStart, req.PeakEnd, float64ValueOrDefault(req.PeakRateMultiplier, 1.0)); err != nil {
-		response.BadRequest(c, err.Error())
+	isPoolCreate := strings.TrimSpace(req.Kind) == service.GroupKindPool
+	if isPoolCreate && h.cfg != nil && h.cfg.UsesSharedSimpleModePool() {
+		response.ErrorFrom(c, service.ErrPoolUnsupportedInSharedMode)
 		return
 	}
+	if !isPoolCreate {
+		if err := service.ValidatePeakRateConfig(req.SubscriptionType, req.PeakRateEnabled, req.PeakStart, req.PeakEnd, float64ValueOrDefault(req.PeakRateMultiplier, 1.0)); err != nil {
+			response.BadRequest(c, err.Error())
+			return
+		}
 
-	// platform 是 omitempty：预校验必须用与 CreateGroup 落库一致的归一化平台，
-	// 否则省略 platform 的请求会被误判成「平台不支持利润控制」。
-	if err := service.ValidateProfitControlConfig(service.NormalizeGroupPlatform(req.Platform), req.ProfitControlEnabled, float64ValueOrDefault(req.ProfitMinMargin, 0), float64ValueOrDefault(req.ProfitSafetyBuffer, 0)); err != nil {
-		response.BadRequest(c, err.Error())
-		return
+		// platform 是 omitempty：预校验必须用与 CreateGroup 落库一致的归一化平台，
+		// 否则省略 platform 的请求会被误判成「平台不支持利润控制」。
+		if err := service.ValidateProfitControlConfig(service.NormalizeGroupPlatform(req.Platform), req.ProfitControlEnabled, float64ValueOrDefault(req.ProfitMinMargin, 0), float64ValueOrDefault(req.ProfitSafetyBuffer, 0)); err != nil {
+			response.BadRequest(c, err.Error())
+			return
+		}
 	}
 
 	group, err := h.adminService.CreateGroup(c.Request.Context(), &service.CreateGroupInput{
@@ -675,6 +776,7 @@ func (h *GroupHandler) Create(c *gin.Context) {
 		Description:                     req.Description,
 		I18n:                            req.I18n,
 		Platform:                        req.Platform,
+		Kind:                            req.Kind,
 		RateMultiplier:                  req.RateMultiplier,
 		IsExclusive:                     req.IsExclusive,
 		SubscriptionType:                req.SubscriptionType,
@@ -741,7 +843,7 @@ func (h *GroupHandler) Create(c *gin.Context) {
 	}
 
 	if h.isSimpleMode() {
-		response.Success(c, groupForSimpleMode(group))
+		response.Success(c, groupForSimpleModeWithConfig(group, h.cfg))
 		return
 	}
 	response.Success(c, dto.GroupFromServiceAdmin(group))
@@ -815,7 +917,13 @@ func (h *GroupHandler) Update(c *gin.Context) {
 		return
 	}
 	if h.isSimpleMode() {
-		sanitizeUpdateGroupRequestForSimpleMode(&req)
+		isPool := false
+		if h.cfg != nil && h.cfg.SimpleModeGroupIsolationEnabled() && h.adminService != nil {
+			if existing, getErr := h.adminService.GetGroup(c.Request.Context(), groupID); getErr == nil && existing != nil {
+				isPool = existing.IsPool()
+			}
+		}
+		sanitizeUpdateGroupRequestForSimpleMode(&req, h.cfg, isPool)
 	}
 
 	group, err := h.adminService.UpdateGroup(c.Request.Context(), groupID, &service.UpdateGroupInput{
@@ -823,6 +931,7 @@ func (h *GroupHandler) Update(c *gin.Context) {
 		Description:                     req.Description,
 		I18n:                            req.I18n,
 		Platform:                        req.Platform,
+		Kind:                            req.Kind,
 		RateMultiplier:                  req.RateMultiplier,
 		IsExclusive:                     req.IsExclusive,
 		Status:                          req.Status,
@@ -890,7 +999,7 @@ func (h *GroupHandler) Update(c *gin.Context) {
 	}
 
 	if h.isSimpleMode() {
-		response.Success(c, groupForSimpleMode(group))
+		response.Success(c, groupForSimpleModeWithConfig(group, h.cfg))
 		return
 	}
 	response.Success(c, dto.GroupFromServiceAdmin(group))
@@ -933,14 +1042,100 @@ func (h *GroupHandler) GetStats(c *gin.Context) {
 		return
 	}
 
-	// Return mock data for now
+	var summary service.GroupHealthSummary
+	kind := service.GroupKindUser
+	if h.adminService != nil {
+		group, getErr := h.adminService.GetGroup(c.Request.Context(), groupID)
+		if getErr != nil {
+			response.ErrorFrom(c, getErr)
+			return
+		}
+		if group != nil {
+			kind = group.EffectiveKind()
+			summary = group.HealthSummary()
+		}
+	}
+
 	response.Success(c, gin.H{
-		"total_api_keys":  0,
-		"active_api_keys": 0,
-		"total_requests":  0,
-		"total_cost":      0.0,
+		"kind":                            kind,
+		"direct_account_count":            summary.DirectAccountCount,
+		"account_count":                   summary.AccountCount,
+		"available_account_count":         summary.AvailableAccountCount,
+		"active_account_count":            summary.ActiveAccountCount,
+		"rate_limited_account_count":      summary.RateLimitedAccountCount,
+		"auth_failed_401_count":           summary.AuthFailed401Count,
+		"other_unavailable_account_count": summary.OtherUnavailableAccountCount,
+		"pool_ref_count":                  summary.PoolRefCount,
+		"total_api_keys":                  0,
+		"active_api_keys":                 0,
+		"total_requests":                  0,
+		"total_cost":                      0.0,
 	})
-	_ = groupID // TODO: implement actual stats
+}
+
+type UpdateGroupPoolRefsRequest struct {
+	Refs []service.GroupPoolRefInput `json:"refs"`
+}
+
+// GetPoolRefs handles listing referenced account pools and effective health summary for a user group.
+// GET /api/v1/admin/groups/:id/pool-refs
+func (h *GroupHandler) GetPoolRefs(c *gin.Context) {
+	if adminaccess.RestrictedFromContext(c.Request.Context()) != nil {
+		response.Error(c, 403, "此分组操作未开放给受限管理密钥")
+		return
+	}
+	if h.cfg != nil && h.cfg.UsesSharedSimpleModePool() {
+		response.ErrorFrom(c, service.ErrPoolUnsupportedInSharedMode)
+		return
+	}
+	groupID, ok := parsePositiveIDParam(c, "id")
+	if !ok {
+		return
+	}
+	poolSvc, ok := h.adminService.(service.AdminGroupPoolService)
+	if !ok {
+		response.Error(c, 503, "Pool reference service is not available")
+		return
+	}
+	view, err := poolSvc.GetGroupPoolRefs(c.Request.Context(), groupID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, view)
+}
+
+// UpdatePoolRefs handles replacing referenced account pools for a user group.
+// PUT /api/v1/admin/groups/:id/pool-refs
+func (h *GroupHandler) UpdatePoolRefs(c *gin.Context) {
+	if adminaccess.RestrictedFromContext(c.Request.Context()) != nil {
+		response.Error(c, 403, "此分组操作未开放给受限管理密钥")
+		return
+	}
+	if h.cfg != nil && h.cfg.UsesSharedSimpleModePool() {
+		response.ErrorFrom(c, service.ErrPoolUnsupportedInSharedMode)
+		return
+	}
+	groupID, ok := parsePositiveIDParam(c, "id")
+	if !ok {
+		return
+	}
+	var req UpdateGroupPoolRefsRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid request: "+err.Error())
+		return
+	}
+	poolSvc, ok := h.adminService.(service.AdminGroupPoolService)
+	if !ok {
+		response.Error(c, 503, "Pool reference service is not available")
+		return
+	}
+	view, err := poolSvc.UpdateGroupPoolRefs(c.Request.Context(), groupID, req.Refs)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, view)
 }
 
 // GetUsageSummary returns today's, yesterday's, and cumulative cost for all groups.
