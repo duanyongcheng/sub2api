@@ -57,11 +57,11 @@ effective_sources AS (
 	  AND pg.status = 'active'
 ),
 effective_accounts AS (
-	SELECT DISTINCT es.target_group_id, es.require_oauth_only, a.id,
+	SELECT DISTINCT es.target_group_id, COALESCE(es.require_oauth_only, FALSE) AS require_oauth_only, a.id,
 		a.type, a.status, a.schedulable, a.expires_at, a.auto_pause_on_expired,
 		a.rate_limit_reset_at, a.overload_until, a.temp_unschedulable_until,
 		a.blocking_error_code,
-		(
+		COALESCE(
 			a.parent_account_id IS NULL
 			OR (
 				pa.id IS NOT NULL
@@ -70,27 +70,30 @@ effective_accounts AS (
 				AND pa.status = 'active'
 				AND (pa.expires_at IS NULL OR pa.expires_at > NOW() OR pa.auto_pause_on_expired = FALSE)
 				AND (pa.temp_unschedulable_until IS NULL OR pa.temp_unschedulable_until <= NOW())
-			)
+			),
+			FALSE
 		) AS parent_usable,
-		(
+		COALESCE(
 			a.parent_account_id IS NOT NULL
 			AND pa.id IS NOT NULL
-			AND pa.blocking_error_code = 401
+			AND COALESCE(pa.blocking_error_code, 0) = 401
 			AND (pa.expires_at IS NULL OR pa.expires_at > NOW() OR pa.auto_pause_on_expired = FALSE)
 			AND (
 				pa.status = 'error'
-				OR (pa.status = 'active' AND pa.temp_unschedulable_until > NOW())
-			)
+				OR (pa.status = 'active' AND COALESCE(pa.temp_unschedulable_until > NOW(), FALSE))
+			),
+			FALSE
 		) AS parent_401,
-		(
+		COALESCE(
 			a.parent_account_id IS NOT NULL
 			AND pa.id IS NOT NULL
 			AND pa.platform = 'openai'
 			AND pa.type = 'oauth'
 			AND pa.status = 'active'
 			AND (pa.expires_at IS NULL OR pa.expires_at > NOW() OR pa.auto_pause_on_expired = FALSE)
-			AND pa.temp_unschedulable_until > NOW()
-			AND COALESCE(pa.blocking_error_code, 0) <> 401
+			AND COALESCE(pa.temp_unschedulable_until > NOW(), FALSE)
+			AND COALESCE(pa.blocking_error_code, 0) <> 401,
+			FALSE
 		) AS parent_temp_limited
 	FROM effective_sources es
 	JOIN account_groups ag ON ag.group_id = es.source_group_id
@@ -115,13 +118,13 @@ classified AS (
 			AND (expires_at IS NULL OR expires_at > NOW() OR auto_pause_on_expired = FALSE)
 			AND (
 				(
-					blocking_error_code = 401
+					COALESCE(blocking_error_code, 0) = 401
 					AND (
 						status = 'error'
 						OR (
 							status = 'active'
 							AND schedulable = TRUE
-							AND temp_unschedulable_until > NOW()
+							AND COALESCE(temp_unschedulable_until > NOW(), FALSE)
 						)
 					)
 				)
@@ -138,17 +141,17 @@ classified AS (
 			AND schedulable = TRUE
 			AND (expires_at IS NULL OR expires_at > NOW() OR auto_pause_on_expired = FALSE)
 			AND NOT (
-				blocking_error_code = 401
-				AND temp_unschedulable_until > NOW()
+				COALESCE(blocking_error_code, 0) = 401
+				AND COALESCE(temp_unschedulable_until > NOW(), FALSE)
 			)
 			AND NOT parent_401
 			AND (
 				(
 					parent_usable
 					AND (
-						rate_limit_reset_at > NOW()
-						OR overload_until > NOW()
-						OR temp_unschedulable_until > NOW()
+						COALESCE(rate_limit_reset_at > NOW(), FALSE)
+						OR COALESCE(overload_until > NOW(), FALSE)
+						OR COALESCE(temp_unschedulable_until > NOW(), FALSE)
 					)
 				)
 				OR parent_temp_limited

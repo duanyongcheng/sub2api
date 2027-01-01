@@ -30,8 +30,8 @@ func TestGroupRepository_LoadGroupHealthSummaries_MutuallyExclusiveBuckets(t *te
 	require.Contains(t, normalizedSQL, "(NOT require_oauth_only OR type <> 'apikey')")
 	require.Contains(t, normalizedSQL, "LEFT JOIN accounts pa ON pa.id = a.parent_account_id AND pa.deleted_at IS NULL")
 	require.Contains(t, normalizedSQL, "AND parent_usable")
-	require.Contains(t, normalizedSQL, "blocking_error_code = 401")
-	require.Contains(t, normalizedSQL, "AND NOT ( blocking_error_code = 401 AND temp_unschedulable_until > NOW() )")
+	require.Contains(t, normalizedSQL, "COALESCE(blocking_error_code, 0) = 401")
+	require.Contains(t, normalizedSQL, "AND NOT ( COALESCE(blocking_error_code, 0) = 401 AND COALESCE(temp_unschedulable_until > NOW(), FALSE) )")
 	require.Contains(t, normalizedSQL, "AND NOT parent_401")
 
 	rows := sqlmock.NewRows([]string{

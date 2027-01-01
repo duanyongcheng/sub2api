@@ -3753,6 +3753,22 @@ func (r *accountRepository) BindGroupsWithMode(ctx context.Context, accountID in
 	return nil
 }
 
+func effectiveAccountGroupOrder(groupID int64) func(*entsql.Selector) {
+	gidLit := strconv.FormatInt(groupID, 10)
+	return func(s *entsql.Selector) {
+		idCol := s.C(dbaccount.FieldID)
+		priorityCol := s.C(dbaccount.FieldPriority)
+		s.OrderExpr(entsql.Expr(priorityCol + " ASC"))
+		s.OrderExpr(entsql.Expr(
+			"(SELECT MIN(ag.priority) FROM account_groups ag WHERE ag.account_id = " + idCol +
+				" AND (ag.group_id = " + gidLit +
+				" OR EXISTS (SELECT 1 FROM groups tg JOIN group_pool_refs gpr ON gpr.group_id = tg.id JOIN groups pg ON pg.id = gpr.pool_group_id WHERE tg.id = " + gidLit +
+				" AND tg.deleted_at IS NULL AND tg.kind = 'user' AND gpr.pool_group_id = ag.group_id AND pg.deleted_at IS NULL AND pg.kind = 'pool' AND pg.status = 'active'))) ASC NULLS LAST",
+		))
+		s.OrderBy(entsql.Asc(idCol))
+	}
+}
+
 func (r *accountRepository) queryAccountsByGroup(ctx context.Context, groupID int64, opts accountGroupQueryOptions) ([]service.Account, error) {
 	preds := make([]dbpredicate.Account, 0, 7)
 	preds = append(preds, effectiveAccountGroupMemberPredicate(groupID))
@@ -3777,10 +3793,7 @@ func (r *accountRepository) queryAccountsByGroup(ctx context.Context, groupID in
 
 	accounts, err := r.client.Account.Query().
 		Where(preds...).
-		Order(
-			dbent.Asc(dbaccount.FieldPriority),
-			dbent.Asc(dbaccount.FieldID),
-		).
+		Order(effectiveAccountGroupOrder(groupID)).
 		All(ctx)
 	if err != nil {
 		return nil, err

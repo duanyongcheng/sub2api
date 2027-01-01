@@ -215,7 +215,8 @@ func TestSIWCCodexModelsManifestExcludesAudioAndUnsupportedCapabilities(t *testi
 			models := decodeCodexManifestModels(t, manifest.Body)
 			require.Len(t, models, 2)
 			for _, model := range models {
-				slug := model["slug"].(string)
+				slug, ok := model["slug"].(string)
+				require.True(t, ok)
 				require.Equal(t, fixture.wantByID[slug], model["input_modalities"], "slug=%s", slug)
 				require.Equal(t, false, model["supports_search_tool"], "slug=%s", slug)
 				require.Equal(t, false, model["use_responses_lite"], "slug=%s", slug)
