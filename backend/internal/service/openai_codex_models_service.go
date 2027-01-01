@@ -429,9 +429,10 @@ type configuredCodexModelDescriptor struct {
 
 type codexModelMetadataOverride struct {
 	UpstreamModelMetadata
-	audioInput              bool
-	reasoningConflict       bool
-	inputModalitiesConflict bool
+	audioInput                 bool
+	siwcCapabilitiesRestricted bool
+	reasoningConflict          bool
+	inputModalitiesConflict    bool
 }
 
 func newConfiguredCodexModelDescriptor(modelID string) configuredCodexModelDescriptor {
@@ -1065,12 +1066,22 @@ func buildCodexModelsManifest(
 		if err != nil {
 			return nil, err
 		}
-		if capabilities := modelMetadata[modelID].CodexToolCapabilities; len(capabilities) > 0 {
+		capabilities := modelMetadata[modelID].CodexToolCapabilities
+		if len(capabilities) > 0 || modelMetadata[modelID].siwcCapabilitiesRestricted {
 			var fields map[string]json.RawMessage
 			if err := json.Unmarshal(encoded, &fields); err != nil {
 				return nil, err
 			}
-			applyCodexToolCapabilities(fields, capabilities, true)
+			if len(capabilities) > 0 {
+				applyCodexToolCapabilities(fields, capabilities, true)
+			}
+			if modelMetadata[modelID].siwcCapabilitiesRestricted {
+				fields["supports_search_tool"] = json.RawMessage("false")
+				fields["use_responses_lite"] = json.RawMessage("false")
+				if _, exists := fields["supports_reasoning_effort_updates"]; exists {
+					fields["supports_reasoning_effort_updates"] = json.RawMessage("false")
+				}
+			}
 			encoded, err = json.Marshal(fields)
 			if err != nil {
 				return nil, err
@@ -2344,14 +2355,39 @@ func adjustAPIKeyCodexModelsManifest(body []byte, account *Account) ([]byte, err
 		} else if base := openai.GPT63ModelID(target); base != "" {
 			target = base
 		}
-		if _, targeted := apiKeyCodexModelsWithoutResponsesLite[target]; !targeted {
+		modelChanged := false
+		if _, targeted := apiKeyCodexModelsWithoutResponsesLite[target]; targeted {
+			var useResponsesLite bool
+			if err := json.Unmarshal(model["use_responses_lite"], &useResponsesLite); err == nil && useResponsesLite {
+				model["use_responses_lite"] = json.RawMessage("false")
+				modelChanged = true
+			}
+		}
+		if account != nil && account.IsOpenAISIWC() {
+			var modalities []string
+			if json.Unmarshal(model["input_modalities"], &modalities) == nil &&
+				(slices.Contains(modalities, "audio") || slices.Contains(modalities, "video")) {
+				filtered := slices.DeleteFunc(modalities, func(modality string) bool {
+					return modality == "audio" || modality == "video"
+				})
+				encodedModalities, err := json.Marshal(filtered)
+				if err != nil {
+					return nil, fmt.Errorf("encode SIWC input modalities for model %q: %w", slug, err)
+				}
+				model["input_modalities"] = encodedModalities
+				modelChanged = true
+			}
+			for _, boolField := range []string{"use_responses_lite", "supports_search_tool", "supports_reasoning_effort_updates"} {
+				var flag bool
+				if err := json.Unmarshal(model[boolField], &flag); err == nil && flag {
+					model[boolField] = json.RawMessage("false")
+					modelChanged = true
+				}
+			}
+		}
+		if !modelChanged {
 			continue
 		}
-		var useResponsesLite bool
-		if err := json.Unmarshal(model["use_responses_lite"], &useResponsesLite); err != nil || !useResponsesLite {
-			continue
-		}
-		model["use_responses_lite"] = json.RawMessage("false")
 		adjusted, err := json.Marshal(model)
 		if err != nil {
 			return nil, fmt.Errorf("encode model %q: %w", slug, err)
@@ -2732,7 +2768,7 @@ func completeAPIKeyCodexModelsManifestMetadata(body []byte, completeAll bool, ac
 				model["supports_image_detail_original"] = imageDetailOriginal
 				modelChanged = true
 			}
-		} else if account != nil && resolveUpstreamProtocol(account, APIProtocolResponses, capabilityModel, nil) != APIProtocolResponses {
+		} else if account != nil && (account.IsOpenAISIWC() || resolveUpstreamProtocol(account, APIProtocolResponses, capabilityModel, nil) != APIProtocolResponses) {
 			var modalities []string
 			if json.Unmarshal(model["input_modalities"], &modalities) == nil && slices.Contains(modalities, "audio") {
 				model["input_modalities"], err = json.Marshal(codexAudioInputModalities(modalities, false))

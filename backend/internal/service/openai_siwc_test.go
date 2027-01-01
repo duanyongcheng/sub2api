@@ -69,6 +69,116 @@ func TestNormalizeOpenAISIWCBody(t *testing.T) {
 	require.Equal(t, "developer", gjson.GetBytes(singleObjBody, "input.role").String())
 }
 
+func TestNormalizeOpenAISIWCBodySanitizesUnsupportedInputContent(t *testing.T) {
+	rawReq := `{
+		"model": "gpt-6.3-astra",
+		"input": [
+			{
+				"type": "message",
+				"role": "user",
+				"large_id": 9007199254740993,
+				"content": [
+					{"type": "input_text", "text": "inspect attachments"},
+					{"type": "input_image", "image_url": "data:image/png;base64,YQ=="},
+					{"type": "input_file", "filename": "a.txt", "file_data": "ZGF0YQ=="},
+					{"type": "input_audio", "audio_url": "data:audio/wav;base64,AAAA"},
+					{"type": "input_video_reference", "file_id": "file-123"},
+					{"type": "computer_screenshot", "image_url": "data:image/png;base64,Yg=="}
+				]
+			},
+			{
+				"type": "message",
+				"role": "assistant",
+				"content": [
+					{"type": "output_text", "text": "done"},
+					{"type": "refusal", "refusal": "no"},
+					{"type": "output_audio", "data": "AAAA"}
+				]
+			},
+			{
+				"type": "function_call_output",
+				"call_id": "call_shell_1",
+				"output": [
+					{"type": "input_text", "text": "ffmpeg finished"},
+					{"type": "input_audio", "audio_url": "data:audio/mp3;base64,BBBB"}
+				]
+			},
+			{
+				"type": "custom_tool_call_output",
+				"id": "ctco_1",
+				"call_id": "call_repl_1",
+				"output": [
+					{"type": "input_audio", "audio_url": "data:audio/wav;base64,CCCC"}
+				]
+			},
+			{
+				"type": "agent_message",
+				"author": "/root/worker",
+				"recipient": "/root",
+				"content": [{"type": "input_text", "text": "subagent done"}]
+			},
+			{
+				"type": "function_call_output",
+				"id": "fco_ctx",
+				"namespace": "agent",
+				"name": "browser_tabs",
+				"output": "Tab 1: https://example.com"
+			}
+		]
+	}`
+
+	normalized, err := normalizeOpenAISIWCBody([]byte(rawReq), false, false)
+	require.NoError(t, err)
+	require.NotContains(t, string(normalized), `"type":"input_audio"`)
+	require.NotContains(t, string(normalized), `"type": "input_audio"`)
+	require.NotContains(t, string(normalized), `"input_video_reference"`)
+	require.NotContains(t, string(normalized), `"computer_screenshot"`)
+	require.NotContains(t, string(normalized), `"output_audio"`)
+	require.NotContains(t, string(normalized), `"agent_message"`)
+
+	root := gjson.ParseBytes(normalized)
+	require.Equal(t, "9007199254740993", root.Get("input.0.large_id").Raw)
+	require.Equal(t, "input_text", root.Get("input.0.content.0.type").String())
+	require.Equal(t, "input_image", root.Get("input.0.content.1.type").String())
+	require.Equal(t, "input_file", root.Get("input.0.content.2.type").String())
+	require.Equal(t, "input_text", root.Get("input.0.content.3.type").String())
+	require.Contains(t, root.Get("input.0.content.3.text").String(), "Unsupported input_audio content omitted")
+	require.Equal(t, "input_text", root.Get("input.0.content.4.type").String())
+	require.Equal(t, "input_text", root.Get("input.0.content.5.type").String())
+
+	require.Equal(t, "output_text", root.Get("input.1.content.0.type").String())
+	require.Equal(t, "refusal", root.Get("input.1.content.1.type").String())
+	require.Equal(t, "output_text", root.Get("input.1.content.2.type").String())
+	require.Contains(t, root.Get("input.1.content.2.text").String(), "Unsupported output_audio content omitted")
+
+	require.Equal(t, "input_text", root.Get("input.2.output.0.type").String())
+	require.Equal(t, "ffmpeg finished", root.Get("input.2.output.0.text").String())
+	require.Equal(t, "input_text", root.Get("input.2.output.1.type").String())
+	require.Contains(t, root.Get("input.2.output.1.text").String(), "Unsupported input_audio content omitted")
+
+	require.Equal(t, "input_text", root.Get("input.3.output.0.type").String())
+	require.Contains(t, root.Get("input.3.output.0.text").String(), "Unsupported input_audio content omitted")
+
+	require.Equal(t, "message", root.Get("input.4.type").String())
+	require.Equal(t, "user", root.Get("input.4.role").String())
+	require.Equal(t, "subagent done", root.Get("input.4.content.0.text").String())
+
+	require.Equal(t, "message", root.Get("input.5.type").String())
+	require.Equal(t, "user", root.Get("input.5.role").String())
+	require.Equal(t, "<external_browser_tabs>Tab 1: https://example.com</external_browser_tabs>", root.Get("input.5.content.0.text").String())
+
+	// Duplicate content keys must not smuggle unsupported input_audio past gjson first-key reads.
+	dupBody, err := normalizeOpenAISIWCBody([]byte(`{"model":"gpt-6.3-astra","input":[{"role":"user","content":"safe","content":[{"type":"input_audio","audio_url":"data:audio/wav;base64,AAAA"}]}]}`), false, false)
+	require.NoError(t, err)
+	require.NotContains(t, string(dupBody), "data:audio/wav")
+	require.Equal(t, "input_text", gjson.GetBytes(dupBody, "input.0.content.0.type").String())
+
+	// Single-object input with unsupported audio content is also sanitized.
+	singleAudio, err := normalizeOpenAISIWCBody([]byte(`{"model":"gpt-6.3-astra","input":{"role":"user","content":[{"type":"input_audio","audio_url":"data:audio/wav;base64,AAAA"}]}}`), false, false)
+	require.NoError(t, err)
+	require.Equal(t, "input_text", gjson.GetBytes(singleAudio, "input.content.0.type").String())
+}
+
 func TestOpenAIGatewayForwardAsChatCompletionsSIWCRewritesSystemRoleToDeveloper(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
