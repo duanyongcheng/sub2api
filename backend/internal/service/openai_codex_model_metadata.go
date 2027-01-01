@@ -60,7 +60,7 @@ func applyCodexToolCapabilities(dst, src map[string]json.RawMessage, overwrite b
 // On ChatGPT subscriptions, Pro 200 includes GPT-6.2 Sol Ultrafast and
 // Pro 500 includes both GPT-6.2 models. Workspace grants come from discovery.
 func gpt62PlanIncludesUltrafast(account *Account, base string) bool {
-	if !account.IsOpenAIOAuthLike() || (base != "gpt-6.2-sol" && base != "gpt-6.2-astra") {
+	if !account.UsesOpenAICodexProtocol() || (base != "gpt-6.2-sol" && base != "gpt-6.2-astra") {
 		return false
 	}
 	// Use the same subscription SKU aliases as the account plan picker.
@@ -110,13 +110,13 @@ func accountCodexToolCapabilities(account *Account, modelID string) map[string]j
 			"tool_mode":             json.RawMessage("null"),
 			"use_responses_lite":    json.RawMessage("false"),
 		}
-		if account.IsOpenAIOAuth() {
+		if account.UsesOpenAICodexProtocol() {
 			defaults["tool_mode"] = json.RawMessage(`"code_mode_only"`)
 			defaults["use_responses_lite"] = json.RawMessage("true")
 		}
 		applyCodexToolCapabilities(capabilities, defaults, false)
 	}
-	if account.IsOpenAIApiKey() {
+	if account.IsOpenAIApiKey() || account.IsOpenAISIWC() {
 		target := modelID
 		if isOpenAIGPT6AstraModel(target) {
 			target = "gpt-6-astra"
@@ -127,6 +127,13 @@ func accountCodexToolCapabilities(account *Account, modelID string) map[string]j
 		if disabled {
 			capabilities["use_responses_lite"] = json.RawMessage("false")
 		}
+	}
+	if account.IsOpenAISIWC() {
+		// OpenAI SIWC (chatgpt.tokens.use.direct) rejects Responses tool_search
+		// and Responses Lite private wire extensions with 400
+		// subscription_sharing_unsupported_capability.
+		capabilities["supports_search_tool"] = json.RawMessage("false")
+		capabilities["use_responses_lite"] = json.RawMessage("false")
 	}
 	// Preserve declared tiers (including their provider-specific fields). An older
 	// OAuth snapshot can list only Fast even for a newly entitled subscription.
@@ -231,6 +238,7 @@ func groupCodexModelMetadata(
 	candidates := make([]UpstreamModelMetadata, 0)
 	missingMetadata := false
 	audioInput := true
+	siwcCapabilitiesRestricted := false
 	for i := range accounts {
 		account := &accounts[i]
 		if !codexAccountServesPlatformModel(account, platform, modelID) {
@@ -253,6 +261,9 @@ func groupCodexModelMetadata(
 		}
 		if strings.TrimSpace(lookupModel) != modelID {
 			publicAlias = true
+		}
+		if account.IsOpenAISIWC() {
+			siwcCapabilitiesRestricted = true
 		}
 		metadata, ok := account.GetUpstreamModelMetadata(lookupModel)
 		audioInput = audioInput && accountCodexModelSupportsAudioInput(account, lookupModel, metadata.InputModalities)
@@ -282,11 +293,12 @@ func groupCodexModelMetadata(
 		metadata.Description = configuredCodexCustomDescription
 	}
 	metadata.audioInput = audioInput
+	metadata.siwcCapabilitiesRestricted = siwcCapabilitiesRestricted
 	return metadata, true
 }
 
 func accountCodexModelSupportsAudioInput(account *Account, modelID string, modalities []string) bool {
-	if account == nil || !account.IsOpenAI() {
+	if account == nil || !account.IsOpenAI() || account.IsOpenAISIWC() {
 		return false
 	}
 	if resolveUpstreamProtocol(account, APIProtocolResponses, modelID, nil) != APIProtocolResponses {
