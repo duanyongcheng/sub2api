@@ -784,7 +784,14 @@ type openAIVideoOptInCacheInvalidator interface {
 	InvalidateVideoOptInCache()
 }
 
-var _ openAIVideoOptInCacheInvalidator = (*OpenAIGatewayService)(nil)
+type schedulerEffectiveGroupCacheInvalidator interface {
+	InvalidateEffectiveGroupCache()
+}
+
+var (
+	_ openAIVideoOptInCacheInvalidator        = (*OpenAIGatewayService)(nil)
+	_ schedulerEffectiveGroupCacheInvalidator = (*OpenAIGatewayService)(nil)
+)
 
 func (s *adminServiceImpl) invalidateOpenAIVideoOptInCache() {
 	if s == nil {
@@ -795,13 +802,23 @@ func (s *adminServiceImpl) invalidateOpenAIVideoOptInCache() {
 	}
 }
 
-// invalidateGroupRelatedCaches invalidates both the per-group OpenAI video opt-in cache
-// and the per-group model catalog cache for the given groups and any user groups
-// referencing them as account pools.
+func (s *adminServiceImpl) invalidateSchedulerEffectiveGroupCache() {
+	if s == nil {
+		return
+	}
+	if invalidator, ok := s.runtimeBlocker.(schedulerEffectiveGroupCacheInvalidator); ok && invalidator != nil {
+		invalidator.InvalidateEffectiveGroupCache()
+	}
+}
+
+// invalidateGroupRelatedCaches invalidates the scheduler effective-group cache,
+// the per-group OpenAI video opt-in cache, and the per-group model catalog cache
+// for the given groups and any user groups referencing them as account pools.
 func (s *adminServiceImpl) invalidateGroupRelatedCaches(ctx context.Context, groupIDs ...int64) {
 	if s == nil {
 		return
 	}
+	s.invalidateSchedulerEffectiveGroupCache()
 	s.invalidateOpenAIVideoOptInCache()
 	if s.modelsListCacheInvalidator == nil {
 		return

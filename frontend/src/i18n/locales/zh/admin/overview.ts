@@ -1098,6 +1098,7 @@ export default {
         title: '号池引用管理：{name}',
         description: '当前用户分组的有效账号 = 直属账号 ∪ 已启用被引用号池账号（按账号 ID 去重，沿用账号自身优先级）。',
         effectiveSummaryTitle: '有效账号合计（去重）',
+        summaryPendingSaveHint: '引用变更待保存，保存后更新去重合计',
         referencedPoolsTitle: '已引用号池',
         empty: '暂未引用任何号池',
         emptyHint: '从下方选择一个 OpenAI 号池点击添加，保存后立即参与本分组调度。',

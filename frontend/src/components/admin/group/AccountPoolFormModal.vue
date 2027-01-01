@@ -178,6 +178,7 @@ const emit = defineEmits<{
 const { t } = useI18n()
 const appStore = useAppStore()
 const submitting = ref(false)
+const fetchedOpenAIGroups = ref<AdminGroup[]>([])
 
 const isEdit = computed(() => Boolean(props.pool))
 
@@ -203,14 +204,37 @@ const statusOptions = computed(() => [
 const getDirectCount = (g: AdminGroup) =>
   typeof g.direct_account_count === 'number' ? g.direct_account_count : g.account_count || 0
 
+const mergedCopyCandidateGroups = computed(() => {
+  const byId = new Map<number, AdminGroup>()
+  for (const g of props.copySourceGroups) {
+    byId.set(g.id, g)
+  }
+  for (const g of fetchedOpenAIGroups.value) {
+    byId.set(g.id, g)
+  }
+  return Array.from(byId.values())
+})
+
 const copyOptions = computed(() =>
-  props.copySourceGroups
+  mergedCopyCandidateGroups.value
     .filter((g) => g.platform === 'openai' && getDirectCount(g) > 0 && g.id !== props.pool?.id)
     .map((g) => ({
       value: g.id,
       label: `${g.name} - ${t('admin.groups.platforms.openai')} (${t('admin.groups.accountsCount', { count: getDirectCount(g) })})`
     }))
 )
+
+const loadAllOpenAICopySources = async () => {
+  try {
+    const allGroups = await adminAPI.groups.getAll('openai', {
+      kind: 'all',
+      include_inactive: true
+    })
+    fetchedOpenAIGroups.value = Array.isArray(allGroups) ? allGroups : []
+  } catch {
+    fetchedOpenAIGroups.value = []
+  }
+}
 
 const syncFromProps = () => {
   if (props.pool) {
@@ -233,7 +257,10 @@ const syncFromProps = () => {
 watch(
   () => [props.show, props.pool?.id] as const,
   ([visible]) => {
-    if (visible) syncFromProps()
+    if (visible) {
+      syncFromProps()
+      void loadAllOpenAICopySources()
+    }
   },
   { immediate: true }
 )

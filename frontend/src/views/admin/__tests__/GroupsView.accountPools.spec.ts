@@ -397,4 +397,44 @@ describe('GroupsView account pools integration', () => {
 
     expect(showError).toHaveBeenCalledWith('admin.groups.poolInUseDeleteError')
   })
+
+  it('loads full OpenAI copy source candidates via getAll even when current table page only lists pools', async () => {
+    const existingPool = makeGroup({
+      id: 21,
+      name: 'Plus Pool',
+      kind: 'pool',
+      platform: 'openai',
+      direct_account_count: 50,
+      account_count: 50
+    })
+    const offPageDirectUserGroup = makeGroup({
+      id: 99,
+      name: 'Page 2 Direct OpenAI Group',
+      kind: 'user',
+      platform: 'openai',
+      direct_account_count: 18,
+      account_count: 18
+    })
+    listGroups.mockResolvedValue({
+      items: [existingPool],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1
+    })
+    getAllGroups.mockResolvedValue([existingPool, offPageDirectUserGroup])
+
+    const wrapper = mountGroupsView()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="groups-create-pool-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(getAllGroups).toHaveBeenCalledWith('openai', {
+      kind: 'all',
+      include_inactive: true
+    })
+    const copySelectText = wrapper.get('[data-testid="pool-form-copy-accounts"]').text()
+    expect(copySelectText).toContain('Page 2 Direct OpenAI Group')
+  })
 })

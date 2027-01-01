@@ -41,7 +41,15 @@ const (
 	outboxRebuildRetryBaseDelay           = 5 * time.Second
 	outboxRebuildRetryMaxDelay            = 5 * time.Minute
 	outboxMaxIDErrorLogSampleInterval     = time.Minute
+	schedulerEffectiveGroupCacheTTL       = 15 * time.Second
 )
+
+type schedulerEffectiveGroupCacheEntry struct {
+	found        bool
+	group        *Group
+	effectiveIDs []int64
+	expiresAt    time.Time
+}
 
 // batchSeenKey tracks completed per-platform rebuilds and group lifecycle work
 // within one pollOutbox call.
@@ -156,6 +164,10 @@ type SchedulerSnapshotService struct {
 
 	// fallbackLoads 合并同一 bucket 的并发数据库回源。
 	fallbackLoads singleflight.Group
+
+	effectiveGroupMu    sync.RWMutex
+	effectiveGroupCache map[int64]schedulerEffectiveGroupCacheEntry
+	effectiveGroupLoads singleflight.Group
 }
 
 func NewSchedulerSnapshotService(
@@ -170,13 +182,14 @@ func NewSchedulerSnapshotService(
 		maxQPS = cfg.Gateway.Scheduling.DbFallbackMaxQPS
 	}
 	return &SchedulerSnapshotService{
-		cache:         cache,
-		outboxRepo:    outboxRepo,
-		accountRepo:   accountRepo,
-		groupRepo:     groupRepo,
-		cfg:           cfg,
-		stopCh:        make(chan struct{}),
-		fallbackLimit: newFallbackLimiter(maxQPS),
+		cache:               cache,
+		outboxRepo:          outboxRepo,
+		accountRepo:         accountRepo,
+		groupRepo:           groupRepo,
+		cfg:                 cfg,
+		stopCh:              make(chan struct{}),
+		fallbackLimit:       newFallbackLimiter(maxQPS),
+		effectiveGroupCache: make(map[int64]schedulerEffectiveGroupCacheEntry),
 	}
 }
 
@@ -233,14 +246,102 @@ func (s *SchedulerSnapshotService) resolveEffectiveTargetGroupLite(ctx context.C
 			return ctxGroup
 		}
 	}
-	if s == nil || s.groupRepo == nil {
+	if s == nil || s.groupRepo == nil || groupID <= 0 {
 		return nil
+	}
+	if s.cache != nil {
+		if entry, ok := s.getCachedEffectiveGroupEntry(ctx, groupID); ok {
+			return entry.group
+		}
 	}
 	g, err := s.GetGroupByIDLite(ctx, groupID)
 	if err != nil {
 		return nil
 	}
 	return g
+}
+
+// InvalidateEffectiveGroupCache clears cached effective group memberships and lite group metadata.
+func (s *SchedulerSnapshotService) InvalidateEffectiveGroupCache() {
+	if s == nil {
+		return
+	}
+	s.effectiveGroupMu.Lock()
+	clear(s.effectiveGroupCache)
+	s.effectiveGroupMu.Unlock()
+}
+
+func (s *SchedulerSnapshotService) getCachedEffectiveGroupEntry(ctx context.Context, groupID int64) (schedulerEffectiveGroupCacheEntry, bool) {
+	if s == nil || s.cache == nil || s.groupRepo == nil || groupID <= 0 {
+		return schedulerEffectiveGroupCacheEntry{}, false
+	}
+	now := time.Now()
+	s.effectiveGroupMu.RLock()
+	if entry, hit := s.effectiveGroupCache[groupID]; hit && now.Before(entry.expiresAt) {
+		s.effectiveGroupMu.RUnlock()
+		return entry, true
+	}
+	s.effectiveGroupMu.RUnlock()
+
+	key := strconv.FormatInt(groupID, 10)
+	loadCtx := context.WithoutCancel(ctx)
+	val, err, _ := s.effectiveGroupLoads.Do(key, func() (any, error) {
+		s.effectiveGroupMu.RLock()
+		if entry, hit := s.effectiveGroupCache[groupID]; hit && time.Now().Before(entry.expiresAt) {
+			s.effectiveGroupMu.RUnlock()
+			return entry, nil
+		}
+		s.effectiveGroupMu.RUnlock()
+
+		qCtx, cancel := s.withFallbackTimeout(loadCtx)
+		defer cancel()
+
+		g, getErr := s.groupRepo.GetByIDLite(qCtx, groupID)
+		if getErr != nil {
+			if errors.Is(getErr, ErrGroupNotFound) {
+				neg := schedulerEffectiveGroupCacheEntry{
+					found:     false,
+					expiresAt: time.Now().Add(schedulerEffectiveGroupCacheTTL),
+				}
+				s.storeCachedEffectiveGroupEntry(groupID, neg)
+				return neg, nil
+			}
+			return schedulerEffectiveGroupCacheEntry{}, getErr
+		}
+
+		entry := schedulerEffectiveGroupCacheEntry{
+			found: g != nil,
+			group: g,
+		}
+		if g != nil && !g.IsPool() && (g.Status == "" || g.IsActive()) {
+			if poolRepo, hasPool := s.groupRepo.(GroupPoolRefRepository); hasPool {
+				ids, listErr := poolRepo.ListEffectiveGroupIDs(qCtx, groupID)
+				if listErr != nil {
+					return schedulerEffectiveGroupCacheEntry{}, listErr
+				}
+				entry.effectiveIDs = ids
+			} else {
+				entry.effectiveIDs = []int64{groupID}
+			}
+		}
+		entry.expiresAt = time.Now().Add(schedulerEffectiveGroupCacheTTL)
+		s.storeCachedEffectiveGroupEntry(groupID, entry)
+		return entry, nil
+	})
+	if err != nil {
+		return schedulerEffectiveGroupCacheEntry{}, false
+	}
+	entry, ok := val.(schedulerEffectiveGroupCacheEntry)
+	return entry, ok
+}
+
+func (s *SchedulerSnapshotService) storeCachedEffectiveGroupEntry(groupID int64, entry schedulerEffectiveGroupCacheEntry) {
+	s.effectiveGroupMu.Lock()
+	if s.effectiveGroupCache == nil {
+		s.effectiveGroupCache = make(map[int64]schedulerEffectiveGroupCacheEntry)
+	}
+	s.effectiveGroupCache[groupID] = entry
+	s.effectiveGroupMu.Unlock()
 }
 
 func (s *SchedulerSnapshotService) ListSchedulableAccounts(ctx context.Context, groupID *int64, platform string, hasForcePlatform bool) ([]Account, bool, error) {
@@ -251,11 +352,7 @@ func (s *SchedulerSnapshotService) listSchedulableAccountsWithConfig(ctx context
 	cfg := s.effectiveConfig(fallbackCfg)
 	useMixed := (platform == PlatformAnthropic || platform == PlatformGemini) && !hasForcePlatform
 	mode := s.resolveMode(platform, hasForcePlatform)
-	bucketGroupID := int64(0)
-	if !cfg.UsesSharedSimpleModePool() && groupID != nil && *groupID > 0 {
-		bucketGroupID = *groupID
-	}
-	bucket := SchedulerBucket{GroupID: bucketGroupID, Platform: platform, Mode: mode}
+	bucket := s.bucketForWithConfig(cfg, groupID, platform, mode)
 	if err := ctx.Err(); err != nil {
 		return nil, useMixed, err
 	}
@@ -382,11 +479,7 @@ func (s *SchedulerSnapshotService) loadAndPublishFallback(ctx context.Context, b
 	return accounts, nil
 }
 
-// hydrateSelectedAccount checks the full account before handing it to the forwarder.
-func (s *SchedulerSnapshotService) hydrateSelectedAccount(ctx context.Context, groupID *int64, account *Account) (*Account, error) {
-	return s.hydrateSelectedAccountWithConfig(ctx, nil, groupID, account)
-}
-
+// hydrateSelectedAccountWithConfig checks the full account before handing it to the forwarder.
 func (s *SchedulerSnapshotService) hydrateSelectedAccountWithConfig(ctx context.Context, fallbackCfg *config.Config, groupID *int64, account *Account) (*Account, error) {
 	if s == nil || account == nil {
 		return account, nil
@@ -416,17 +509,26 @@ func (s *SchedulerSnapshotService) filterCachedAccountsForGroup(ctx context.Cont
 		requireOAuthOnly bool
 		resolved         bool
 	)
-	if g := s.resolveEffectiveTargetGroupLite(ctx, *groupID); g != nil {
-		if g.IsPool() {
+	if entry, ok := s.getCachedEffectiveGroupEntry(ctx, *groupID); ok {
+		if !entry.found || entry.group == nil || entry.group.IsPool() || (entry.group.Status != "" && !entry.group.IsActive()) {
 			return nil
 		}
-		requireOAuthOnly = g.RequireOAuthOnly
-	}
-	if s != nil && s.groupRepo != nil {
-		if poolRepo, ok := s.groupRepo.(GroupPoolRefRepository); ok {
-			if ids, err := poolRepo.ListEffectiveGroupIDs(ctx, *groupID); err == nil {
-				effectiveIDs = ids
-				resolved = true
+		requireOAuthOnly = entry.group.RequireOAuthOnly
+		effectiveIDs = entry.effectiveIDs
+		resolved = true
+	} else {
+		if g := s.resolveEffectiveTargetGroupLite(ctx, *groupID); g != nil {
+			if g.IsPool() || (g.Status != "" && !g.IsActive()) {
+				return nil
+			}
+			requireOAuthOnly = g.RequireOAuthOnly
+		}
+		if s != nil && s.groupRepo != nil {
+			if poolRepo, ok := s.groupRepo.(GroupPoolRefRepository); ok {
+				if ids, err := poolRepo.ListEffectiveGroupIDs(ctx, *groupID); err == nil {
+					effectiveIDs = ids
+					resolved = true
+				}
 			}
 		}
 	}
@@ -441,8 +543,74 @@ func (s *SchedulerSnapshotService) filterCachedAccountsForGroup(ctx context.Cont
 	})
 }
 
-func (s *SchedulerSnapshotService) hydratedAccountMatchesEffectiveGroup(ctx context.Context, account *Account, groupID *int64) bool {
-	return s.hydratedAccountMatchesEffectiveGroupWithConfig(ctx, nil, account, groupID)
+func (s *SchedulerSnapshotService) accountMatchesEffectiveUserGroup(
+	ctx context.Context,
+	account *Account,
+	groupID *int64,
+	emptyBindingsDefault bool,
+) bool {
+	if account == nil || groupID == nil || *groupID <= 0 {
+		return false
+	}
+	userGroupID := *groupID
+	hasBindings := len(account.GroupIDs) > 0 || len(account.AccountGroups) > 0
+	var poolRepo GroupPoolRefRepository
+	hasPoolRepo := false
+	if s != nil && s.groupRepo != nil {
+		poolRepo, hasPoolRepo = s.groupRepo.(GroupPoolRefRepository)
+	}
+
+	// Fast Path A: authenticated ctxkey.Group + direct account binding requires 0 DB/cache IO and 0 locks.
+	if ctx != nil {
+		if ctxGroup, ok := ctx.Value(ctxkey.Group).(*Group); ok && IsGroupContextValid(ctxGroup) && ctxGroup.ID == userGroupID {
+			if ctxGroup.IsPool() || !ctxGroup.IsActive() {
+				return false
+			}
+			if ctxGroup.RequireOAuthOnly && account.Type == AccountTypeAPIKey {
+				return false
+			}
+			if (s != nil && s.cache != nil || !hasPoolRepo) && account.matchesSchedulingGroup(groupID) {
+				return true
+			}
+		}
+	}
+
+	// Fast Path B: when SchedulerCache is active, evaluate effective group membership in memory
+	// using the outbox-invalidated effectiveGroupCache without synchronous PostgreSQL queries.
+	if entry, ok := s.getCachedEffectiveGroupEntry(ctx, userGroupID); ok {
+		if !entry.found || entry.group == nil || entry.group.IsPool() || (entry.group.Status != "" && !entry.group.IsActive()) {
+			return false
+		}
+		if entry.group.RequireOAuthOnly && account.Type == AccountTypeAPIKey {
+			return false
+		}
+		if hasBindings {
+			return account.matchesAnyEffectiveGroup(entry.effectiveIDs)
+		}
+		if !hasPoolRepo {
+			return emptyBindingsDefault
+		}
+	}
+
+	// Fallback Path C: uncached / fallback-only mode or partial account without hydrated bindings.
+	if hasPoolRepo {
+		belongs, err := poolRepo.AccountBelongsToEffectiveGroup(ctx, account.ID, userGroupID)
+		if err == nil {
+			return belongs
+		}
+	}
+	if g := s.resolveEffectiveTargetGroupLite(ctx, userGroupID); g != nil {
+		if g.IsPool() || (g.Status != "" && !g.IsActive()) {
+			return false
+		}
+		if g.RequireOAuthOnly && account.Type == AccountTypeAPIKey {
+			return false
+		}
+	}
+	if hasBindings {
+		return account.matchesSchedulingGroup(groupID)
+	}
+	return emptyBindingsDefault
 }
 
 func (s *SchedulerSnapshotService) hydratedAccountMatchesEffectiveGroupWithConfig(ctx context.Context, fallbackCfg *config.Config, account *Account, groupID *int64) bool {
@@ -459,29 +627,8 @@ func (s *SchedulerSnapshotService) hydratedAccountMatchesEffectiveGroupWithConfi
 		}
 		return true
 	}
-	if s != nil && s.groupRepo != nil {
-		if poolRepo, ok := s.groupRepo.(GroupPoolRefRepository); ok {
-			belongs, err := poolRepo.AccountBelongsToEffectiveGroup(ctx, account.ID, *groupID)
-			if err == nil {
-				return belongs
-			}
-		}
-	}
-	if g := s.resolveEffectiveTargetGroupLite(ctx, *groupID); g != nil {
-		if g.IsPool() {
-			return false
-		}
-		if g.RequireOAuthOnly && account.Type == AccountTypeAPIKey {
-			return false
-		}
-	}
-	if cfg.SimpleModeGroupIsolationEnabled() {
-		return account.matchesSchedulingGroup(groupID)
-	}
-	if len(account.GroupIDs) > 0 || len(account.AccountGroups) > 0 {
-		return account.matchesSchedulingGroup(groupID)
-	}
-	return true
+	emptyBindingsDefault := !cfg.SimpleModeGroupIsolationEnabled()
+	return s.accountMatchesEffectiveUserGroup(ctx, account, groupID, emptyBindingsDefault)
 }
 
 // AccountBelongsToEffectiveGroup validates whether account is currently an effective
@@ -502,23 +649,7 @@ func (s *SchedulerSnapshotService) AccountBelongsToEffectiveGroupWithConfig(ctx 
 	if groupID == nil {
 		return account.matchesSchedulingGroup(nil)
 	}
-	if s != nil && s.groupRepo != nil {
-		if poolRepo, ok := s.groupRepo.(GroupPoolRefRepository); ok {
-			belongs, err := poolRepo.AccountBelongsToEffectiveGroup(ctx, account.ID, *groupID)
-			if err == nil {
-				return belongs
-			}
-		}
-	}
-	if g := s.resolveEffectiveTargetGroupLite(ctx, *groupID); g != nil {
-		if g.IsPool() {
-			return false
-		}
-		if g.RequireOAuthOnly && account.Type == AccountTypeAPIKey {
-			return false
-		}
-	}
-	return account.matchesSchedulingGroup(groupID)
+	return s.accountMatchesEffectiveUserGroup(ctx, account, groupID, false)
 }
 
 // VerifySelectedAccountEffectiveGroup re-checks authoritative effective group membership
@@ -548,26 +679,8 @@ func (s *SchedulerSnapshotService) VerifySelectedAccountEffectiveGroupWithConfig
 		}
 		return latest, true
 	}
-	if s.groupRepo != nil {
-		if poolRepo, ok := s.groupRepo.(GroupPoolRefRepository); ok {
-			belongs, err := poolRepo.AccountBelongsToEffectiveGroup(ctx, latest.ID, *groupID)
-			if err == nil {
-				return latest, belongs
-			}
-		}
-	}
-	if g := s.resolveEffectiveTargetGroupLite(ctx, *groupID); g != nil {
-		if g.IsPool() || !g.IsActive() {
-			return latest, false
-		}
-		if g.RequireOAuthOnly && latest.Type == AccountTypeAPIKey {
-			return latest, false
-		}
-	}
-	if cfg.SimpleModeGroupIsolationEnabled() || len(latest.GroupIDs) > 0 || len(latest.AccountGroups) > 0 {
-		return latest, latest.matchesSchedulingGroup(groupID)
-	}
-	return latest, true
+	emptyBindingsDefault := !cfg.SimpleModeGroupIsolationEnabled()
+	return latest, s.accountMatchesEffectiveUserGroup(ctx, latest, groupID, emptyBindingsDefault)
 }
 
 func (s *SchedulerSnapshotService) isPoolOnlyAccount(ctx context.Context, account *Account) bool {
@@ -632,6 +745,14 @@ func (s *SchedulerSnapshotService) isPoolOnlyAccount(ctx context.Context, accoun
 		if ctx != nil {
 			if ctxGroup, ok := ctx.Value(ctxkey.Group).(*Group); ok && IsGroupContextValid(ctxGroup) && ctxGroup.ID == gid {
 				g = ctxGroup
+			}
+		}
+		if g == nil && s.cache != nil {
+			if entry, ok := s.getCachedEffectiveGroupEntry(ctx, gid); ok {
+				if !entry.found {
+					continue
+				}
+				g = entry.group
 			}
 		}
 		if g == nil {
@@ -1113,6 +1234,7 @@ func (s *SchedulerSnapshotService) handleAccountEvent(ctx context.Context, accou
 }
 
 func (s *SchedulerSnapshotService) handleGroupEvent(ctx context.Context, groupID *int64, seen map[batchSeenKey]struct{}) error {
+	s.InvalidateEffectiveGroupCache()
 	if groupID == nil || *groupID <= 0 || s.cfg.UsesSharedSimpleModePool() {
 		return nil
 	}
@@ -1493,6 +1615,7 @@ func (s *SchedulerSnapshotService) triggerFullRebuild(reason string) error {
 }
 
 func (s *SchedulerSnapshotService) rebuildFullSnapshot(ctx context.Context, reason string) error {
+	s.InvalidateEffectiveGroupCache()
 	if s.cache == nil {
 		return ErrSchedulerCacheNotReady
 	}
@@ -1968,16 +2091,16 @@ func (s *SchedulerSnapshotService) loadAccountsForRebuild(
 	return accounts, nil
 }
 
-func (s *SchedulerSnapshotService) bucketFor(groupID *int64, platform string, mode string) SchedulerBucket {
+func (s *SchedulerSnapshotService) bucketForWithConfig(cfg *config.Config, groupID *int64, platform string, mode string) SchedulerBucket {
 	return SchedulerBucket{
-		GroupID:  s.normalizeGroupID(groupID),
+		GroupID:  s.normalizeGroupIDWithConfig(cfg, groupID),
 		Platform: platform,
 		Mode:     mode,
 	}
 }
 
-func (s *SchedulerSnapshotService) normalizeGroupID(groupID *int64) int64 {
-	if s.cfg.UsesSharedSimpleModePool() {
+func (s *SchedulerSnapshotService) normalizeGroupIDWithConfig(cfg *config.Config, groupID *int64) int64 {
+	if s.effectiveConfig(cfg).UsesSharedSimpleModePool() {
 		return 0
 	}
 	if groupID == nil || *groupID <= 0 {

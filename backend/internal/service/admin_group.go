@@ -636,6 +636,24 @@ func hasPoolForbiddenUpdateStrategyFields(input *UpdateGroupInput) bool {
 	return false
 }
 
+func (s *adminServiceImpl) replaceGroupDirectAccounts(ctx context.Context, groupID int64, accountIDs []int64) error {
+	if replacer, ok := s.groupRepo.(GroupAccountReplaceRepository); ok {
+		if err := replacer.ReplaceGroupAccounts(ctx, groupID, accountIDs); err != nil {
+			return fmt.Errorf("failed to replace group accounts: %w", err)
+		}
+		return nil
+	}
+	if _, err := s.groupRepo.DeleteAccountGroupsByGroupID(ctx, groupID); err != nil {
+		return fmt.Errorf("failed to clear existing account bindings: %w", err)
+	}
+	if len(accountIDs) > 0 {
+		if err := s.groupRepo.BindAccountsToGroup(ctx, groupID, accountIDs); err != nil {
+			return fmt.Errorf("failed to bind accounts to group: %w", err)
+		}
+	}
+	return nil
+}
+
 func (s *adminServiceImpl) resolveDirectAccountIDsToCopy(ctx context.Context, currentGroupID int64, targetPlatform string, sourceGroupIDs []int64) ([]int64, error) {
 	seen := make(map[int64]struct{}, len(sourceGroupIDs))
 	uniqueSourceGroupIDs := make([]int64, 0, len(sourceGroupIDs))
@@ -1143,11 +1161,8 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 			return nil, err
 		}
 		if len(accountIDsToCopy) > 0 {
-			if _, err := s.groupRepo.DeleteAccountGroupsByGroupID(ctx, id); err != nil {
-				return nil, fmt.Errorf("failed to clear existing account bindings: %w", err)
-			}
-			if err := s.groupRepo.BindAccountsToGroup(ctx, id, accountIDsToCopy); err != nil {
-				return nil, fmt.Errorf("failed to bind accounts to group: %w", err)
+			if err := s.replaceGroupDirectAccounts(ctx, id, accountIDsToCopy); err != nil {
+				return nil, err
 			}
 		}
 		s.invalidateGroupRelatedCaches(ctx, id)
@@ -1521,14 +1536,8 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 		s.channelCacheInvalidator.InvalidateCache()
 	}
 
-	// 如果指定了复制账号的源分组，同步绑定（替换当前分组的账号）
+	// 如果指定了复制账号的源分组，先完成 require_oauth_only 过滤，再通过单事务原子替换账号绑定
 	if len(input.CopyAccountsFromGroupIDs) > 0 {
-		// 先清空当前分组的所有账号绑定
-		if _, err := s.groupRepo.DeleteAccountGroupsByGroupID(ctx, id); err != nil {
-			return nil, fmt.Errorf("failed to clear existing account bindings: %w", err)
-		}
-
-		// require_oauth_only: 过滤掉 apikey 类型账号
 		if group.RequireOAuthOnly && groupSupportsOAuthOnlyFilter(group.Platform) && len(accountIDsToCopy) > 0 {
 			accounts, err := s.accountRepo.GetByIDs(ctx, accountIDsToCopy)
 			if err != nil {
@@ -1549,11 +1558,8 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 			accountIDsToCopy = filtered
 		}
 
-		// 再绑定源分组的账号
-		if len(accountIDsToCopy) > 0 {
-			if err := s.groupRepo.BindAccountsToGroup(ctx, id, accountIDsToCopy); err != nil {
-				return nil, fmt.Errorf("failed to bind accounts to group: %w", err)
-			}
+		if err := s.replaceGroupDirectAccounts(ctx, id, accountIDsToCopy); err != nil {
+			return nil, err
 		}
 	}
 

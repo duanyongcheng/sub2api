@@ -3,12 +3,14 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/stretchr/testify/require"
 )
@@ -20,7 +22,12 @@ type poolTestGroupRepo struct {
 	refs              map[int64][]int64 // userGroupID -> ordered poolGroupIDs
 	directAccounts    map[int64][]int64 // groupID -> direct accountIDs
 	deleteClearCalled []int64
+	replaceCalls      []int64
+	replaceErr        error
 	boundToGroup      map[int64][]int64
+	getByIDLiteCalls  int
+	listEffIDsCalls   int
+	belongsSQLCalls   int
 	nextID            int64
 }
 
@@ -44,6 +51,7 @@ func (r *poolTestGroupRepo) GetByID(_ context.Context, id int64) (*Group, error)
 }
 
 func (r *poolTestGroupRepo) GetByIDLite(ctx context.Context, id int64) (*Group, error) {
+	r.getByIDLiteCalls++
 	return r.GetByID(ctx, id)
 }
 
@@ -115,7 +123,18 @@ func (r *poolTestGroupRepo) BindAccountsToGroup(_ context.Context, groupID int64
 	return nil
 }
 
+func (r *poolTestGroupRepo) ReplaceGroupAccounts(_ context.Context, groupID int64, accountIDs []int64) error {
+	r.replaceCalls = append(r.replaceCalls, groupID)
+	if r.replaceErr != nil {
+		return r.replaceErr
+	}
+	r.boundToGroup[groupID] = append([]int64(nil), accountIDs...)
+	r.directAccounts[groupID] = append([]int64(nil), accountIDs...)
+	return nil
+}
+
 func (r *poolTestGroupRepo) ListEffectiveGroupIDs(_ context.Context, userGroupID int64) ([]int64, error) {
+	r.listEffIDsCalls++
 	ug, ok := r.groups[userGroupID]
 	if !ok || ug == nil || ug.IsPool() || !ug.IsActive() {
 		return nil, nil
@@ -145,6 +164,7 @@ func (r *poolTestGroupRepo) ListReferencingUserGroupIDs(_ context.Context, poolG
 }
 
 func (r *poolTestGroupRepo) AccountBelongsToEffectiveGroup(ctx context.Context, accountID, userGroupID int64) (bool, error) {
+	r.belongsSQLCalls++
 	ug, ok := r.groups[userGroupID]
 	if !ok || ug == nil || ug.IsPool() || !ug.IsActive() {
 		return false, nil
@@ -728,6 +748,7 @@ func TestAdminService_AccountPoolGuardsMigrationAndManifest(t *testing.T) {
 			Mode:       AccountGroupBindModeAppend,
 		})
 		require.NoError(t, err)
+		require.Equal(t, 1, res.Success)
 		require.Equal(t, []int64{12, 21}, accRepo.accounts[601].GroupIDs)
 
 		// Remove direct binding 12 while keeping pool binding 21!
@@ -805,4 +826,98 @@ func TestAdminService_AccountPoolGuardsMigrationAndManifest(t *testing.T) {
 		err = chSvc.validateChannelUserGroups(ctx, []int64{21}, nil)
 		require.ErrorIs(t, err, ErrPoolGroupNotBindable)
 	})
+
+	t.Run("copy_accounts_from_group_ids uses atomic ReplaceGroupAccounts and preserves target bindings on error", func(t *testing.T) {
+		groupRepo.directAccounts[12] = []int64{601}
+		groupRepo.replaceErr = errors.New("simulated transient db error")
+		defer func() { groupRepo.replaceErr = nil }()
+
+		_, err := adminSvc.UpdateGroup(ctx, 12, &UpdateGroupInput{
+			CopyAccountsFromGroupIDs: []int64{21},
+		})
+		require.Error(t, err)
+		require.Empty(t, groupRepo.deleteClearCalled, "must use atomic ReplaceGroupAccounts rather than non-transactional clear+bind")
+		require.Equal(t, []int64{601}, groupRepo.directAccounts[12], "failed atomic replace must keep existing direct bindings intact")
+	})
+}
+
+type poolHotPathSchedulerCache struct {
+	SchedulerCache
+	accounts map[int64]*Account
+}
+
+func (c *poolHotPathSchedulerCache) GetAccount(_ context.Context, accountID int64) (*Account, error) {
+	if acc, ok := c.accounts[accountID]; ok && acc != nil {
+		cp := *acc
+		return &cp, nil
+	}
+	return nil, nil
+}
+
+func TestSchedulerSnapshotService_HotPathZeroDBQueriesWithCache(t *testing.T) {
+	ctx := context.Background()
+	userGroupID := int64(11)
+	directGroupID := int64(12)
+	poolPlusID := int64(21)
+
+	groupRepo := newPoolTestGroupRepo()
+	userGroup := &Group{ID: userGroupID, Name: "Pool User Group", Kind: GroupKindUser, Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true}
+	directGroup := &Group{ID: directGroupID, Name: "Direct User Group", Kind: GroupKindUser, Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true}
+	groupRepo.groups[userGroupID] = userGroup
+	groupRepo.groups[directGroupID] = directGroup
+	groupRepo.groups[poolPlusID] = &Group{ID: poolPlusID, Name: "Plus Pool", Kind: GroupKindPool, Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true}
+	groupRepo.refs[userGroupID] = []int64{poolPlusID}
+	groupRepo.directAccounts[directGroupID] = []int64{601}
+	groupRepo.directAccounts[poolPlusID] = []int64{501}
+
+	poolAcc := &Account{ID: 501, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive, Schedulable: true, GroupIDs: []int64{poolPlusID}}
+	directAcc := &Account{ID: 601, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive, Schedulable: true, GroupIDs: []int64{directGroupID}}
+
+	schedCache := &poolHotPathSchedulerCache{
+		accounts: map[int64]*Account{
+			501: poolAcc,
+			601: directAcc,
+		},
+	}
+	cfg := &config.Config{RunMode: config.RunModeStandard}
+	snapshot := NewSchedulerSnapshotService(schedCache, nil, nil, groupRepo, cfg)
+
+	// 1. Direct-bound account with authenticated ctxkey.Group: 0 DB queries across all hot-path checks!
+	directCtx := context.WithValue(ctx, ctxkey.Group, directGroup)
+	for range 20 {
+		hydrated, err := snapshot.hydrateSelectedAccountWithConfig(directCtx, cfg, &directGroupID, directAcc)
+		require.NoError(t, err)
+		require.Equal(t, int64(601), hydrated.ID)
+		require.True(t, snapshot.AccountBelongsToEffectiveGroupWithConfig(directCtx, cfg, directAcc, &directGroupID))
+		_, ok := snapshot.VerifySelectedAccountEffectiveGroupWithConfig(directCtx, cfg, directAcc, &directGroupID)
+		require.True(t, ok)
+	}
+	require.Equal(t, 0, groupRepo.getByIDLiteCalls, "direct account with ctxkey.Group must execute 0 GetByIDLite queries")
+	require.Equal(t, 0, groupRepo.listEffIDsCalls, "direct account with ctxkey.Group must execute 0 ListEffectiveGroupIDs queries")
+	require.Equal(t, 0, groupRepo.belongsSQLCalls, "direct account with ctxkey.Group must execute 0 AccountBelongsToEffectiveGroup queries")
+
+	// 2. Pool-supplied account: 1 cold load (GetByIDLite + ListEffectiveGroupIDs), then 0 DB queries across repeated hot-path checks!
+	poolCtx := context.WithValue(ctx, ctxkey.Group, userGroup)
+	for range 25 {
+		hydrated, err := snapshot.hydrateSelectedAccountWithConfig(poolCtx, cfg, &userGroupID, poolAcc)
+		require.NoError(t, err)
+		require.Equal(t, int64(501), hydrated.ID)
+		require.True(t, snapshot.AccountBelongsToEffectiveGroupWithConfig(poolCtx, cfg, poolAcc, &userGroupID))
+		_, ok := snapshot.VerifySelectedAccountEffectiveGroupWithConfig(poolCtx, cfg, poolAcc, &userGroupID)
+		require.True(t, ok)
+	}
+	require.Equal(t, 1, groupRepo.getByIDLiteCalls, "pool-backed user group must warm cache once without per-request GetByIDLite")
+	require.Equal(t, 1, groupRepo.listEffIDsCalls, "pool-backed user group must warm cache once without per-request ListEffectiveGroupIDs")
+	require.Equal(t, 0, groupRepo.belongsSQLCalls, "hydrated pool account must evaluate membership in memory without AccountBelongsToEffectiveGroup SQL")
+
+	// 3. Deactivate pool + trigger admin cache invalidation -> immediate revocation on next hot-path check!
+	groupRepo.groups[poolPlusID].Status = StatusInactive
+	openAISvc := &OpenAIGatewayService{schedulerSnapshot: snapshot}
+	adminSvc := &adminServiceImpl{groupRepo: groupRepo, runtimeBlocker: openAISvc}
+	adminSvc.invalidateGroupRelatedCaches(ctx, poolPlusID)
+
+	_, err := snapshot.hydrateSelectedAccountWithConfig(poolCtx, cfg, &userGroupID, poolAcc)
+	require.ErrorIs(t, err, ErrNoAvailableAccounts, "revoked pool account must fail hydration immediately after invalidation")
+	_, ok := snapshot.VerifySelectedAccountEffectiveGroupWithConfig(poolCtx, cfg, poolAcc, &userGroupID)
+	require.False(t, ok)
 }

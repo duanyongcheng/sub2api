@@ -17,8 +17,9 @@ import (
 )
 
 var (
-	_ service.GroupPoolRefRepository   = (*groupRepository)(nil)
-	_ service.GroupKindQueryRepository = (*groupRepository)(nil)
+	_ service.GroupPoolRefRepository        = (*groupRepository)(nil)
+	_ service.GroupKindQueryRepository      = (*groupRepository)(nil)
+	_ service.GroupAccountReplaceRepository = (*groupRepository)(nil)
 )
 
 const groupHealthSummariesBatchSQL = `
@@ -59,16 +60,49 @@ effective_accounts AS (
 	SELECT DISTINCT es.target_group_id, es.require_oauth_only, a.id,
 		a.type, a.status, a.schedulable, a.expires_at, a.auto_pause_on_expired,
 		a.rate_limit_reset_at, a.overload_until, a.temp_unschedulable_until,
-		a.blocking_error_code
+		a.blocking_error_code,
+		(
+			a.parent_account_id IS NULL
+			OR (
+				pa.id IS NOT NULL
+				AND pa.platform = 'openai'
+				AND pa.type = 'oauth'
+				AND pa.status = 'active'
+				AND (pa.expires_at IS NULL OR pa.expires_at > NOW() OR pa.auto_pause_on_expired = FALSE)
+				AND (pa.temp_unschedulable_until IS NULL OR pa.temp_unschedulable_until <= NOW())
+			)
+		) AS parent_usable,
+		(
+			a.parent_account_id IS NOT NULL
+			AND pa.id IS NOT NULL
+			AND pa.blocking_error_code = 401
+			AND (pa.expires_at IS NULL OR pa.expires_at > NOW() OR pa.auto_pause_on_expired = FALSE)
+			AND (
+				pa.status = 'error'
+				OR (pa.status = 'active' AND pa.temp_unschedulable_until > NOW())
+			)
+		) AS parent_401,
+		(
+			a.parent_account_id IS NOT NULL
+			AND pa.id IS NOT NULL
+			AND pa.platform = 'openai'
+			AND pa.type = 'oauth'
+			AND pa.status = 'active'
+			AND (pa.expires_at IS NULL OR pa.expires_at > NOW() OR pa.auto_pause_on_expired = FALSE)
+			AND pa.temp_unschedulable_until > NOW()
+			AND COALESCE(pa.blocking_error_code, 0) <> 401
+		) AS parent_temp_limited
 	FROM effective_sources es
 	JOIN account_groups ag ON ag.group_id = es.source_group_id
 	JOIN accounts a ON a.id = ag.account_id AND a.deleted_at IS NULL
+	LEFT JOIN accounts pa ON pa.id = a.parent_account_id AND pa.deleted_at IS NULL
 ),
 classified AS (
 	SELECT target_group_id,
 		COUNT(*) AS total,
 		COUNT(*) FILTER (WHERE
 			(NOT require_oauth_only OR type <> 'apikey')
+			AND parent_usable
 			AND status = 'active'
 			AND schedulable = TRUE
 			AND (expires_at IS NULL OR expires_at > NOW() OR auto_pause_on_expired = FALSE)
@@ -78,14 +112,23 @@ classified AS (
 		) AS available_count,
 		COUNT(*) FILTER (WHERE
 			(NOT require_oauth_only OR type <> 'apikey')
-			AND blocking_error_code = 401
 			AND (expires_at IS NULL OR expires_at > NOW() OR auto_pause_on_expired = FALSE)
 			AND (
-				status = 'error'
+				(
+					blocking_error_code = 401
+					AND (
+						status = 'error'
+						OR (
+							status = 'active'
+							AND schedulable = TRUE
+							AND temp_unschedulable_until > NOW()
+						)
+					)
+				)
 				OR (
 					status = 'active'
 					AND schedulable = TRUE
-					AND temp_unschedulable_until > NOW()
+					AND parent_401
 				)
 			)
 		) AS auth_401_count,
@@ -94,14 +137,21 @@ classified AS (
 			AND status = 'active'
 			AND schedulable = TRUE
 			AND (expires_at IS NULL OR expires_at > NOW() OR auto_pause_on_expired = FALSE)
-			AND (
-				rate_limit_reset_at > NOW()
-				OR overload_until > NOW()
-				OR temp_unschedulable_until > NOW()
-			)
 			AND NOT (
 				blocking_error_code = 401
 				AND temp_unschedulable_until > NOW()
+			)
+			AND NOT parent_401
+			AND (
+				(
+					parent_usable
+					AND (
+						rate_limit_reset_at > NOW()
+						OR overload_until > NOW()
+						OR temp_unschedulable_until > NOW()
+					)
+				)
+				OR parent_temp_limited
 			)
 		) AS rate_limited_count
 	FROM effective_accounts

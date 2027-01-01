@@ -20,10 +20,19 @@
           class="rounded-xl border border-gray-200 bg-gray-50 p-4 dark:border-dark-600 dark:bg-dark-800"
           data-testid="pool-refs-effective-summary"
         >
-          <div class="mb-2.5 flex items-center justify-between">
-            <h4 class="text-xs font-semibold uppercase tracking-wide text-gray-600 dark:text-gray-300">
-              {{ t('admin.groups.poolRefs.effectiveSummaryTitle') }}
-            </h4>
+          <div class="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-2">
+              <h4 class="text-xs font-semibold uppercase tracking-wide text-gray-600 dark:text-gray-300">
+                {{ t('admin.groups.poolRefs.effectiveSummaryTitle') }}
+              </h4>
+              <span
+                v-if="isDirty"
+                data-testid="pool-refs-summary-dirty-hint"
+                class="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-900/40 dark:text-amber-300"
+              >
+                {{ t('admin.groups.poolRefs.summaryPendingSaveHint') }}
+              </span>
+            </div>
             <span class="text-xs text-gray-500 dark:text-gray-400">
               {{ t('admin.groups.accountsDirect') }}
               <strong class="text-gray-800 dark:text-gray-200">{{ effectiveSummary.direct_account_count }}</strong>
@@ -253,9 +262,16 @@ const emptySummary = (): GroupHealthSummary => ({
 const loading = ref(false)
 const saving = ref(false)
 const draftRefs = ref<GroupPoolRefItem[]>([])
+const savedPoolIds = ref<number[]>([])
 const effectiveSummary = ref<GroupHealthSummary>(emptySummary())
 const allOpenAIPools = ref<AdminGroup[]>([])
 const selectedPoolIdToAdd = ref('')
+
+const isDirty = computed(
+  () =>
+    draftRefs.value.length !== savedPoolIds.value.length ||
+    draftRefs.value.some((item, idx) => item.pool_group_id !== savedPoolIds.value[idx])
+)
 
 const referencedPoolIds = computed(() => new Set(draftRefs.value.map((r) => r.pool_group_id)))
 
@@ -287,6 +303,7 @@ const loadData = async () => {
       adminAPI.groups.getAll('openai', { kind: 'pool', include_inactive: true })
     ])
     draftRefs.value = [...(refsView.refs || [])]
+    savedPoolIds.value = draftRefs.value.map((r) => r.pool_group_id)
     effectiveSummary.value = refsView.effective_summary ?? emptySummary()
     allOpenAIPools.value = Array.isArray(poolsList) ? poolsList : []
   } catch (error: unknown) {
@@ -353,6 +370,7 @@ const handleSave = async () => {
     }))
     const updated = await adminAPI.groups.updatePoolRefs(props.group.id, payload)
     draftRefs.value = [...(updated.refs || [])]
+    savedPoolIds.value = draftRefs.value.map((r) => r.pool_group_id)
     effectiveSummary.value = updated.effective_summary ?? emptySummary()
     appStore.showSuccess(t('admin.groups.poolRefs.saved'))
     emit('saved')

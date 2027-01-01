@@ -436,6 +436,19 @@ func (s *sparkShadowGroupRepoStub) ListActiveByPlatform(_ context.Context, _ str
 	return s.groups, nil
 }
 
+func (s *sparkShadowGroupRepoStub) GetByIDLite(_ context.Context, id int64) (*Group, error) {
+	for i := range s.groups {
+		if s.groups[i].ID == id {
+			cp := s.groups[i]
+			if cp.Platform == "" {
+				cp.Platform = PlatformOpenAI
+			}
+			return &cp, nil
+		}
+	}
+	return &Group{ID: id, Platform: PlatformOpenAI, Kind: GroupKindUser, Status: StatusActive}, nil
+}
+
 // TestCreateShadow_DefaultGroupBinding 验证外审 F4:未指定 group_ids 时
 // 影子回落绑定 openai-default 组(否则无组、组内路由选不到)。
 func TestCreateShadow_DefaultGroupBinding(t *testing.T) {
@@ -768,6 +781,13 @@ func (s *sparkShadowValidatingGroupRepoStub) ExistsByIDs(_ context.Context, ids 
 		out[id] = s.existing[id]
 	}
 	return out, nil
+}
+
+func (s *sparkShadowValidatingGroupRepoStub) GetByIDLite(_ context.Context, id int64) (*Group, error) {
+	if !s.existing[id] {
+		return nil, ErrGroupNotFound
+	}
+	return &Group{ID: id, Platform: PlatformOpenAI, Kind: GroupKindUser, Status: StatusActive}, nil
 }
 
 // TestCreateShadow_DefaultsNameFromParent 验证外审 E/P2:空 name 不应 500,

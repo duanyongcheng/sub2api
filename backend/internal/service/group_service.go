@@ -91,6 +91,12 @@ type GroupKindQueryRepository interface {
 	ListAllByKind(ctx context.Context, platform, kind string, includeInactive bool) ([]Group, error)
 }
 
+// GroupAccountReplaceRepository atomically clears and rebinds a group's direct
+// account_groups rows in a single transaction.
+type GroupAccountReplaceRepository interface {
+	ReplaceGroupAccounts(ctx context.Context, groupID int64, accountIDs []int64) error
+}
+
 // GroupSortOrderUpdate 分组排序更新
 type GroupSortOrderUpdate struct {
 	ID        int64 `json:"id"`

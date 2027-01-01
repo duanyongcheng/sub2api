@@ -282,12 +282,7 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 	var routingAccountIDs []int64
 	if group != nil && requestedModel != "" &&
 		modelRoutingAppliesToPlatform(platform, group.Platform) {
-		rawRoutingIDs := group.GetRoutingAccountIDs(requestedModel)
-		for _, rid := range rawRoutingIDs {
-			if acc, ok := accountByID[rid]; ok && (!requireOAuthOnly || acc.Type != AccountTypeAPIKey) {
-				routingAccountIDs = append(routingAccountIDs, rid)
-			}
-		}
+		routingAccountIDs = group.GetRoutingAccountIDs(requestedModel)
 		if s.debugModelRoutingEnabled() {
 			logger.LegacyPrintf("service.gateway", "[ModelRoutingDebug] context group routing: group_id=%d model=%s enabled=%v rules=%d matched_ids=%v session=%s sticky_account=%d",
 				group.ID, requestedModel, group.ModelRoutingEnabled, len(group.ModelRouting), routingAccountIDs, shortSessionHash(sessionHash), stickyAccountID)
@@ -390,7 +385,8 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 					if stickyAccount, ok := accountByID[stickyAccountID]; ok {
 						var stickyCacheMissReason string
 
-						gatePass := s.isAccountSchedulableForSelection(stickyAccount) &&
+						gatePass := (!requireOAuthOnly || stickyAccount.Type != AccountTypeAPIKey) &&
+							s.isAccountSchedulableForSelection(stickyAccount) &&
 							s.isGatewayAccountProfitEligible(ctx, stickyAccount) &&
 							s.gatewaySchedulingPlatformMatchesAccount(ctx, stickyAccount, platform, useMixed) &&
 							(requestedModel == "" || s.gatewaySchedulingModelSupported(ctx, stickyAccount, requestedModel)) &&
@@ -1345,12 +1341,8 @@ func (s *GatewayService) isAccountSchedulableForModelSelection(ctx context.Conte
 	return account.IsSchedulableForModelWithContext(ctx, requestedModel)
 }
 
-// isAccountInGroup checks if the account belongs to the specified group.
+// isAccountInGroupWithContext checks if the account belongs to the specified effective group.
 // When groupID is nil, returns true only for ungrouped accounts (no group assignments).
-func (s *GatewayService) isAccountInGroup(account *Account, groupID *int64) bool {
-	return s.isAccountInGroupWithContext(context.Background(), account, groupID)
-}
-
 func (s *GatewayService) isAccountInGroupWithContext(ctx context.Context, account *Account, groupID *int64) bool {
 	if account == nil {
 		return false

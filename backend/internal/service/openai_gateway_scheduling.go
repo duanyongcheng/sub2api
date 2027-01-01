@@ -1848,8 +1848,11 @@ func (s *OpenAIGatewayService) recheckSelectedOpenAIAccountFromDBBeforeProfit(ct
 	return latest
 }
 
-func (s *OpenAIGatewayService) openAIAccountMatchesSchedulingGroup(account *Account, groupID *int64) bool {
-	return s.openAIAccountMatchesSchedulingGroupWithContext(context.Background(), account, groupID)
+// InvalidateEffectiveGroupCache clears the scheduler snapshot service's effective group cache.
+func (s *OpenAIGatewayService) InvalidateEffectiveGroupCache() {
+	if s != nil && s.schedulerSnapshot != nil {
+		s.schedulerSnapshot.InvalidateEffectiveGroupCache()
+	}
 }
 
 func (s *OpenAIGatewayService) openAIAccountMatchesSchedulingGroupWithContext(ctx context.Context, account *Account, groupID *int64) bool {

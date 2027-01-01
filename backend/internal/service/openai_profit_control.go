@@ -335,7 +335,7 @@ func ContextWithSelectionProfitGate(ctx context.Context, sel *AccountSelectionRe
 	if sel == nil {
 		return ctx
 	}
-	if sel.hasScheduledGroup || sel.scheduledGroupID != nil {
+	if sel.scheduledGroupID != nil || sel.scheduledCfg.SimpleModeGroupIsolationEnabled() || sel.scheduledCfg.UsesSharedSimpleModePool() {
 		ctx = withSelectionScheduledGroupIDAndConfig(ctx, sel.scheduledGroupID, sel.scheduledCfg)
 	}
 	if sel.profitGate == nil {

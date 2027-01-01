@@ -222,10 +222,13 @@ describe('GroupPoolRefsModal', () => {
     const wrapper = mountModal()
     await flushPromises()
 
+    expect(wrapper.find('[data-testid="pool-refs-summary-dirty-hint"]').exists()).toBe(false)
+
     // Add pool 23 (Pro Pool)
     await wrapper.get('[data-testid="pool-ref-add-select"]').setValue('23')
     await wrapper.get('[data-testid="pool-ref-add-btn"]').trigger('click')
     expect(wrapper.findAll('[data-testid="pool-ref-card"]')).toHaveLength(3)
+    expect(wrapper.find('[data-testid="pool-refs-summary-dirty-hint"]').exists()).toBe(true)
 
     // Remove pool 22 (second card)
     await wrapper.findAll('[data-testid="pool-ref-remove"]')[1].trigger('click')
@@ -234,6 +237,8 @@ describe('GroupPoolRefsModal', () => {
     // Save
     await wrapper.get('[data-testid="pool-refs-save-btn"]').trigger('click')
     await flushPromises()
+
+    expect(wrapper.find('[data-testid="pool-refs-summary-dirty-hint"]').exists()).toBe(false)
 
     expect(updatePoolRefs).toHaveBeenCalledWith(11, [
       { pool_group_id: 21, sort_order: 0 },

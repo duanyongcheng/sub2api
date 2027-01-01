@@ -1105,6 +1105,7 @@ export default {
         title: 'Account Pool References: {name}',
         description: 'Effective accounts = direct accounts ∪ accounts in active referenced pools (deduplicated by account ID, preserving account priority).',
         effectiveSummaryTitle: 'Effective Accounts Summary (Deduplicated)',
+        summaryPendingSaveHint: 'Unsaved changes — deduplicated totals update after saving',
         referencedPoolsTitle: 'Referenced Pools',
         empty: 'No account pools referenced yet',
         emptyHint: 'Select an OpenAI account pool below and click Add. Changes take effect for scheduling immediately after saving.',
