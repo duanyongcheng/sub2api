@@ -462,6 +462,21 @@
               </button>
             </div>
           </template>
+          <template v-if="selectedPoolSuppliedUserGroup" #empty>
+            <div class="py-10 text-center" data-testid="accounts-pool-supplied-empty">
+              <p class="text-sm font-medium text-gray-900 dark:text-white">
+                {{ t('admin.accounts.poolSuppliedEmptyTitle') }}
+              </p>
+              <p class="mx-auto mt-1.5 max-w-lg text-xs text-gray-500 dark:text-gray-400">
+                {{
+                  t('admin.accounts.poolSuppliedEmptyDesc', {
+                    pools: selectedPoolSuppliedUserGroup.pool_ref_count ?? 0,
+                    total: selectedPoolSuppliedUserGroup.account_count ?? 0
+                  })
+                }}
+              </p>
+            </div>
+          </template>
         </DataTable>
         </div>
       </template>
@@ -1243,6 +1258,18 @@ const resetAutoRefreshCache = () => {
   autoRefreshETag.value = null
   upstreamBillingRateETag.value = null
 }
+
+const selectedPoolSuppliedUserGroup = computed<AdminGroup | null>(() => {
+  const rawGroup = String((params as any).group ?? '').trim()
+  if (!rawGroup || rawGroup === 'ungrouped' || !/^\d+$/.test(rawGroup)) return null
+  const group = groupsByID.value.get(Number(rawGroup))
+  if (!group || (group.kind ?? 'user') !== 'user') return null
+  if ((group.direct_account_count ?? 0) > 0) return null
+  if ((group.pool_ref_count ?? 0) > 0 || (group.account_count ?? 0) > 0) {
+    return group
+  }
+  return null
+})
 
 type AccountLoadOptions = {
   refreshTodayStats?: boolean
@@ -2673,7 +2700,7 @@ onMounted(async () => {
   loadUpstreamBillingProbeGlobalState()
   const [, groupsResult] = await Promise.allSettled([
     loadProxies(),
-    adminAPI.groups.getAll()
+    adminAPI.groups.getAll(undefined, { kind: 'all', include_inactive: true })
   ])
   if (groupsResult.status === 'fulfilled') {
     groups.value = groupsResult.value

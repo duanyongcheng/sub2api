@@ -527,7 +527,7 @@ func (r *channelRepository) GetGroupPlatforms(ctx context.Context, groupIDs []in
 		return make(map[int64]string), nil
 	}
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT id, platform FROM groups WHERE id = ANY($1)`,
+		`SELECT id, platform FROM groups WHERE id = ANY($1) AND deleted_at IS NULL AND kind = 'user'`,
 		pq.Array(groupIDs),
 	)
 	if err != nil {

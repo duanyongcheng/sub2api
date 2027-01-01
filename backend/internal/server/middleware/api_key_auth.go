@@ -491,6 +491,9 @@ func validateAPIKeyGroupAvailable(apiKey *service.APIKey) (string, string, bool)
 	if group == nil || strings.EqualFold(group.Status, "deleted") {
 		return "GROUP_DELETED", "API Key 所属分组已删除", false
 	}
+	if group.IsPool() {
+		return "POOL_GROUP_NOT_BINDABLE", "账号池分组不可绑定至 API Key", false
+	}
 	if !group.IsActive() {
 		return "GROUP_DISABLED", "API Key 所属分组已停用", false
 	}

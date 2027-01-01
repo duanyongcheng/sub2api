@@ -417,10 +417,11 @@ func TestSIWCSpecRoutingHintStrippedAndNeverGenerated(t *testing.T) {
 	// spec §3/§6 "routing-hint exclusion": SIWC omits X-Codex-Routing-Hint;
 	// any inbound spelling is stripped and no hint is synthesized.
 	account := siwcSpecGatewayAccount(nil)
+	rawLowerKey := "x-codex-routing-hint"
 	newHeaders := func() http.Header {
 		h := make(http.Header)
 		h.Set("X-Codex-Routing-Hint", "model=forged")
-		h["x-codex-routing-hint"] = []string{"model=forged-lower"}
+		map[string][]string(h)[rawLowerKey] = []string{"model=forged-lower"}
 		h.Set("Authorization", "Bearer keep")
 		return h
 	}
@@ -428,13 +429,13 @@ func TestSIWCSpecRoutingHintStrippedAndNeverGenerated(t *testing.T) {
 	h := newHeaders()
 	setOpenAICodexRoutingHint(h, account, "gpt-5.4", "priority")
 	require.Empty(t, h.Values("X-Codex-Routing-Hint"))
-	require.Empty(t, h["x-codex-routing-hint"])
+	require.Empty(t, map[string][]string(h)[rawLowerKey])
 	require.Equal(t, "Bearer keep", h.Get("Authorization"))
 
 	h = newHeaders()
 	setOpenAICodexRoutingHintFromBody(h, account, []byte(`{"model":"gpt-5.4","service_tier":"flex"}`))
 	require.Empty(t, h.Values("X-Codex-Routing-Hint"))
-	require.Empty(t, h["x-codex-routing-hint"])
+	require.Empty(t, map[string][]string(h)[rawLowerKey])
 
 	// Control: a Codex OAuth account still receives the gateway-owned hint.
 	codex := &Account{Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: map[string]any{"chatgpt_account_id": "acct"}}

@@ -191,6 +191,14 @@ type BulkUpdateAccountFilters struct {
 	PrivacyMode string `json:"privacy_mode"`
 }
 
+type BulkBindAccountsRequest struct {
+	AccountIDs              []int64                   `json:"account_ids"`
+	Filters                 *BulkUpdateAccountFilters `json:"filters"`
+	GroupIDs                []int64                   `json:"group_ids"`
+	Mode                    string                    `json:"mode" binding:"required"`
+	ConfirmMixedChannelRisk *bool                     `json:"confirm_mixed_channel_risk"`
+}
+
 // CheckMixedChannelRequest represents check mixed channel risk request
 type CheckMixedChannelRequest struct {
 	Platform  string  `json:"platform" binding:"required"`
@@ -201,10 +209,11 @@ type CheckMixedChannelRequest struct {
 // AccountWithConcurrency extends Account with real-time concurrency info
 type AccountWithConcurrency struct {
 	*dto.Account
-	simpleMode         bool                         `json:"-"`
-	CurrentConcurrency int                          `json:"current_concurrency"`
-	SchedulerScore     *AccountSchedulerScore       `json:"scheduler_score,omitempty"`
-	SchedulerScores    []AccountSchedulerGroupScore `json:"scheduler_scores,omitempty"`
+	simpleMode               bool                         `json:"-"`
+	simpleModeGroupIsolation bool                         `json:"-"`
+	CurrentConcurrency       int                          `json:"current_concurrency"`
+	SchedulerScore           *AccountSchedulerScore       `json:"scheduler_score,omitempty"`
+	SchedulerScores          []AccountSchedulerGroupScore `json:"scheduler_scores,omitempty"`
 	// 以下字段仅对 Anthropic OAuth/SetupToken 账号有效，且仅在启用相应功能时返回
 	CurrentWindowCost *float64 `json:"current_window_cost,omitempty"` // 当前窗口费用
 	ActiveSessions    *int     `json:"active_sessions,omitempty"`     // 当前活跃会话数
@@ -228,6 +237,7 @@ type simpleModeGroupReference struct {
 	ID       int64  `json:"id"`
 	Name     string `json:"name"`
 	Platform string `json:"platform"`
+	Kind     string `json:"kind,omitempty"`
 	Status   string `json:"status"`
 }
 
@@ -239,11 +249,15 @@ type simpleModeAccountGroupReference struct {
 	Group     *simpleModeGroupReference `json:"group,omitempty"`
 }
 
-func simpleModeGroupReferenceFromDTO(group *dto.Group) *simpleModeGroupReference {
+func simpleModeGroupReferenceFromDTO(group *dto.AdminGroup, includeKind bool) *simpleModeGroupReference {
 	if group == nil {
 		return nil
 	}
-	return &simpleModeGroupReference{ID: group.ID, Name: group.Name, Platform: group.Platform, Status: group.Status}
+	ref := &simpleModeGroupReference{ID: group.ID, Name: group.Name, Platform: group.Platform, Status: group.Status}
+	if includeKind {
+		ref.Kind = group.Kind
+	}
+	return ref
 }
 
 func simpleModeCompositeGroupIDs(account *dto.Account) map[int64]struct{} {
@@ -303,7 +317,7 @@ func (a AccountWithConcurrency) MarshalJSON() ([]byte, error) {
 		if group != nil && group.Platform == service.PlatformComposite {
 			continue
 		}
-		if ref := simpleModeGroupReferenceFromDTO(group); ref != nil {
+		if ref := simpleModeGroupReferenceFromDTO(group, a.simpleModeGroupIsolation); ref != nil {
 			groups = append(groups, *ref)
 		}
 	}
@@ -317,7 +331,7 @@ func (a AccountWithConcurrency) MarshalJSON() ([]byte, error) {
 		}
 		accountGroups = append(accountGroups, simpleModeAccountGroupReference{
 			AccountID: accountGroup.AccountID, GroupID: accountGroup.GroupID, Priority: accountGroup.Priority,
-			CreatedAt: accountGroup.CreatedAt, Group: simpleModeGroupReferenceFromDTO(accountGroup.Group),
+			CreatedAt: accountGroup.CreatedAt, Group: simpleModeGroupReferenceFromDTO(accountGroup.Group, a.simpleModeGroupIsolation),
 		})
 	}
 	return json.Marshal(struct {
@@ -367,11 +381,16 @@ func (h *AccountHandler) isSimpleMode() bool {
 	return h != nil && h.cfg != nil && h.cfg.RunMode == config.RunModeSimple
 }
 
+func (h *AccountHandler) isSimpleModeGroupIsolation() bool {
+	return h != nil && h.cfg != nil && h.cfg.SimpleModeGroupIsolationEnabled()
+}
+
 func (h *AccountHandler) buildAccountResponseWithRuntime(ctx context.Context, account *service.Account) AccountWithConcurrency {
 	item := AccountWithConcurrency{
-		Account:            h.accountResponseFromService(account),
-		simpleMode:         h.isSimpleMode(),
-		CurrentConcurrency: 0,
+		Account:                  h.accountResponseFromService(account),
+		simpleMode:               h.isSimpleMode(),
+		simpleModeGroupIsolation: h.isSimpleModeGroupIsolation(),
+		CurrentConcurrency:       0,
 	}
 	if account == nil {
 		return item
@@ -661,7 +680,14 @@ func (h *AccountHandler) List(c *gin.Context) {
 	includeSchedulerScore := parseBoolQueryWithDefault(c.Query("include_scheduler_score"), false)
 
 	var groupID int64
-	if groupIDStr := c.Query("group"); groupIDStr != "" {
+	groupIDStr := strings.TrimSpace(c.Query("group"))
+	effectiveGroupStr := strings.TrimSpace(c.Query("effective_group"))
+	purpose := strings.TrimSpace(c.Query("purpose"))
+	if groupIDStr != "" && effectiveGroupStr != "" {
+		response.ErrorFrom(c, infraerrors.BadRequest("INVALID_GROUP_FILTER", "group and effective_group cannot be combined"))
+		return
+	}
+	if groupIDStr != "" {
 		if groupIDStr == accountListGroupUngroupedQueryValue {
 			groupID = service.AccountListGroupUngrouped
 		} else {
@@ -678,7 +704,24 @@ func (h *AccountHandler) List(c *gin.Context) {
 		}
 	}
 
-	accounts, total, err := h.adminService.ListAccounts(c.Request.Context(), page, pageSize, platform, accountType, status, search, groupID, privacyMode, sortBy, sortOrder)
+	var accounts []service.Account
+	var total int64
+	var err error
+	if effectiveGroupStr != "" {
+		effectiveGroupID, parseErr := strconv.ParseInt(effectiveGroupStr, 10, 64)
+		if parseErr != nil || effectiveGroupID <= 0 {
+			response.ErrorFrom(c, infraerrors.BadRequest("INVALID_GROUP_FILTER", "invalid effective_group filter"))
+			return
+		}
+		poolSvc, ok := h.adminService.(service.AdminAccountPoolService)
+		if !ok {
+			response.Error(c, http.StatusServiceUnavailable, "Effective account listing is not available")
+			return
+		}
+		accounts, total, err = poolSvc.ListEffectiveAccounts(c.Request.Context(), page, pageSize, platform, accountType, status, search, effectiveGroupID, privacyMode, purpose, sortBy, sortOrder)
+	} else {
+		accounts, total, err = h.adminService.ListAccounts(c.Request.Context(), page, pageSize, platform, accountType, status, search, groupID, privacyMode, sortBy, sortOrder)
+	}
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -811,11 +854,12 @@ func (h *AccountHandler) List(c *gin.Context) {
 			}
 		}
 		item := AccountWithConcurrency{
-			Account:            accountResponse,
-			simpleMode:         h.isSimpleMode(),
-			CurrentConcurrency: concurrencyCounts[acc.ID],
-			SchedulerScore:     schedulerScores[acc.ID],
-			SchedulerScores:    schedulerGroupScores[acc.ID],
+			Account:                  accountResponse,
+			simpleMode:               h.isSimpleMode(),
+			simpleModeGroupIsolation: h.isSimpleModeGroupIsolation(),
+			CurrentConcurrency:       concurrencyCounts[acc.ID],
+			SchedulerScore:           schedulerScores[acc.ID],
+			SchedulerScores:          schedulerGroupScores[acc.ID],
 		}
 
 		// 添加窗口费用（仅当启用时）
@@ -858,7 +902,7 @@ func (h *AccountHandler) List(c *gin.Context) {
 				CurrentRPM:         item.CurrentRPM,
 			}
 		}
-		etag := buildAccountsListETag(compact, total, page, pageSize, platform, accountType, status, search, true)
+		etag := buildAccountsListETag(compact, total, page, pageSize, platform, accountType, status, search, groupIDStr, effectiveGroupStr, purpose, true)
 		if etag != "" {
 			c.Header("ETag", etag)
 			c.Header("Vary", "If-None-Match")
@@ -871,7 +915,7 @@ func (h *AccountHandler) List(c *gin.Context) {
 		return
 	}
 
-	etag := buildAccountsListETag(result, total, page, pageSize, platform, accountType, status, search, false)
+	etag := buildAccountsListETag(result, total, page, pageSize, platform, accountType, status, search, groupIDStr, effectiveGroupStr, purpose, false)
 	if etag != "" {
 		c.Header("ETag", etag)
 		c.Header("Vary", "If-None-Match")
@@ -888,29 +932,35 @@ func buildAccountsListETag[T any](
 	items []T,
 	total int64,
 	page, pageSize int,
-	platform, accountType, status, search string,
+	platform, accountType, status, search, groupFilter, effectiveGroup, purpose string,
 	lite bool,
 ) string {
 	payload := struct {
-		Total       int64  `json:"total"`
-		Page        int    `json:"page"`
-		PageSize    int    `json:"page_size"`
-		Platform    string `json:"platform"`
-		AccountType string `json:"type"`
-		Status      string `json:"status"`
-		Search      string `json:"search"`
-		Lite        bool   `json:"lite"`
-		Items       []T    `json:"items"`
+		Total          int64  `json:"total"`
+		Page           int    `json:"page"`
+		PageSize       int    `json:"page_size"`
+		Platform       string `json:"platform"`
+		AccountType    string `json:"type"`
+		Status         string `json:"status"`
+		Search         string `json:"search"`
+		Group          string `json:"group,omitempty"`
+		EffectiveGroup string `json:"effective_group,omitempty"`
+		Purpose        string `json:"purpose,omitempty"`
+		Lite           bool   `json:"lite"`
+		Items          []T    `json:"items"`
 	}{
-		Total:       total,
-		Page:        page,
-		PageSize:    pageSize,
-		Platform:    platform,
-		AccountType: accountType,
-		Status:      status,
-		Search:      search,
-		Lite:        lite,
-		Items:       items,
+		Total:          total,
+		Page:           page,
+		PageSize:       pageSize,
+		Platform:       platform,
+		AccountType:    accountType,
+		Status:         status,
+		Search:         search,
+		Group:          groupFilter,
+		EffectiveGroup: effectiveGroup,
+		Purpose:        purpose,
+		Lite:           lite,
+		Items:          items,
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
@@ -2458,6 +2508,52 @@ func (h *AccountHandler) BulkUpdate(c *gin.Context) {
 		return
 	}
 
+	response.Success(c, result)
+}
+
+// BulkBind handles bulk append/remove/replace group bindings across accounts.
+// POST /api/v1/admin/accounts/bulk-bind
+func (h *AccountHandler) BulkBind(c *gin.Context) {
+	var req BulkBindAccountsRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid request: "+err.Error())
+		return
+	}
+	if len(req.AccountIDs) == 0 && req.Filters == nil {
+		response.BadRequest(c, "account_ids or filters is required")
+		return
+	}
+	poolSvc, ok := h.adminService.(service.AdminAccountPoolService)
+	if !ok {
+		response.Error(c, http.StatusServiceUnavailable, "Bulk account group bind service is not available")
+		return
+	}
+	skipCheck := req.ConfirmMixedChannelRisk != nil && *req.ConfirmMixedChannelRisk
+	result, err := poolSvc.BulkBindAccountGroups(c.Request.Context(), &service.BulkBindAccountsInput{
+		AccountIDs:            req.AccountIDs,
+		Filters:               toServiceBulkUpdateAccountFilters(req.Filters),
+		GroupIDs:              req.GroupIDs,
+		Mode:                  req.Mode,
+		SkipMixedChannelCheck: skipCheck,
+	})
+	if err != nil {
+		var mixedErr *service.MixedChannelError
+		if errors.As(err, &mixedErr) {
+			c.JSON(http.StatusConflict, gin.H{
+				"error":   "mixed_channel_warning",
+				"message": mixedErr.Error(),
+				"details": gin.H{
+					"group_id":         mixedErr.GroupID,
+					"group_name":       mixedErr.GroupName,
+					"current_platform": mixedErr.CurrentPlatform,
+					"other_platform":   mixedErr.OtherPlatform,
+				},
+			})
+			return
+		}
+		response.ErrorFrom(c, err)
+		return
+	}
 	response.Success(c, result)
 }
 

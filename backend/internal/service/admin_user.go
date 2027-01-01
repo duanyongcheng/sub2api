@@ -117,7 +117,34 @@ func normalizeUserRole(role, fallback string) (string, error) {
 	return role, nil
 }
 
+func (s *adminServiceImpl) validateUserBindableGroupIDs(ctx context.Context, groupIDs []int64) error {
+	if len(groupIDs) == 0 || s == nil || s.groupRepo == nil {
+		return nil
+	}
+	seen := make(map[int64]struct{}, len(groupIDs))
+	for _, gid := range groupIDs {
+		if gid <= 0 {
+			continue
+		}
+		if _, ok := seen[gid]; ok {
+			continue
+		}
+		seen[gid] = struct{}{}
+		g, err := s.groupRepo.GetByIDLite(ctx, gid)
+		if err != nil {
+			return err
+		}
+		if g != nil && g.IsPool() {
+			return ErrPoolGroupNotBindable
+		}
+	}
+	return nil
+}
+
 func (s *adminServiceImpl) CreateUser(ctx context.Context, input *CreateUserInput) (*User, error) {
+	if err := s.validateUserBindableGroupIDs(ctx, input.AllowedGroups); err != nil {
+		return nil, err
+	}
 	balance := 0.0
 	if input.Balance != nil {
 		balance = *input.Balance
@@ -210,12 +237,24 @@ func (s *adminServiceImpl) assignDefaultSubscriptions(ctx context.Context, userI
 }
 
 func (s *adminServiceImpl) UpdateUser(ctx context.Context, id int64, input *UpdateUserInput) (*User, error) {
-	// 校验用户专属分组倍率：必须 > 0（nil 合法，表示清除专属倍率）
+	// 校验用户专属分组倍率：必须 > 0（nil 合法，表示清除专属倍率），且不能绑定号池分组
 	if input.GroupRates != nil {
+		rateGroupIDs := make([]int64, 0, len(input.GroupRates))
 		for groupID, rate := range input.GroupRates {
 			if rate != nil && *rate <= 0 {
 				return nil, fmt.Errorf("rate_multiplier must be > 0 (group_id=%d)", groupID)
 			}
+			if rate != nil {
+				rateGroupIDs = append(rateGroupIDs, groupID)
+			}
+		}
+		if err := s.validateUserBindableGroupIDs(ctx, rateGroupIDs); err != nil {
+			return nil, err
+		}
+	}
+	if input.AllowedGroups != nil {
+		if err := s.validateUserBindableGroupIDs(ctx, *input.AllowedGroups); err != nil {
+			return nil, err
 		}
 	}
 
@@ -1281,6 +1320,9 @@ func (s *adminServiceImpl) GenerateRedeemCodes(ctx context.Context, input *Gener
 		group, err := s.groupRepo.GetByID(ctx, *input.GroupID)
 		if err != nil {
 			return nil, fmt.Errorf("group not found: %w", err)
+		}
+		if group.IsPool() {
+			return nil, ErrPoolGroupNotBindable
 		}
 		if !group.IsSubscriptionType() {
 			return nil, errors.New("group must be subscription type")

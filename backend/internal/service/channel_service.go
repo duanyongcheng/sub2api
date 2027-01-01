@@ -344,8 +344,11 @@ func populateChannelCache(channels []Channel, groupPlatforms map[int64]string) *
 		ch := &channels[i]
 		cache.byID[ch.ID] = ch
 		for _, gid := range ch.GroupIDs {
+			platform, ok := groupPlatforms[gid]
+			if !ok {
+				continue
+			}
 			cache.channelByGroupID[gid] = ch
-			platform := groupPlatforms[gid]
 			expandPricingToCache(cache, ch, gid, platform)
 			expandMappingToCache(cache, ch, gid, platform)
 		}
@@ -900,6 +903,9 @@ func (s *ChannelService) Create(ctx context.Context, input *CreateChannelInput) 
 		return nil, ErrChannelExists
 	}
 
+	if err := s.validateChannelUserGroups(ctx, input.GroupIDs, input.AccountStatsPricingRules); err != nil {
+		return nil, err
+	}
 	if err := s.checkGroupConflicts(ctx, 0, input.GroupIDs); err != nil {
 		return nil, err
 	}
@@ -959,6 +965,9 @@ func (s *ChannelService) Update(ctx context.Context, id int64, input *UpdateChan
 	}
 
 	if err := s.applyUpdateInput(ctx, channel, input); err != nil {
+		return nil, err
+	}
+	if err := s.validateChannelUserGroups(ctx, channel.GroupIDs, channel.AccountStatsPricingRules); err != nil {
 		return nil, err
 	}
 
@@ -1096,6 +1105,43 @@ func withWebSearchEmulationKey(incoming, value map[string]any) map[string]any {
 	}
 	out[featureKeyWebSearchEmulation] = copied
 	return out
+}
+
+func (s *ChannelService) validateChannelUserGroups(ctx context.Context, groupIDs []int64, rules []AccountStatsPricingRule) error {
+	if s == nil || s.groupRepo == nil {
+		return nil
+	}
+	seen := make(map[int64]struct{}, len(groupIDs))
+	checkID := func(gid int64) error {
+		if gid <= 0 {
+			return nil
+		}
+		if _, ok := seen[gid]; ok {
+			return nil
+		}
+		seen[gid] = struct{}{}
+		g, err := s.groupRepo.GetByIDLite(ctx, gid)
+		if err != nil {
+			return err
+		}
+		if g != nil && g.IsPool() {
+			return ErrPoolGroupNotBindable
+		}
+		return nil
+	}
+	for _, gid := range groupIDs {
+		if err := checkID(gid); err != nil {
+			return err
+		}
+	}
+	for i := range rules {
+		for _, gid := range rules[i].GroupIDs {
+			if err := checkID(gid); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (s *ChannelService) checkGroupConflicts(ctx context.Context, channelID int64, groupIDs []int64) error {

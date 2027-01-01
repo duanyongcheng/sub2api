@@ -49,6 +49,146 @@ func (s *adminServiceImpl) ListGroups(ctx context.Context, page, pageSize int, p
 	return groups, result.Total, nil
 }
 
+func normalizeGroupKindQueryFilter(kind string, defaultUser bool) (string, error) {
+	trimmed := strings.TrimSpace(kind)
+	switch trimmed {
+	case "":
+		if defaultUser {
+			return GroupKindUser, nil
+		}
+		return "", nil
+	case "all":
+		return "all", nil
+	case GroupKindUser:
+		return GroupKindUser, nil
+	case GroupKindPool:
+		return GroupKindPool, nil
+	default:
+		return "", ErrInvalidGroupKind
+	}
+}
+
+func (s *adminServiceImpl) ListGroupsWithKind(ctx context.Context, page, pageSize int, platform, status, search, kind string, isExclusive *bool, sortBy, sortOrder string) ([]Group, int64, error) {
+	normalizedKind, err := normalizeGroupKindQueryFilter(kind, false)
+	if err != nil {
+		return nil, 0, err
+	}
+	sharedSimple := s.cfg != nil && s.cfg.UsesSharedSimpleModePool()
+	if sharedSimple {
+		if normalizedKind == GroupKindPool {
+			return []Group{}, 0, nil
+		}
+		normalizedKind = GroupKindUser
+	}
+	params := pagination.PaginationParams{Page: page, PageSize: pageSize, SortBy: sortBy, SortOrder: sortOrder}
+	if kindRepo, ok := s.groupRepo.(GroupKindQueryRepository); ok {
+		excludeComposite := s.cfg != nil && s.cfg.RunMode == config.RunModeSimple
+		groups, result, listErr := kindRepo.ListWithKindFilters(ctx, params, platform, status, search, normalizedKind, isExclusive, excludeComposite)
+		if listErr != nil {
+			return nil, 0, listErr
+		}
+		return groups, result.Total, nil
+	}
+	groups, total, err := s.ListGroups(ctx, page, pageSize, platform, status, search, isExclusive, sortBy, sortOrder)
+	if err != nil || normalizedKind == "" || normalizedKind == "all" {
+		return groups, total, err
+	}
+	filtered := make([]Group, 0, len(groups))
+	for i := range groups {
+		if groups[i].EffectiveKind() == normalizedKind {
+			filtered = append(filtered, groups[i])
+		}
+	}
+	return filtered, int64(len(filtered)), nil
+}
+
+func (s *adminServiceImpl) GetAllGroupsByKind(ctx context.Context, platform, kind string, includeInactive bool) ([]Group, error) {
+	normalizedKind, err := normalizeGroupKindQueryFilter(kind, true)
+	if err != nil {
+		return nil, err
+	}
+	if s.cfg != nil && s.cfg.UsesSharedSimpleModePool() {
+		if normalizedKind == GroupKindPool {
+			return []Group{}, nil
+		}
+		normalizedKind = GroupKindUser
+	}
+	if kindRepo, ok := s.groupRepo.(GroupKindQueryRepository); ok {
+		groups, listErr := kindRepo.ListAllByKind(ctx, platform, normalizedKind, includeInactive)
+		if listErr != nil {
+			return nil, listErr
+		}
+		if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
+			filtered := make([]Group, 0, len(groups))
+			for i := range groups {
+				if IsGroupBindableInSimpleMode(&groups[i]) {
+					filtered = append(filtered, groups[i])
+				}
+			}
+			return filtered, nil
+		}
+		return groups, nil
+	}
+	var groups []Group
+	if includeInactive {
+		groups, err = s.GetAllGroupsIncludingInactive(ctx)
+	} else if platform != "" {
+		groups, err = s.GetAllGroupsByPlatform(ctx, platform)
+	} else {
+		groups, err = s.GetAllGroups(ctx)
+	}
+	if err != nil {
+		return nil, err
+	}
+	filtered := make([]Group, 0, len(groups))
+	for i := range groups {
+		if platform != "" && groups[i].Platform != platform {
+			continue
+		}
+		if normalizedKind != "all" && groups[i].EffectiveKind() != normalizedKind {
+			continue
+		}
+		filtered = append(filtered, groups[i])
+	}
+	return filtered, nil
+}
+
+func (s *adminServiceImpl) GetGroupPoolRefs(ctx context.Context, userGroupID int64) (*GroupPoolRefsView, error) {
+	if s.cfg != nil && s.cfg.UsesSharedSimpleModePool() {
+		return nil, ErrPoolUnsupportedInSharedMode
+	}
+	if s.groupRepo == nil {
+		return nil, errors.New("group repository is not configured")
+	}
+	poolRepo, ok := s.groupRepo.(GroupPoolRefRepository)
+	if !ok {
+		return nil, errors.New("group repository does not support pool references")
+	}
+	return poolRepo.GetPoolRefsView(ctx, userGroupID)
+}
+
+func (s *adminServiceImpl) UpdateGroupPoolRefs(ctx context.Context, userGroupID int64, refs []GroupPoolRefInput) (*GroupPoolRefsView, error) {
+	if s.cfg != nil && s.cfg.UsesSharedSimpleModePool() {
+		return nil, ErrPoolUnsupportedInSharedMode
+	}
+	if s.groupRepo == nil {
+		return nil, errors.New("group repository is not configured")
+	}
+	poolRepo, ok := s.groupRepo.(GroupPoolRefRepository)
+	if !ok {
+		return nil, errors.New("group repository does not support pool references")
+	}
+	view, err := poolRepo.ReplacePoolRefs(ctx, userGroupID, refs)
+	if err != nil {
+		return nil, err
+	}
+	if s.authCacheInvalidator != nil {
+		s.authCacheInvalidator.InvalidateAuthCacheByGroupID(ctx, userGroupID)
+	}
+	s.invalidateGroupRelatedCaches(ctx, userGroupID)
+	return view, nil
+}
+
 func (s *adminServiceImpl) GetAllGroups(ctx context.Context) ([]Group, error) {
 	return s.groupRepo.ListActive(ctx)
 }
@@ -58,10 +198,22 @@ func (s *adminServiceImpl) GetAllGroupsByPlatform(ctx context.Context, platform 
 }
 
 func (s *adminServiceImpl) GetAllGroupsIncludingInactive(ctx context.Context) ([]Group, error) {
+	if kindRepo, ok := s.groupRepo.(GroupKindQueryRepository); ok {
+		return kindRepo.ListAllByKind(ctx, "", GroupKindUser, true)
+	}
 	// ListWithFilters with empty status = no status filter, so active + disabled groups are returned.
 	// PageSize 10000 is intentionally large; group count is O(dozens) in practice.
 	groups, _, err := s.groupRepo.ListWithFilters(ctx, pagination.PaginationParams{Page: 1, PageSize: 10000}, "", "", "", nil)
-	return groups, err
+	if err != nil {
+		return nil, err
+	}
+	filtered := make([]Group, 0, len(groups))
+	for i := range groups {
+		if groups[i].IsUserGroup() {
+			filtered = append(filtered, groups[i])
+		}
+	}
+	return filtered, nil
 }
 
 func (s *adminServiceImpl) GetGroup(ctx context.Context, id int64) (*Group, error) {
@@ -78,6 +230,9 @@ func (s *adminServiceImpl) GetGroup(ctx context.Context, id int64) (*Group, erro
 func (s *adminServiceImpl) validateSimpleModeGroupAccess(group *Group) error {
 	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple && !IsGroupBindableInSimpleMode(group) {
 		return infraerrors.BadRequest("SIMPLE_MODE_GROUP_NOT_BINDABLE", "composite groups are not supported in simple mode")
+	}
+	if group != nil && group.IsPool() && s.cfg != nil && s.cfg.UsesSharedSimpleModePool() {
+		return ErrPoolUnsupportedInSharedMode
 	}
 	return nil
 }
@@ -234,6 +389,9 @@ func (s *adminServiceImpl) requireCompositeGroup(ctx context.Context, groupID in
 	if err != nil {
 		return err
 	}
+	if group != nil && group.IsPool() {
+		return ErrPoolGroupNotBindable
+	}
 	if group.Platform != PlatformComposite {
 		return fmt.Errorf("group %d is not a composite group", groupID)
 	}
@@ -381,20 +539,211 @@ func normalizeCreateGroupInputForSimpleMode(input *CreateGroupInput) {
 	if input == nil {
 		return
 	}
+	if NormalizeGroupKind(input.Kind) == GroupKindPool {
+		*input = CreateGroupInput{
+			Name:                     input.Name,
+			Description:              input.Description,
+			I18n:                     input.I18n,
+			Platform:                 input.Platform,
+			Kind:                     GroupKindPool,
+			RateMultiplier:           1,
+			SubscriptionType:         SubscriptionTypeStandard,
+			CopyAccountsFromGroupIDs: input.CopyAccountsFromGroupIDs,
+		}
+		return
+	}
 	*input = CreateGroupInput{
-		Name: input.Name, Description: input.Description, I18n: input.I18n, Platform: input.Platform,
+		Name: input.Name, Description: input.Description, I18n: input.I18n, Platform: input.Platform, Kind: input.Kind,
 		RateMultiplier: 1, SubscriptionType: SubscriptionTypeStandard,
 	}
 }
 
-func normalizeUpdateGroupInputForSimpleMode(input *UpdateGroupInput) {
+func normalizeUpdateGroupInputForSimpleMode(input *UpdateGroupInput, existing *Group, groupIsolation bool) {
 	if input == nil {
 		return
 	}
-	*input = UpdateGroupInput{Name: input.Name, Description: input.Description, I18n: input.I18n}
+	if existing != nil && existing.IsPool() && groupIsolation {
+		*input = UpdateGroupInput{
+			Name:                     input.Name,
+			Description:              input.Description,
+			I18n:                     input.I18n,
+			Kind:                     input.Kind,
+			Platform:                 input.Platform,
+			Status:                   input.Status,
+			CopyAccountsFromGroupIDs: input.CopyAccountsFromGroupIDs,
+		}
+		return
+	}
+	*input = UpdateGroupInput{Name: input.Name, Description: input.Description, I18n: input.I18n, Kind: input.Kind}
+}
+
+func hasPoolForbiddenCreateStrategyFields(input *CreateGroupInput) bool {
+	if input == nil {
+		return false
+	}
+	if input.IsExclusive ||
+		(input.SubscriptionType != "" && input.SubscriptionType != SubscriptionTypeStandard) ||
+		(input.RateMultiplier != 0 && input.RateMultiplier != 1) ||
+		input.DailyLimitUSD != nil || input.WeeklyLimitUSD != nil || input.MonthlyLimitUSD != nil ||
+		input.LongContextPricingEnabled || len(input.ModelPricing) > 0 ||
+		input.AllowImageGeneration || input.AllowBatchImageGeneration || input.ImageCountBilling ||
+		input.ImageRateIndependent || input.ImageRateMultiplier != nil ||
+		input.BatchImageDiscountMultiplier != nil || input.BatchImageHoldMultiplier != nil ||
+		input.VideoRateIndependent || input.VideoRateMultiplier != nil ||
+		input.PeakRateEnabled || strings.TrimSpace(input.PeakStart) != "" || strings.TrimSpace(input.PeakEnd) != "" || input.PeakRateMultiplier != nil ||
+		input.ProfitControlEnabled || input.ProfitMinMargin != nil || input.ProfitSafetyBuffer != nil ||
+		input.ImagePrice1K != nil || input.ImagePrice2K != nil || input.ImagePrice4K != nil ||
+		input.VideoPrice480P != nil || input.VideoPrice720P != nil || input.VideoPrice1080P != nil || len(input.VideoModelPrices) > 0 ||
+		input.WebSearchPricePerCall != nil || input.SearchPricePer1k != nil ||
+		input.AudioRealtimePricePerMin != nil || input.AudioTTSPricePerMillionChars != nil || input.AudioSTTPricePerHour != nil ||
+		input.ClaudeCodeOnly || input.FallbackGroupID != nil || input.FallbackGroupIDOnInvalidRequest != nil ||
+		input.ModelRoutingEnabled || len(input.ModelRouting) > 0 || len(input.SupportedModelScopes) > 0 ||
+		input.AllowMessagesDispatch || input.AllowLive || input.ForceOpenAIFast || input.ForceOpenAIUltrafast || input.FreeOpenAIFast ||
+		input.RequireOAuthOnly || input.RequirePrivacySet || strings.TrimSpace(input.DefaultMappedModel) != "" ||
+		input.ModelAllowlist.Enabled || len(input.ModelAllowlist.Models) > 0 ||
+		input.CodexModelsManifestConfig.Enabled || len(input.CodexModelsManifestConfig.AccountIDs) > 0 ||
+		input.RPMLimit > 0 || strings.TrimSpace(input.MaxReasoningEffort) != "" || len(input.ReasoningEffortMappings) > 0 {
+		return true
+	}
+	return false
+}
+
+func hasPoolForbiddenUpdateStrategyFields(input *UpdateGroupInput) bool {
+	if input == nil {
+		return false
+	}
+	if input.RateMultiplier != nil || input.IsExclusive != nil || input.SubscriptionType != "" ||
+		input.DailyLimitUSD != nil || input.WeeklyLimitUSD != nil || input.MonthlyLimitUSD != nil ||
+		input.LongContextPricingEnabled != nil || input.ModelPricing != nil ||
+		input.AllowImageGeneration != nil || input.AllowBatchImageGeneration != nil || input.ImageCountBilling != nil ||
+		input.ImageRateIndependent != nil || input.ImageRateMultiplier != nil ||
+		input.BatchImageDiscountMultiplier != nil || input.BatchImageHoldMultiplier != nil ||
+		input.VideoRateIndependent != nil || input.VideoRateMultiplier != nil ||
+		input.PeakRateEnabled != nil || input.PeakStart != nil || input.PeakEnd != nil || input.PeakRateMultiplier != nil ||
+		input.ProfitControlEnabled != nil || input.ProfitMinMargin != nil || input.ProfitSafetyBuffer != nil ||
+		input.ImagePrice1K != nil || input.ImagePrice2K != nil || input.ImagePrice4K != nil ||
+		input.VideoPrice480P != nil || input.VideoPrice720P != nil || input.VideoPrice1080P != nil || input.VideoModelPrices != nil ||
+		input.WebSearchPricePerCall != nil || input.SearchPricePer1k != nil ||
+		input.AudioRealtimePricePerMin != nil || input.AudioTTSPricePerMillionChars != nil || input.AudioSTTPricePerHour != nil ||
+		input.ClaudeCodeOnly != nil || input.FallbackGroupID != nil || input.FallbackGroupIDOnInvalidRequest != nil ||
+		input.ModelRouting != nil || input.ModelRoutingEnabled != nil || input.MCPXMLInject != nil || input.SupportedModelScopes != nil ||
+		input.AllowMessagesDispatch != nil || input.AllowLive != nil || input.ForceOpenAIFast != nil || input.ForceOpenAIUltrafast != nil || input.FreeOpenAIFast != nil ||
+		input.RequireOAuthOnly != nil || input.RequirePrivacySet != nil || input.DefaultMappedModel != nil || input.MessagesDispatchModelConfig != nil ||
+		input.ModelAllowlist != nil || input.CodexModelsManifestConfig != nil ||
+		input.RPMLimit != nil || input.MaxReasoningEffort != nil || input.MaxReasoningEffortOverLimit != nil || input.ReasoningEffortMappings != nil {
+		return true
+	}
+	return false
+}
+
+func (s *adminServiceImpl) replaceGroupDirectAccounts(ctx context.Context, groupID int64, accountIDs []int64) error {
+	if replacer, ok := s.groupRepo.(GroupAccountReplaceRepository); ok {
+		if err := replacer.ReplaceGroupAccounts(ctx, groupID, accountIDs); err != nil {
+			return fmt.Errorf("failed to replace group accounts: %w", err)
+		}
+		return nil
+	}
+	if _, err := s.groupRepo.DeleteAccountGroupsByGroupID(ctx, groupID); err != nil {
+		return fmt.Errorf("failed to clear existing account bindings: %w", err)
+	}
+	if len(accountIDs) > 0 {
+		if err := s.groupRepo.BindAccountsToGroup(ctx, groupID, accountIDs); err != nil {
+			return fmt.Errorf("failed to bind accounts to group: %w", err)
+		}
+	}
+	return nil
+}
+
+func (s *adminServiceImpl) resolveDirectAccountIDsToCopy(ctx context.Context, currentGroupID int64, targetPlatform string, sourceGroupIDs []int64) ([]int64, error) {
+	seen := make(map[int64]struct{}, len(sourceGroupIDs))
+	uniqueSourceGroupIDs := make([]int64, 0, len(sourceGroupIDs))
+	for _, srcGroupID := range sourceGroupIDs {
+		if currentGroupID > 0 && srcGroupID == currentGroupID {
+			return nil, fmt.Errorf("cannot copy accounts from self")
+		}
+		if _, exists := seen[srcGroupID]; !exists {
+			seen[srcGroupID] = struct{}{}
+			uniqueSourceGroupIDs = append(uniqueSourceGroupIDs, srcGroupID)
+		}
+	}
+	for _, srcGroupID := range uniqueSourceGroupIDs {
+		srcGroup, err := s.groupRepo.GetByIDLite(ctx, srcGroupID)
+		if err != nil {
+			return nil, fmt.Errorf("source group %d not found: %w", srcGroupID, err)
+		}
+		if !canCopyAccountsFromGroupPlatform(targetPlatform, srcGroup.Platform) {
+			return nil, fmt.Errorf("source group %d platform mismatch: expected %s, got %s", srcGroupID, targetPlatform, srcGroup.Platform)
+		}
+	}
+	accountIDsToCopy, err := s.groupRepo.GetAccountIDsByGroupIDs(ctx, uniqueSourceGroupIDs)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get accounts from source groups: %w", err)
+	}
+	if len(accountIDsToCopy) == 0 {
+		return nil, ErrDirectAccountSourceEmpty
+	}
+	return accountIDsToCopy, nil
 }
 
 func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupInput) (*Group, error) {
+	kind, err := ValidateGroupKind(input.Kind)
+	if err != nil {
+		return nil, err
+	}
+	if kind == GroupKindPool {
+		if s.cfg != nil && s.cfg.UsesSharedSimpleModePool() {
+			return nil, ErrPoolUnsupportedInSharedMode
+		}
+		rawPlatform := strings.TrimSpace(input.Platform)
+		if rawPlatform != "" && NormalizeGroupPlatform(rawPlatform) != PlatformOpenAI {
+			return nil, ErrPoolPlatformMismatch
+		}
+		if hasPoolForbiddenCreateStrategyFields(input) {
+			return nil, infraerrors.BadRequest("POOL_STRATEGY_FIELDS_FORBIDDEN", "account pool groups do not accept selling, pricing, routing, or access strategy fields")
+		}
+		if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
+			normalizeCreateGroupInputForSimpleMode(input)
+		}
+		i18n, i18nErr := normalizeGroupI18n(input.I18n)
+		if i18nErr != nil {
+			return nil, i18nErr
+		}
+		var accountIDsToCopy []int64
+		if len(input.CopyAccountsFromGroupIDs) > 0 {
+			accountIDsToCopy, err = s.resolveDirectAccountIDsToCopy(ctx, 0, PlatformOpenAI, input.CopyAccountsFromGroupIDs)
+			if err != nil {
+				return nil, err
+			}
+		}
+		poolGroup := &Group{
+			Name:                         input.Name,
+			Description:                  input.Description,
+			I18n:                         i18n,
+			Platform:                     PlatformOpenAI,
+			Kind:                         GroupKindPool,
+			RateMultiplier:               1.0,
+			Status:                       StatusActive,
+			SubscriptionType:             SubscriptionTypeStandard,
+			ImageRateMultiplier:          1.0,
+			BatchImageDiscountMultiplier: defaultBatchImageDiscountMultiplier,
+			BatchImageHoldMultiplier:     defaultBatchImageHoldMultiplier,
+			VideoRateMultiplier:          1.0,
+			PeakRateMultiplier:           1.0,
+		}
+		if err := s.groupRepo.Create(ctx, poolGroup); err != nil {
+			return nil, err
+		}
+		if len(accountIDsToCopy) > 0 {
+			if err := s.groupRepo.BindAccountsToGroup(ctx, poolGroup.ID, accountIDsToCopy); err != nil {
+				return nil, fmt.Errorf("failed to bind accounts to new group: %w", err)
+			}
+			poolGroup.DirectAccountCount = int64(len(accountIDsToCopy))
+			poolGroup.AccountCount = int64(len(accountIDsToCopy))
+		}
+		s.invalidateGroupRelatedCaches(ctx, poolGroup.ID)
+		return poolGroup, nil
+	}
+
 	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple && NormalizeGroupPlatform(input.Platform) == PlatformComposite {
 		return nil, infraerrors.BadRequest("SIMPLE_MODE_GROUP_NOT_BINDABLE", "composite groups are not supported in simple mode")
 	}
@@ -543,32 +892,9 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 	// 如果指定了复制账号的源分组，先获取账号 ID 列表
 	var accountIDsToCopy []int64
 	if len(input.CopyAccountsFromGroupIDs) > 0 {
-		// 去重源分组 IDs
-		seen := make(map[int64]struct{})
-		uniqueSourceGroupIDs := make([]int64, 0, len(input.CopyAccountsFromGroupIDs))
-		for _, srcGroupID := range input.CopyAccountsFromGroupIDs {
-			if _, exists := seen[srcGroupID]; !exists {
-				seen[srcGroupID] = struct{}{}
-				uniqueSourceGroupIDs = append(uniqueSourceGroupIDs, srcGroupID)
-			}
-		}
-
-		// 校验源分组的平台是否与新分组一致
-		for _, srcGroupID := range uniqueSourceGroupIDs {
-			srcGroup, err := s.groupRepo.GetByIDLite(ctx, srcGroupID)
-			if err != nil {
-				return nil, fmt.Errorf("source group %d not found: %w", srcGroupID, err)
-			}
-			if !canCopyAccountsFromGroupPlatform(platform, srcGroup.Platform) {
-				return nil, fmt.Errorf("source group %d platform mismatch: expected %s, got %s", srcGroupID, platform, srcGroup.Platform)
-			}
-		}
-
-		// 获取所有源分组的账号（去重）
-		var err error
-		accountIDsToCopy, err = s.groupRepo.GetAccountIDsByGroupIDs(ctx, uniqueSourceGroupIDs)
+		accountIDsToCopy, err = s.resolveDirectAccountIDsToCopy(ctx, 0, platform, input.CopyAccountsFromGroupIDs)
 		if err != nil {
-			return nil, fmt.Errorf("failed to get accounts from source groups: %w", err)
+			return nil, err
 		}
 	}
 
@@ -583,6 +909,7 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		Description:                     input.Description,
 		I18n:                            i18n,
 		Platform:                        platform,
+		Kind:                            GroupKindUser,
 		RateMultiplier:                  input.RateMultiplier,
 		IsExclusive:                     input.IsExclusive,
 		Status:                          StatusActive,
@@ -680,6 +1007,7 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		if err := s.groupRepo.BindAccountsToGroup(ctx, group.ID, accountIDsToCopy); err != nil {
 			return nil, fmt.Errorf("failed to bind accounts to new group: %w", err)
 		}
+		group.DirectAccountCount = int64(len(accountIDsToCopy))
 		group.AccountCount = int64(len(accountIDsToCopy))
 	}
 
@@ -727,6 +1055,9 @@ func (s *adminServiceImpl) validateFallbackGroup(ctx context.Context, currentGro
 		if err != nil {
 			return fmt.Errorf("fallback group not found: %w", err)
 		}
+		if fallbackGroup != nil && fallbackGroup.IsPool() {
+			return ErrPoolGroupNotBindable
+		}
 
 		// 降级分组不能启用 claude_code_only，否则会造成死循环
 		if nextID == fallbackGroupID && fallbackGroup.ClaudeCodeOnly {
@@ -759,6 +1090,9 @@ func (s *adminServiceImpl) validateFallbackGroupOnInvalidRequest(ctx context.Con
 	if err != nil {
 		return fmt.Errorf("fallback group not found: %w", err)
 	}
+	if fallbackGroup != nil && fallbackGroup.IsPool() {
+		return ErrPoolGroupNotBindable
+	}
 	if fallbackGroup.Platform != PlatformAnthropic {
 		return fmt.Errorf("fallback group must be anthropic platform")
 	}
@@ -779,11 +1113,67 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 	if err := s.validateSimpleModeGroupAccess(group); err != nil {
 		return nil, err
 	}
+	if strings.TrimSpace(input.Kind) != "" {
+		requestedKind, kindErr := ValidateGroupKind(input.Kind)
+		if kindErr != nil {
+			return nil, kindErr
+		}
+		if requestedKind != group.EffectiveKind() {
+			return nil, infraerrors.BadRequest("GROUP_KIND_IMMUTABLE", "group kind cannot be changed after creation")
+		}
+	}
+	if group.IsPool() {
+		if input.Platform != "" && NormalizeGroupPlatform(input.Platform) != PlatformOpenAI {
+			return nil, ErrPoolPlatformMismatch
+		}
+		if hasPoolForbiddenUpdateStrategyFields(input) {
+			return nil, infraerrors.BadRequest("POOL_STRATEGY_FIELDS_FORBIDDEN", "account pool groups only support name, description, status, sort_order, and account bindings")
+		}
+		if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
+			normalizeUpdateGroupInputForSimpleMode(input, group, s.cfg.SimpleModeGroupIsolationEnabled())
+		}
+		var accountIDsToCopy []int64
+		if len(input.CopyAccountsFromGroupIDs) > 0 {
+			accountIDsToCopy, err = s.resolveDirectAccountIDsToCopy(ctx, id, PlatformOpenAI, input.CopyAccountsFromGroupIDs)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if input.Name != "" {
+			group.Name = input.Name
+		}
+		if input.Description != nil {
+			group.Description = *input.Description
+		}
+		if input.I18n != nil {
+			i18n, i18nErr := normalizeGroupI18n(*input.I18n)
+			if i18nErr != nil {
+				return nil, i18nErr
+			}
+			group.I18n = i18n
+		}
+		if input.Status != "" {
+			group.Status = input.Status
+		}
+		group.Kind = GroupKindPool
+		group.Platform = PlatformOpenAI
+		if err := s.groupRepo.Update(ctx, group); err != nil {
+			return nil, err
+		}
+		if len(accountIDsToCopy) > 0 {
+			if err := s.replaceGroupDirectAccounts(ctx, id, accountIDsToCopy); err != nil {
+				return nil, err
+			}
+		}
+		s.invalidateGroupRelatedCaches(ctx, id)
+		return group, nil
+	}
+
 	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple && input.Platform == PlatformComposite {
 		return nil, infraerrors.BadRequest("SIMPLE_MODE_GROUP_NOT_BINDABLE", "composite groups are not supported in simple mode")
 	}
 	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
-		normalizeUpdateGroupInputForSimpleMode(input)
+		normalizeUpdateGroupInputForSimpleMode(input, group, s.cfg.SimpleModeGroupIsolationEnabled())
 	}
 
 	// 渠道缓存里存了 groupID → platform 的映射，改了平台要让它失效（见函数末尾）
@@ -1091,6 +1481,46 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 		}
 	}
 
+	if group.Platform == PlatformOpenAI && len(group.ModelRouting) > 0 && s.accountRepo != nil {
+		if effRepo, ok := s.accountRepo.(AccountEffectiveGroupRepository); ok {
+			effAccounts, _, effErr := effRepo.ListEffectiveWithFilters(ctx, pagination.PaginationParams{Page: 1, PageSize: 10000}, PlatformOpenAI, "", "", "", id, "")
+			if effErr != nil {
+				return nil, fmt.Errorf("resolve effective accounts for model routing: %w", effErr)
+			}
+			allowedIDs := make(map[int64]struct{}, len(effAccounts))
+			for i := range effAccounts {
+				allowedIDs[effAccounts[i].ID] = struct{}{}
+			}
+			cleanedRouting := make(map[string][]int64, len(group.ModelRouting))
+			for pattern, routedIDs := range group.ModelRouting {
+				seenRouted := make(map[int64]struct{}, len(routedIDs))
+				filteredRouted := make([]int64, 0, len(routedIDs))
+				for _, aid := range routedIDs {
+					if _, valid := allowedIDs[aid]; !valid {
+						continue
+					}
+					if _, dup := seenRouted[aid]; dup {
+						continue
+					}
+					seenRouted[aid] = struct{}{}
+					filteredRouted = append(filteredRouted, aid)
+				}
+				if len(filteredRouted) > 0 {
+					cleanedRouting[pattern] = filteredRouted
+				}
+			}
+			group.ModelRouting = cleanedRouting
+		}
+	}
+
+	var accountIDsToCopy []int64
+	if len(input.CopyAccountsFromGroupIDs) > 0 {
+		accountIDsToCopy, err = s.resolveDirectAccountIDsToCopy(ctx, id, group.Platform, input.CopyAccountsFromGroupIDs)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	if err := s.groupRepo.Update(ctx, group); err != nil {
 		return nil, err
 	}
@@ -1106,46 +1536,8 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 		s.channelCacheInvalidator.InvalidateCache()
 	}
 
-	// 如果指定了复制账号的源分组，同步绑定（替换当前分组的账号）
+	// 如果指定了复制账号的源分组，先完成 require_oauth_only 过滤，再通过单事务原子替换账号绑定
 	if len(input.CopyAccountsFromGroupIDs) > 0 {
-		// 去重源分组 IDs
-		seen := make(map[int64]struct{})
-		uniqueSourceGroupIDs := make([]int64, 0, len(input.CopyAccountsFromGroupIDs))
-		for _, srcGroupID := range input.CopyAccountsFromGroupIDs {
-			// 校验：源分组不能是自身
-			if srcGroupID == id {
-				return nil, fmt.Errorf("cannot copy accounts from self")
-			}
-			// 去重
-			if _, exists := seen[srcGroupID]; !exists {
-				seen[srcGroupID] = struct{}{}
-				uniqueSourceGroupIDs = append(uniqueSourceGroupIDs, srcGroupID)
-			}
-		}
-
-		// 校验源分组的平台是否与当前分组一致
-		for _, srcGroupID := range uniqueSourceGroupIDs {
-			srcGroup, err := s.groupRepo.GetByIDLite(ctx, srcGroupID)
-			if err != nil {
-				return nil, fmt.Errorf("source group %d not found: %w", srcGroupID, err)
-			}
-			if !canCopyAccountsFromGroupPlatform(group.Platform, srcGroup.Platform) {
-				return nil, fmt.Errorf("source group %d platform mismatch: expected %s, got %s", srcGroupID, group.Platform, srcGroup.Platform)
-			}
-		}
-
-		// 获取所有源分组的账号（去重）
-		accountIDsToCopy, err := s.groupRepo.GetAccountIDsByGroupIDs(ctx, uniqueSourceGroupIDs)
-		if err != nil {
-			return nil, fmt.Errorf("failed to get accounts from source groups: %w", err)
-		}
-
-		// 先清空当前分组的所有账号绑定
-		if _, err := s.groupRepo.DeleteAccountGroupsByGroupID(ctx, id); err != nil {
-			return nil, fmt.Errorf("failed to clear existing account bindings: %w", err)
-		}
-
-		// require_oauth_only: 过滤掉 apikey 类型账号
 		if group.RequireOAuthOnly && groupSupportsOAuthOnlyFilter(group.Platform) && len(accountIDsToCopy) > 0 {
 			accounts, err := s.accountRepo.GetByIDs(ctx, accountIDsToCopy)
 			if err != nil {
@@ -1166,14 +1558,12 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 			accountIDsToCopy = filtered
 		}
 
-		// 再绑定源分组的账号
-		if len(accountIDsToCopy) > 0 {
-			if err := s.groupRepo.BindAccountsToGroup(ctx, id, accountIDsToCopy); err != nil {
-				return nil, fmt.Errorf("failed to bind accounts to group: %w", err)
-			}
+		if err := s.replaceGroupDirectAccounts(ctx, id, accountIDsToCopy); err != nil {
+			return nil, err
 		}
 	}
 
+	s.invalidateGroupRelatedCaches(ctx, id)
 	return group, nil
 }
 
@@ -1265,11 +1655,29 @@ func (s *adminServiceImpl) deleteGroup(ctx context.Context, id int64, requireEmp
 			s.authCacheInvalidator.InvalidateAuthCacheByKey(ctx, key)
 		}
 	}
+	s.invalidateGroupRelatedCaches(ctx, id)
 
 	return nil
 }
 
+func (s *adminServiceImpl) ensureNotPoolGroup(ctx context.Context, groupID int64) error {
+	if s.groupRepo == nil || groupID <= 0 {
+		return nil
+	}
+	g, err := s.groupRepo.GetByIDLite(ctx, groupID)
+	if err != nil {
+		return err
+	}
+	if g != nil && g.IsPool() {
+		return ErrPoolGroupNotBindable
+	}
+	return nil
+}
+
 func (s *adminServiceImpl) GetGroupAPIKeys(ctx context.Context, groupID int64, page, pageSize int) ([]APIKey, int64, error) {
+	if err := s.ensureNotPoolGroup(ctx, groupID); err != nil {
+		return nil, 0, err
+	}
 	params := pagination.PaginationParams{Page: page, PageSize: pageSize}
 	keys, result, err := s.apiKeyRepo.ListByGroupID(ctx, groupID, params)
 	if err != nil {
@@ -1282,6 +1690,9 @@ func (s *adminServiceImpl) GetGroupRateMultipliers(ctx context.Context, groupID 
 	if err := s.ValidateSimpleModeGroupOperation(AdminGroupOperationMultiplier); err != nil {
 		return nil, err
 	}
+	if err := s.ensureNotPoolGroup(ctx, groupID); err != nil {
+		return nil, err
+	}
 	if s.userGroupRateRepo == nil {
 		return nil, nil
 	}
@@ -1292,6 +1703,9 @@ func (s *adminServiceImpl) ClearGroupRateMultipliers(ctx context.Context, groupI
 	if err := s.ValidateSimpleModeGroupOperation(AdminGroupOperationMultiplier); err != nil {
 		return err
 	}
+	if err := s.ensureNotPoolGroup(ctx, groupID); err != nil {
+		return err
+	}
 	if s.userGroupRateRepo == nil {
 		return nil
 	}
@@ -1300,6 +1714,9 @@ func (s *adminServiceImpl) ClearGroupRateMultipliers(ctx context.Context, groupI
 
 func (s *adminServiceImpl) BatchSetGroupRateMultipliers(ctx context.Context, groupID int64, entries []GroupRateMultiplierInput) error {
 	if err := s.ValidateSimpleModeGroupOperation(AdminGroupOperationMultiplier); err != nil {
+		return err
+	}
+	if err := s.ensureNotPoolGroup(ctx, groupID); err != nil {
 		return err
 	}
 	if s.userGroupRateRepo == nil {
@@ -1317,6 +1734,9 @@ func (s *adminServiceImpl) ClearGroupRPMOverrides(ctx context.Context, groupID i
 	if err := s.ValidateSimpleModeGroupOperation(AdminGroupOperationRPMOverride); err != nil {
 		return err
 	}
+	if err := s.ensureNotPoolGroup(ctx, groupID); err != nil {
+		return err
+	}
 	if s.userGroupRateRepo == nil {
 		return nil
 	}
@@ -1332,6 +1752,9 @@ func (s *adminServiceImpl) ClearGroupRPMOverrides(ctx context.Context, groupID i
 
 func (s *adminServiceImpl) BatchSetGroupRPMOverrides(ctx context.Context, groupID int64, entries []GroupRPMOverrideInput) error {
 	if err := s.ValidateSimpleModeGroupOperation(AdminGroupOperationRPMOverride); err != nil {
+		return err
+	}
+	if err := s.ensureNotPoolGroup(ctx, groupID); err != nil {
 		return err
 	}
 	if s.userGroupRateRepo == nil {
@@ -1387,6 +1810,9 @@ func (s *adminServiceImpl) AdminUpdateAPIKeyGroupID(ctx context.Context, keyID i
 		group, err := s.groupRepo.GetByID(ctx, *groupID)
 		if err != nil {
 			return nil, err
+		}
+		if group.IsPool() {
+			return nil, ErrPoolGroupNotBindable
 		}
 		if group.Status != StatusActive {
 			return nil, infraerrors.BadRequest("GROUP_NOT_ACTIVE", "target group is not active")
@@ -1493,11 +1919,17 @@ func (s *adminServiceImpl) ReplaceUserGroup(ctx context.Context, userID, oldGrou
 	if oldGroupID == newGroupID {
 		return nil, infraerrors.BadRequest("SAME_GROUP", "old and new group must be different")
 	}
+	if err := s.ensureNotPoolGroup(ctx, oldGroupID); err != nil {
+		return nil, err
+	}
 
 	// 验证新分组存在且为活跃的专属标准分组
 	newGroup, err := s.groupRepo.GetByID(ctx, newGroupID)
 	if err != nil {
 		return nil, err
+	}
+	if newGroup.IsPool() {
+		return nil, ErrPoolGroupNotBindable
 	}
 	if newGroup.Status != StatusActive {
 		return nil, infraerrors.BadRequest("GROUP_NOT_ACTIVE", "target group is not active")

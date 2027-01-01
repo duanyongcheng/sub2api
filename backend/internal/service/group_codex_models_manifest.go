@@ -63,6 +63,15 @@ func (s *adminServiceImpl) validateCodexModelsManifestConfig(ctx context.Context
 	if len(cfg.AccountIDs) > maxCodexModelsManifestAccounts {
 		return infraerrors.Newf(http.StatusBadRequest, "INVALID_CODEX_MODELS_MANIFEST_CONFIG", "codex models manifest config allows at most %d accounts, got %d", maxCodexModelsManifestAccounts, len(cfg.AccountIDs))
 	}
+	var requireOAuthOnly bool
+	if s.groupRepo != nil && groupID > 0 {
+		if g, err := s.groupRepo.GetByIDLite(ctx, groupID); err == nil && g != nil {
+			if g.IsPool() {
+				return ErrPoolGroupNotBindable
+			}
+			requireOAuthOnly = g.RequireOAuthOnly
+		}
+	}
 	accounts, err := s.accountRepo.ListByGroup(ctx, groupID)
 	if err != nil {
 		return fmt.Errorf("load group accounts for codex models manifest config: %w", err)
@@ -70,7 +79,7 @@ func (s *adminServiceImpl) validateCodexModelsManifestConfig(ctx context.Context
 	members := make(map[int64]struct{}, len(accounts))
 	for i := range accounts {
 		acc := &accounts[i]
-		if acc.IsActive() && acc.Platform == PlatformOpenAI {
+		if acc.IsActive() && acc.Platform == PlatformOpenAI && (!requireOAuthOnly || acc.Type != AccountTypeAPIKey) {
 			members[acc.ID] = struct{}{}
 		}
 	}

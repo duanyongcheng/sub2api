@@ -50,6 +50,8 @@ const (
 	FieldStatus = "status"
 	// FieldErrorMessage holds the string denoting the error_message field in the database.
 	FieldErrorMessage = "error_message"
+	// FieldBlockingErrorCode holds the string denoting the blocking_error_code field in the database.
+	FieldBlockingErrorCode = "blocking_error_code"
 	// FieldLastUsedAt holds the string denoting the last_used_at field in the database.
 	FieldLastUsedAt = "last_used_at"
 	// FieldExpiresAt holds the string denoting the expires_at field in the database.
@@ -148,6 +150,7 @@ var Columns = []string{
 	FieldRateMultiplier,
 	FieldStatus,
 	FieldErrorMessage,
+	FieldBlockingErrorCode,
 	FieldLastUsedAt,
 	FieldExpiresAt,
 	FieldAutoPauseOnExpired,
@@ -329,6 +332,11 @@ func ByStatus(opts ...sql.OrderTermOption) OrderOption {
 // ByErrorMessage orders the results by the error_message field.
 func ByErrorMessage(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldErrorMessage, opts...).ToFunc()
+}
+
+// ByBlockingErrorCode orders the results by the blocking_error_code field.
+func ByBlockingErrorCode(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldBlockingErrorCode, opts...).ToFunc()
 }
 
 // ByLastUsedAt orders the results by the last_used_at field.

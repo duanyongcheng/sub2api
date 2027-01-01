@@ -9,9 +9,17 @@ import (
 )
 
 var (
-	ErrGroupNotFound = infraerrors.NotFound("GROUP_NOT_FOUND", "group not found")
-	ErrGroupExists   = infraerrors.Conflict("GROUP_EXISTS", "group name already exists")
-	ErrGroupNotEmpty = infraerrors.Conflict("GROUP_NOT_EMPTY", "group contains accounts")
+	ErrGroupNotFound               = infraerrors.NotFound("GROUP_NOT_FOUND", "group not found")
+	ErrGroupExists                 = infraerrors.Conflict("GROUP_EXISTS", "group name already exists")
+	ErrGroupNotEmpty               = infraerrors.Conflict("GROUP_NOT_EMPTY", "group contains accounts")
+	ErrPoolGroupNotBindable        = infraerrors.BadRequest("POOL_GROUP_NOT_BINDABLE", "account pool group cannot be bound to user resources")
+	ErrPoolPlatformMismatch        = infraerrors.BadRequest("POOL_PLATFORM_MISMATCH", "account pool platform must be openai and match referencing group")
+	ErrPoolGroupInUse              = infraerrors.Conflict("POOL_GROUP_IN_USE", "account pool is still referenced by user groups")
+	ErrPoolGroupRefSelf            = infraerrors.BadRequest("POOL_GROUP_REF_SELF", "group cannot reference itself as an account pool")
+	ErrPoolUnsupportedInSharedMode = infraerrors.BadRequest("POOL_UNSUPPORTED_IN_SHARED_MODE", "account pools are not supported in shared simple mode")
+	ErrDirectAccountSourceEmpty    = infraerrors.BadRequest("DIRECT_ACCOUNT_SOURCE_EMPTY", "source group has no direct accounts to copy")
+	ErrInvalidGroupKind            = infraerrors.BadRequest("INVALID_GROUP_KIND", "invalid group kind")
+	ErrInvalidGroupBindMode        = infraerrors.BadRequest("INVALID_GROUP_BIND_MODE", "invalid account group bind mode")
 )
 
 type GroupRepository interface {
@@ -64,6 +72,29 @@ type AdminGroupRepository interface {
 // EmptyGroupDeleteRepository provides the guarded cascade used by simple mode.
 type EmptyGroupDeleteRepository interface {
 	DeleteCascadeIfEmpty(ctx context.Context, id int64) ([]int64, error)
+}
+
+// GroupPoolRefRepository manages user-group -> pool-group references, kind-aware
+// listing, and effective group / reverse-reference resolution.
+type GroupPoolRefRepository interface {
+	GetPoolRefsView(ctx context.Context, userGroupID int64) (*GroupPoolRefsView, error)
+	ReplacePoolRefs(ctx context.Context, userGroupID int64, refs []GroupPoolRefInput) (*GroupPoolRefsView, error)
+	ListEffectiveGroupIDs(ctx context.Context, userGroupID int64) ([]int64, error)
+	ListReferencingUserGroupIDs(ctx context.Context, poolGroupIDs []int64) ([]int64, error)
+	AccountBelongsToEffectiveGroup(ctx context.Context, accountID, userGroupID int64) (bool, error)
+}
+
+// GroupKindQueryRepository extends GroupRepository with explicit kind filtering
+// ("user", "pool", or "" / "all") without breaking existing test doubles.
+type GroupKindQueryRepository interface {
+	ListWithKindFilters(ctx context.Context, params pagination.PaginationParams, platform, status, search, kind string, isExclusive *bool, excludeComposite bool) ([]Group, *pagination.PaginationResult, error)
+	ListAllByKind(ctx context.Context, platform, kind string, includeInactive bool) ([]Group, error)
+}
+
+// GroupAccountReplaceRepository atomically clears and rebinds a group's direct
+// account_groups rows in a single transaction.
+type GroupAccountReplaceRepository interface {
+	ReplaceGroupAccounts(ctx context.Context, groupID int64, accountIDs []int64) error
 }
 
 // GroupSortOrderUpdate 分组排序更新

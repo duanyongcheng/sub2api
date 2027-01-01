@@ -65,6 +65,12 @@ func iqQuarantineTestDB(t *testing.T) *sql.DB {
 		_, err = db.Exec(string(migration))
 		require.NoError(t, err)
 	}
+	migration, err = migrations.FS.ReadFile("261_account_pool_groups.sql")
+	require.NoError(t, err)
+	for range 2 {
+		_, err = db.Exec(string(migration))
+		require.NoError(t, err)
+	}
 	_, err = db.Exec(`UPDATE iq_detection_config SET auto_quarantine_enabled = true,
 		quarantine_group_id = 3, recovery_group_id = 4, group_ids = '{1}'`)
 	require.NoError(t, err)

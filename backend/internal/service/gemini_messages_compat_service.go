@@ -177,7 +177,7 @@ func (s *GeminiMessagesCompatService) SelectAccountForModelWithExclusions(ctx co
 		_ = s.cache.SetSessionAccountID(ctx, derefGroupID(groupID), cacheKey, selected.ID, geminiStickySessionTTL)
 	}
 
-	return s.schedulerSnapshot.hydrateSelectedAccount(ctx, groupID, selected)
+	return s.schedulerSnapshot.hydrateSelectedAccountWithConfig(ctx, s.cfg, groupID, selected)
 }
 
 // resolvePlatformAndSchedulingMode 解析目标平台和调度模式。
@@ -244,7 +244,15 @@ func (s *GeminiMessagesCompatService) tryStickySessionHit(
 
 	// 检查账号是否需要清理粘性会话
 	// Check if sticky session should be cleared
-	if shouldClearStickySession(account, requestedModel) || (s.cfg.SimpleModeGroupIsolationEnabled() && !account.matchesSchedulingGroup(groupID)) {
+	accountMatchesGroup := true
+	if s.cfg.SimpleModeGroupIsolationEnabled() {
+		if s.schedulerSnapshot != nil {
+			accountMatchesGroup = s.schedulerSnapshot.AccountBelongsToEffectiveGroupWithConfig(ctx, s.cfg, account, groupID)
+		} else {
+			accountMatchesGroup = account.matchesSchedulingGroup(groupID)
+		}
+	}
+	if shouldClearStickySession(account, requestedModel) || !accountMatchesGroup {
 		_ = s.cache.DeleteSessionAccountID(ctx, derefGroupID(groupID), cacheKey)
 		return nil
 	}

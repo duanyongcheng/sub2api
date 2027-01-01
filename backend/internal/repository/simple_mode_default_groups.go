@@ -30,7 +30,7 @@ func ensureSimpleModeDefaultGroups(ctx context.Context, client *dbent.Client) er
 
 	for platform, minCount := range requiredByPlatform {
 		count, err := client.Group.Query().
-			Where(group.PlatformEQ(platform), group.DeletedAtIsNil()).
+			Where(group.PlatformEQ(platform), group.KindEQ(service.GroupKindUser), group.DeletedAtIsNil()).
 			Count(ctx)
 		if err != nil {
 			return fmt.Errorf("count groups for platform %s: %w", platform, err)
@@ -73,6 +73,7 @@ func createGroupIfNotExists(ctx context.Context, client *dbent.Client, name, pla
 		SetName(name).
 		SetDescription(simpleModeDefaultGroupDescription).
 		SetPlatform(platform).
+		SetKind(service.GroupKindUser).
 		SetStatus(service.StatusActive).
 		SetSubscriptionType(service.SubscriptionTypeStandard).
 		SetRateMultiplier(1.0).

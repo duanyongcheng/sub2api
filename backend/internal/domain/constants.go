@@ -3,11 +3,25 @@ package domain
 // Status constants
 const (
 	StatusActive   = "active"
+	StatusInactive = "inactive"
 	StatusDisabled = "disabled"
 	StatusError    = "error"
 	StatusUnused   = "unused"
 	StatusUsed     = "used"
 	StatusExpired  = "expired"
+)
+
+// Group kind constants
+const (
+	GroupKindUser = "user"
+	GroupKindPool = "pool"
+)
+
+// Account group bind mode constants
+const (
+	AccountGroupBindModeAppend  = "append"
+	AccountGroupBindModeRemove  = "remove"
+	AccountGroupBindModeReplace = "replace"
 )
 
 // Role constants

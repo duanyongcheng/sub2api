@@ -101,6 +101,7 @@ func createGroupRecord(ctx context.Context, client *dbent.Client, groupIn *servi
 		SetRateMultiplier(groupIn.RateMultiplier).
 		SetSortOrder(groupIn.SortOrder).
 		SetIsExclusive(groupIn.IsExclusive).
+		SetKind(service.NormalizeGroupKind(groupIn.Kind)).
 		SetStatus(groupIn.Status).
 		SetSubscriptionType(groupIn.SubscriptionType).
 		SetNillableDailyLimitUsd(groupIn.DailyLimitUSD).
@@ -178,6 +179,7 @@ func createGroupRecord(ctx context.Context, client *dbent.Client, groupIn *servi
 		return translatePersistenceError(err, nil, service.ErrGroupExists)
 	}
 	groupIn.ID = created.ID
+	groupIn.Kind = service.NormalizeGroupKind(created.Kind)
 	groupIn.CreatedAt = created.CreatedAt
 	groupIn.UpdatedAt = created.UpdatedAt
 	return nil
@@ -243,7 +245,29 @@ func (r *groupRepository) CreateFromSource(ctx context.Context, groupIn *service
 		return err
 	}
 	if count, countErr := result.RowsAffected(); countErr == nil {
+		groupIn.DirectAccountCount = count
 		groupIn.AccountCount = count
+	}
+	if groupIn.IsUserGroup() {
+		refResult, refErr := txClient.ExecContext(
+			ctx,
+			`INSERT INTO group_pool_refs (group_id, pool_group_id, sort_order, created_at)
+			 SELECT $2, gpr.pool_group_id, gpr.sort_order, NOW()
+			 FROM group_pool_refs gpr
+			 JOIN groups pg ON pg.id = gpr.pool_group_id
+			 WHERE gpr.group_id = $1
+			   AND pg.deleted_at IS NULL
+			   AND pg.kind = 'pool'
+			 ON CONFLICT (group_id, pool_group_id) DO NOTHING`,
+			sourceGroupID,
+			groupIn.ID,
+		)
+		if refErr != nil {
+			return refErr
+		}
+		if refCount, countErr := refResult.RowsAffected(); countErr == nil {
+			groupIn.PoolRefCount = refCount
+		}
 	}
 	if err := enqueueSchedulerOutbox(ctx, txClient, service.SchedulerOutboxEventGroupChanged, nil, &groupIn.ID, nil); err != nil {
 		return err
@@ -262,12 +286,9 @@ func (r *groupRepository) GetByID(ctx context.Context, id int64) (*service.Group
 	if err != nil {
 		return nil, err
 	}
-	counts, err := r.loadAccountCounts(ctx, []int64{out.ID})
+	summaries, err := r.loadGroupHealthSummaries(ctx, []int64{out.ID})
 	if err == nil {
-		c := counts[out.ID]
-		out.AccountCount = c.Total
-		out.ActiveAccountCount = c.Active
-		out.RateLimitedAccountCount = c.RateLimited
+		applyGroupHealthSummary(out, summaries[out.ID])
 	}
 	return out, nil
 }
@@ -294,6 +315,7 @@ func (r *groupRepository) Update(ctx context.Context, groupIn *service.Group) er
 		SetPlatform(groupIn.Platform).
 		SetRateMultiplier(groupIn.RateMultiplier).
 		SetIsExclusive(groupIn.IsExclusive).
+		SetKind(service.NormalizeGroupKind(groupIn.Kind)).
 		SetStatus(groupIn.Status).
 		SetSubscriptionType(groupIn.SubscriptionType).
 		SetNillableDailyLimitUsd(groupIn.DailyLimitUSD).
@@ -528,13 +550,10 @@ func (r *groupRepository) listWithFiltersQuery(ctx context.Context, q *dbent.Gro
 		groupIDs = append(groupIDs, g.ID)
 	}
 
-	counts, err := r.loadAccountCounts(ctx, groupIDs)
+	summaries, err := r.loadGroupHealthSummaries(ctx, groupIDs)
 	if err == nil {
 		for i := range outGroups {
-			c := counts[outGroups[i].ID]
-			outGroups[i].AccountCount = c.Total
-			outGroups[i].ActiveAccountCount = c.Active
-			outGroups[i].RateLimitedAccountCount = c.RateLimited
+			applyGroupHealthSummary(&outGroups[i], summaries[outGroups[i].ID])
 		}
 	}
 
@@ -563,15 +582,15 @@ func (r *groupRepository) listWithAccountCountSort(ctx context.Context, q *dbent
 		entries = append(entries, sortEntry{id: r.ID, sortOrder: r.SortOrder})
 	}
 
-	// 第二步：批量加载 account counts（一次 SQL）。
-	counts, err := r.loadAccountCounts(ctx, groupIDs)
+	// 第二步：批量加载有效账号与健康摘要（一次 SQL）。
+	summaries, err := r.loadGroupHealthSummaries(ctx, groupIDs)
 	if err != nil {
 		return nil, nil, err
 	}
 	for i := range entries {
-		c := counts[entries[i].id]
-		if c.Total > 0 {
-			entries[i].accountCount = c.Total
+		s := summaries[entries[i].id]
+		if s.AccountCount > 0 {
+			entries[i].accountCount = s.AccountCount
 		}
 	}
 
@@ -616,10 +635,7 @@ func (r *groupRepository) listWithAccountCountSort(ctx context.Context, q *dbent
 	outGroups := make([]service.Group, len(page))
 	for i := range groups {
 		g := groupEntityToService(groups[i])
-		c := counts[g.ID]
-		g.AccountCount = c.Total
-		g.ActiveAccountCount = c.Active
-		g.RateLimitedAccountCount = c.RateLimited
+		applyGroupHealthSummary(g, summaries[g.ID])
 		if idx, ok := pageIdx[g.ID]; ok {
 			outGroups[idx] = *g
 		}
@@ -684,7 +700,7 @@ func groupListOrder(params pagination.PaginationParams) []func(*entsql.Selector)
 
 func (r *groupRepository) ListActive(ctx context.Context) ([]service.Group, error) {
 	groups, err := r.client.Group.Query().
-		Where(group.StatusEQ(service.StatusActive)).
+		Where(group.StatusEQ(service.StatusActive), group.KindEQ(service.GroupKindUser)).
 		Order(dbent.Asc(group.FieldSortOrder), dbent.Asc(group.FieldID)).
 		All(ctx)
 	if err != nil {
@@ -699,24 +715,21 @@ func (r *groupRepository) ListActive(ctx context.Context) ([]service.Group, erro
 		groupIDs = append(groupIDs, g.ID)
 	}
 
-	counts, err := r.loadAccountCounts(ctx, groupIDs)
+	summaries, err := r.loadGroupHealthSummaries(ctx, groupIDs)
 	if err == nil {
 		for i := range outGroups {
-			c := counts[outGroups[i].ID]
-			outGroups[i].AccountCount = c.Total
-			outGroups[i].ActiveAccountCount = c.Active
-			outGroups[i].RateLimitedAccountCount = c.RateLimited
+			applyGroupHealthSummary(&outGroups[i], summaries[outGroups[i].ID])
 		}
 	}
 
 	return outGroups, nil
 }
 
-// ListActiveForSelection deliberately avoids loadAccountCounts. Only self-service
+// ListActiveForSelection deliberately avoids loadGroupHealthSummaries. Only self-service
 // group selection uses this projection; existing page queries keep ListActive.
 func (r *groupRepository) ListActiveForSelection(ctx context.Context) ([]service.Group, error) {
 	groups, err := r.client.Group.Query().
-		Where(group.StatusEQ(service.StatusActive)).
+		Where(group.StatusEQ(service.StatusActive), group.KindEQ(service.GroupKindUser)).
 		Select(group.FieldID, group.FieldName, group.FieldI18n, group.FieldPlatform,
 			group.FieldStatus, group.FieldIsExclusive, group.FieldSubscriptionType,
 			group.FieldRateMultiplier).
@@ -730,6 +743,7 @@ func (r *groupRepository) ListActiveForSelection(ctx context.Context) ([]service
 		// Partial metadata is not a hydrated gateway group.
 		out = append(out, service.Group{
 			ID: g.ID, Name: g.Name, I18n: g.I18n, Platform: g.Platform,
+			Kind:   service.GroupKindUser,
 			Status: g.Status, IsExclusive: g.IsExclusive, SubscriptionType: g.SubscriptionType,
 			RateMultiplier: g.RateMultiplier,
 		})
@@ -743,9 +757,10 @@ func (r *groupRepository) ListActiveIDs(ctx context.Context) ([]int64, error) {
 			SELECT id
 			FROM groups
 			WHERE status = $1
+			  AND COALESCE(NULLIF(kind, ''), 'user') = $2
 			  AND deleted_at IS NULL
 			ORDER BY sort_order ASC, id ASC
-		`, service.StatusActive)
+		`, service.StatusActive, service.GroupKindUser)
 		if err != nil {
 			return nil, err
 		}
@@ -766,7 +781,7 @@ func (r *groupRepository) ListActiveIDs(ctx context.Context) ([]int64, error) {
 	}
 
 	groups, err := r.client.Group.Query().
-		Where(group.StatusEQ(service.StatusActive)).
+		Where(group.StatusEQ(service.StatusActive), group.KindEQ(service.GroupKindUser)).
 		Select(group.FieldID).
 		Order(dbent.Asc(group.FieldSortOrder), dbent.Asc(group.FieldID)).
 		All(ctx)
@@ -782,7 +797,7 @@ func (r *groupRepository) ListActiveIDs(ctx context.Context) ([]int64, error) {
 
 func (r *groupRepository) ListActiveByPlatform(ctx context.Context, platform string) ([]service.Group, error) {
 	groups, err := r.client.Group.Query().
-		Where(group.StatusEQ(service.StatusActive), group.PlatformEQ(platform)).
+		Where(group.StatusEQ(service.StatusActive), group.KindEQ(service.GroupKindUser), group.PlatformEQ(platform)).
 		Order(dbent.Asc(group.FieldSortOrder), dbent.Asc(group.FieldID)).
 		All(ctx)
 	if err != nil {
@@ -797,13 +812,10 @@ func (r *groupRepository) ListActiveByPlatform(ctx context.Context, platform str
 		groupIDs = append(groupIDs, g.ID)
 	}
 
-	counts, err := r.loadAccountCounts(ctx, groupIDs)
+	summaries, err := r.loadGroupHealthSummaries(ctx, groupIDs)
 	if err == nil {
 		for i := range outGroups {
-			c := counts[outGroups[i].ID]
-			outGroups[i].AccountCount = c.Total
-			outGroups[i].ActiveAccountCount = c.Active
-			outGroups[i].RateLimitedAccountCount = c.RateLimited
+			applyGroupHealthSummary(&outGroups[i], summaries[outGroups[i].ID])
 		}
 	}
 
@@ -863,16 +875,12 @@ func (r *groupRepository) ExistsByIDs(ctx context.Context, ids []int64) (map[int
 }
 
 func (r *groupRepository) GetAccountCount(ctx context.Context, groupID int64) (total int64, active int64, err error) {
-	var rateLimited int64
-	err = scanSingleRow(ctx, r.sql,
-		fmt.Sprintf(`SELECT
-			COUNT(*) FILTER (WHERE a.deleted_at IS NULL),
-			COUNT(*) FILTER (WHERE %s),
-			COUNT(*) FILTER (WHERE %s)
-		FROM account_groups ag JOIN accounts a ON a.id = ag.account_id
-		WHERE ag.group_id = $1`, groupAccountAvailableSQL, groupAccountTemporarilyLimitedSQL),
-		[]any{groupID}, &total, &active, &rateLimited)
-	return
+	summaries, err := r.loadGroupHealthSummaries(ctx, []int64{groupID})
+	if err != nil {
+		return 0, 0, err
+	}
+	s := summaries[groupID]
+	return s.AccountCount, s.AvailableAccountCount, nil
 }
 
 func (r *groupRepository) DeleteAccountGroupsByGroupID(ctx context.Context, groupID int64) (int64, error) {
@@ -913,14 +921,15 @@ func (r *groupRepository) deleteCascade(ctx context.Context, id int64, requireEm
 
 	// Lock the group row to avoid concurrent writes while we cascade.
 	// 这里使用 exec.QueryContext 手动扫描，确保同一事务内加锁并能区分"未找到"与其他错误。
-	rows, err := exec.QueryContext(ctx, "SELECT id, subscription_type FROM groups WHERE id = $1 AND deleted_at IS NULL FOR UPDATE", id)
+	rows, err := exec.QueryContext(ctx, "SELECT id, COALESCE(NULLIF(kind, ''), 'user'), subscription_type FROM groups WHERE id = $1 AND deleted_at IS NULL FOR UPDATE", id)
 	if err != nil {
 		return nil, err
 	}
 	var lockedID int64
+	var lockedKind string
 	var subscriptionType string
 	if rows.Next() {
-		if err := rows.Scan(&lockedID, &subscriptionType); err != nil {
+		if err := rows.Scan(&lockedID, &lockedKind, &subscriptionType); err != nil {
 			_ = rows.Close()
 			return nil, err
 		}
@@ -933,6 +942,26 @@ func (r *groupRepository) deleteCascade(ctx context.Context, id int64, requireEm
 	}
 	if lockedID == 0 {
 		return nil, service.ErrGroupNotFound
+	}
+	if service.NormalizeGroupKind(lockedKind) == service.GroupKindPool {
+		var referenced bool
+		if err := scanSingleRow(ctx, exec, `SELECT EXISTS (
+			SELECT 1 FROM group_pool_refs gpr
+			JOIN groups ug ON ug.id = gpr.group_id
+			WHERE gpr.pool_group_id = $1 AND ug.deleted_at IS NULL
+		)`, []any{id}, &referenced); err != nil {
+			return nil, err
+		}
+		if referenced {
+			return nil, service.ErrPoolGroupInUse
+		}
+		if _, err := exec.ExecContext(ctx, "DELETE FROM group_pool_refs WHERE pool_group_id = $1", id); err != nil {
+			return nil, err
+		}
+	} else {
+		if _, err := exec.ExecContext(ctx, "DELETE FROM group_pool_refs WHERE group_id = $1", id); err != nil {
+			return nil, err
+		}
 	}
 	if requireEmpty {
 		var hasAccount bool
@@ -1032,78 +1061,7 @@ func (r *groupRepository) deleteCascade(ctx context.Context, id int64, requireEm
 	return affectedUserIDs, nil
 }
 
-type groupAccountCounts struct {
-	Total       int64
-	Active      int64
-	RateLimited int64
-}
-
-const (
-	// 分组页的"可用"账号数必须与账号仓储的 ListSchedulableByGroupID 过滤口径一致。
-	groupAccountAvailableSQL = `a.deleted_at IS NULL
-				AND a.status = 'active'
-				AND a.schedulable = true
-				AND (a.expires_at IS NULL OR a.expires_at > NOW() OR a.auto_pause_on_expired = FALSE)
-				AND (a.rate_limit_reset_at IS NULL OR a.rate_limit_reset_at <= NOW())
-				AND (a.overload_until IS NULL OR a.overload_until <= NOW())
-				AND (a.temp_unschedulable_until IS NULL OR a.temp_unschedulable_until <= NOW())`
-
-	// 这里沿用历史字段名 RateLimitedAccountCount，但统计的是会让账号暂时退出调度的时间窗口。
-	groupAccountTemporarilyLimitedSQL = `a.deleted_at IS NULL
-				AND a.status = 'active'
-				AND a.schedulable = true
-				AND (a.expires_at IS NULL OR a.expires_at > NOW() OR a.auto_pause_on_expired = FALSE)
-				AND (
-					a.rate_limit_reset_at > NOW() OR
-					a.overload_until > NOW() OR
-					a.temp_unschedulable_until > NOW()
-				)`
-)
-
-func (r *groupRepository) loadAccountCounts(ctx context.Context, groupIDs []int64) (counts map[int64]groupAccountCounts, err error) {
-	counts = make(map[int64]groupAccountCounts, len(groupIDs))
-	if len(groupIDs) == 0 {
-		return counts, nil
-	}
-
-	rows, err := r.sql.QueryContext(
-		ctx,
-		fmt.Sprintf(`SELECT ag.group_id,
-			COUNT(*) FILTER (WHERE a.deleted_at IS NULL) AS total,
-			COUNT(*) FILTER (WHERE %s) AS active,
-			COUNT(*) FILTER (WHERE %s) AS rate_limited
-		FROM account_groups ag
-		JOIN accounts a ON a.id = ag.account_id
-		WHERE ag.group_id = ANY($1)
-		GROUP BY ag.group_id`, groupAccountAvailableSQL, groupAccountTemporarilyLimitedSQL),
-		pq.Array(groupIDs),
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		if closeErr := rows.Close(); closeErr != nil && err == nil {
-			err = closeErr
-			counts = nil
-		}
-	}()
-
-	for rows.Next() {
-		var groupID int64
-		var c groupAccountCounts
-		if err = rows.Scan(&groupID, &c.Total, &c.Active, &c.RateLimited); err != nil {
-			return nil, err
-		}
-		counts[groupID] = c
-	}
-	if err = rows.Err(); err != nil {
-		return nil, err
-	}
-
-	return counts, nil
-}
-
-// GetAccountIDsByGroupIDs 获取多个分组的所有账号 ID（去重）
+// GetAccountIDsByGroupIDs 获取多个分组的直属未删除账号 ID（去重）
 func (r *groupRepository) GetAccountIDsByGroupIDs(ctx context.Context, groupIDs []int64) ([]int64, error) {
 	if len(groupIDs) == 0 {
 		return nil, nil
@@ -1111,7 +1069,12 @@ func (r *groupRepository) GetAccountIDsByGroupIDs(ctx context.Context, groupIDs 
 
 	rows, err := r.sql.QueryContext(
 		ctx,
-		"SELECT DISTINCT account_id FROM account_groups WHERE group_id = ANY($1) ORDER BY account_id",
+		`SELECT DISTINCT ag.account_id
+		 FROM account_groups ag
+		 JOIN accounts a ON a.id = ag.account_id
+		 WHERE ag.group_id = ANY($1)
+		   AND a.deleted_at IS NULL
+		 ORDER BY ag.account_id`,
 		pq.Array(groupIDs),
 	)
 	if err != nil {
@@ -1176,6 +1139,47 @@ func (r *groupRepository) BindAccountsToGroup(ctx context.Context, groupID int64
 		logger.LegacyPrintf("repository.group", "[SchedulerOutbox] enqueue bind accounts to group failed: group=%d err=%v", groupID, err)
 	}
 
+	return nil
+}
+
+// ReplaceGroupAccounts atomically clears existing direct account_groups bindings for groupID,
+// inserts accountIDs, and enqueues a group_changed outbox event in one transaction.
+func (r *groupRepository) ReplaceGroupAccounts(ctx context.Context, groupID int64, accountIDs []int64) error {
+	tx, err := r.client.Tx(ctx)
+	if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
+		return err
+	}
+	exec := sqlExecutor(r.client)
+	if tx != nil {
+		defer func() { _ = tx.Rollback() }()
+		exec = tx.Client()
+	}
+	if err := lockLiveGroups(ctx, exec, []int64{groupID}); err != nil {
+		return err
+	}
+	if _, err := exec.ExecContext(ctx, "DELETE FROM account_groups WHERE group_id = $1", groupID); err != nil {
+		return err
+	}
+	if len(accountIDs) > 0 {
+		if _, err := exec.ExecContext(
+			ctx,
+			`INSERT INTO account_groups (account_id, group_id, priority, created_at)
+			 SELECT unnest($1::bigint[]), $2, 50, NOW()
+			 ON CONFLICT (account_id, group_id) DO NOTHING`,
+			pq.Array(accountIDs),
+			groupID,
+		); err != nil {
+			return err
+		}
+	}
+	if err := enqueueSchedulerOutbox(ctx, exec, service.SchedulerOutboxEventGroupChanged, nil, &groupID, nil); err != nil {
+		return err
+	}
+	if tx != nil {
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

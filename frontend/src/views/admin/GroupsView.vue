@@ -36,6 +36,15 @@
               @change="loadGroups"
             />
             <Select
+              v-if="isPoolManagementEnabled"
+              v-model="filters.kind"
+              :options="kindOptions"
+              :placeholder="t('admin.groups.kindFilter.allKinds')"
+              class="w-40"
+              data-testid="groups-kind-filter"
+              @change="handleKindFilterChange"
+            />
+            <Select
               v-if="!authStore.isSimpleMode"
               v-model="filters.is_exclusive"
               :options="exclusiveOptions"
@@ -103,6 +112,16 @@
               {{ t("admin.groups.sortOrder") }}
             </button>
             <button
+              v-if="isPoolManagementEnabled"
+              type="button"
+              @click="openCreatePoolModal"
+              class="btn btn-secondary"
+              data-testid="groups-create-pool-btn"
+            >
+              <Icon name="plus" size="md" class="mr-2" />
+              {{ t("admin.groups.createPool") }}
+            </button>
+            <button
               @click="openCreateModal"
               class="btn btn-primary"
               data-tour="groups-create-btn"
@@ -124,10 +143,26 @@
           default-sort-order="asc"
           @sort="handleSort"
         >
-          <template #cell-name="{ value }">
-            <span class="font-medium text-gray-900 dark:text-white">{{
-              value
-            }}</span>
+          <template #cell-name="{ row, value }">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="font-medium text-gray-900 dark:text-white">{{
+                value
+              }}</span>
+              <span
+                v-if="row.kind === 'pool'"
+                data-testid="group-row-pool-badge"
+                class="inline-flex items-center rounded-full bg-indigo-100 px-2 py-0.5 text-[11px] font-medium text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300"
+              >
+                {{ t("admin.groups.kindBadge.pool") }}
+              </span>
+              <span
+                v-else-if="row.kind === 'user'"
+                data-testid="group-row-user-badge"
+                class="inline-flex items-center rounded-full bg-gray-100 px-2 py-0.5 text-[11px] font-medium text-gray-600 dark:bg-dark-700 dark:text-gray-300"
+              >
+                {{ t("admin.groups.kindBadge.user") }}
+              </span>
+            </div>
           </template>
 
           <template #cell-id="{ value }">
@@ -169,7 +204,8 @@
           </template>
 
           <template #cell-billing_type="{ row }">
-            <div class="space-y-1">
+            <span v-if="row.kind === 'pool'" class="text-xs text-gray-400">—</span>
+            <div v-else class="space-y-1">
               <!-- Type Badge -->
               <span
                 :class="[
@@ -263,14 +299,16 @@
             </div>
           </template>
 
-          <template #cell-rate_multiplier="{ value }">
-            <span class="text-sm text-gray-700 dark:text-gray-300"
+          <template #cell-rate_multiplier="{ row, value }">
+            <span v-if="row.kind === 'pool'" class="text-xs text-gray-400">—</span>
+            <span v-else class="text-sm text-gray-700 dark:text-gray-300"
               >{{ value }}x</span
             >
           </template>
 
-          <template #cell-is_exclusive="{ value }">
-            <span :class="['badge', value ? 'badge-primary' : 'badge-gray']">
+          <template #cell-is_exclusive="{ row, value }">
+            <span v-if="row.kind === 'pool'" class="text-xs text-gray-400">—</span>
+            <span v-else :class="['badge', value ? 'badge-primary' : 'badge-gray']">
               {{
                 value ? t("admin.groups.exclusive") : t("admin.groups.public")
               }}
@@ -285,7 +323,20 @@
                 }}</span>
                 <span
                   class="ml-1 font-medium text-emerald-600 dark:text-emerald-400"
-                  >{{ row.active_account_count || 0 }}</span
+                  >{{ row.available_account_count ?? row.active_account_count ?? 0 }}</span
+                >
+                <span
+                  class="ml-1 inline-flex items-center rounded bg-gray-100 px-1.5 py-0.5 font-medium text-gray-800 dark:bg-dark-600 dark:text-gray-300"
+                  >{{ t("admin.groups.accountsUnit") }}</span
+                >
+              </div>
+              <div v-if="row.auth_failed_401_count">
+                <span class="text-gray-500 dark:text-gray-400">{{
+                  t("admin.groups.accounts401")
+                }}</span>
+                <span
+                  class="ml-1 font-medium text-red-600 dark:text-red-400"
+                  >{{ row.auth_failed_401_count }}</span
                 >
                 <span
                   class="ml-1 inline-flex items-center rounded bg-gray-100 px-1.5 py-0.5 font-medium text-gray-800 dark:bg-dark-600 dark:text-gray-300"
@@ -304,6 +355,23 @@
                   class="ml-1 inline-flex items-center rounded bg-gray-100 px-1.5 py-0.5 font-medium text-gray-800 dark:bg-dark-600 dark:text-gray-300"
                   >{{ t("admin.groups.accountsUnit") }}</span
                 >
+              </div>
+              <div v-if="row.kind !== 'pool' && (row.pool_ref_count || typeof row.direct_account_count === 'number')">
+                <span class="text-gray-500 dark:text-gray-400">{{
+                  t("admin.groups.accountsDirect")
+                }}</span>
+                <span class="ml-1 font-medium text-gray-700 dark:text-gray-300">{{
+                  row.direct_account_count ?? 0
+                }}</span>
+                <template v-if="row.pool_ref_count">
+                  <span class="mx-1 text-gray-300 dark:text-gray-600">·</span>
+                  <span class="text-gray-500 dark:text-gray-400">{{
+                    t("admin.groups.poolRefsCount")
+                  }}</span>
+                  <span class="ml-1 font-medium text-indigo-600 dark:text-indigo-400">{{
+                    row.pool_ref_count
+                  }}</span>
+                </template>
               </div>
               <div>
                 <span class="text-gray-500 dark:text-gray-400">{{
@@ -335,7 +403,7 @@
           </template>
 
           <template #cell-usage="{ row }">
-            <div v-if="usageLoading" class="text-xs text-gray-400">—</div>
+            <div v-if="row.kind === 'pool' || usageLoading" class="text-xs text-gray-400">—</div>
             <div v-else class="space-y-0.5 text-xs">
               <div class="text-gray-500 dark:text-gray-400">
                 <span class="text-gray-400 dark:text-gray-500">{{
@@ -384,6 +452,26 @@
           <template #cell-actions="{ row }">
             <div class="flex items-center gap-1">
               <button
+                v-if="row.kind === 'pool'"
+                type="button"
+                data-testid="group-view-pool-accounts"
+                @click="navigateToPoolAccounts(row.id)"
+                class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-indigo-600 dark:hover:bg-dark-700 dark:hover:text-indigo-400"
+              >
+                <Icon name="users" size="sm" />
+                <span class="whitespace-nowrap text-xs">{{ t("admin.groups.viewPoolAccounts") }}</span>
+              </button>
+              <button
+                v-if="row.kind !== 'pool' && isPoolManagementEnabled && row.platform === 'openai'"
+                type="button"
+                data-testid="group-manage-pools"
+                @click="openPoolRefsModal(row)"
+                class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-indigo-600 dark:hover:bg-dark-700 dark:hover:text-indigo-400"
+              >
+                <Icon name="server" size="sm" />
+                <span class="whitespace-nowrap text-xs">{{ t("admin.groups.managePools") }}</span>
+              </button>
+              <button
                 @click="handleEdit(row)"
                 class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-primary-600 dark:hover:bg-dark-700 dark:hover:text-primary-400"
               >
@@ -391,7 +479,7 @@
                 <span class="text-xs">{{ t("common.edit") }}</span>
               </button>
               <button type="button" data-testid="group-fingerprint"
-                v-if="!authStore.isSimpleMode && !['composite', 'typesafe'].includes(row.platform)"
+                v-if="row.kind !== 'pool' && !authStore.isSimpleMode && !['composite', 'typesafe'].includes(row.platform)"
                 @click="$router.push(`/admin/iq-detection?fingerprint_group=${row.id}`)"
                 class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-ink-2 hover:bg-surface-3 hover:text-primary-600"
               >
@@ -420,7 +508,7 @@
                 </span>
               </button>
               <button
-                v-if="!authStore.isSimpleMode && row.platform === 'composite'"
+                v-if="row.kind !== 'pool' && !authStore.isSimpleMode && row.platform === 'composite'"
                 data-testid="group-composite-routes"
                 @click="handleCompositeRoutes(row)"
                 class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-cyan-600 dark:hover:bg-dark-700 dark:hover:text-cyan-400"
@@ -431,7 +519,7 @@
                 }}</span>
               </button>
               <button
-                v-if="!authStore.isSimpleMode"
+                v-if="row.kind !== 'pool' && !authStore.isSimpleMode"
                 data-testid="group-rate-multipliers"
                 @click="handleRateMultipliers(row)"
                 class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-purple-600 dark:hover:bg-dark-700 dark:hover:text-purple-400"
@@ -442,7 +530,7 @@
                 }}</span>
               </button>
               <button
-                v-if="!authStore.isSimpleMode"
+                v-if="row.kind !== 'pool' && !authStore.isSimpleMode"
                 data-testid="group-rpm-overrides"
                 @click="handleRPMOverrides(row)"
                 class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-orange-600 dark:hover:bg-dark-700 dark:hover:text-orange-400"
@@ -3732,8 +3820,14 @@
               <Icon name="menu" size="md" />
             </div>
             <div class="flex-1">
-              <div class="font-medium text-gray-900 dark:text-white">
-                {{ group.name }}
+              <div class="flex items-center gap-1.5 font-medium text-gray-900 dark:text-white">
+                <span>{{ group.name }}</span>
+                <span
+                  v-if="group.kind === 'pool'"
+                  class="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300"
+                >
+                  {{ t("admin.groups.kindBadge.pool") }}
+                </span>
               </div>
               <div class="text-xs text-gray-500 dark:text-gray-400">
                 <span
@@ -4196,11 +4290,30 @@
       @close="showRPMOverridesModal = false"
       @success="loadGroups"
     />
+
+    <!-- Account Pool Create/Edit Modal -->
+    <AccountPoolFormModal
+      :show="showPoolFormModal"
+      :pool="editingPool"
+      :copy-source-groups="groups"
+      @close="closePoolFormModal"
+      @saved="loadGroups"
+    />
+
+    <!-- User Group Pool References Modal -->
+    <GroupPoolRefsModal
+      :show="showPoolRefsModal"
+      :group="poolRefsTargetGroup"
+      @close="closePoolRefsModal"
+      @saved="loadGroups"
+      @view-pool-accounts="handleViewPoolAccountsFromRefs"
+    />
   </AppLayout>
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted, onUnmounted, watch } from "vue";
+import { ref, reactive, computed, getCurrentInstance, inject, onMounted, onUnmounted, watch } from "vue";
+import { routerKey } from "vue-router";
 import { useI18n } from "vue-i18n";
 import { useAppStore } from "@/stores/app";
 import { useAuthStore } from "@/stores/auth";
@@ -4215,6 +4328,7 @@ import type {
   CompositeRouteEndpoint,
   CompositeRouteMatchType,
   GroupI18n,
+  GroupKind,
   GroupPlatform,
   SubscriptionType,
 } from "@/types";
@@ -4239,6 +4353,8 @@ import Icon from "@/components/icons/Icon.vue";
 import GroupI18nField from "@/components/admin/group/GroupI18nField.vue";
 import GroupRateMultipliersModal from "@/components/admin/group/GroupRateMultipliersModal.vue";
 import GroupRPMOverridesModal from "@/components/admin/group/GroupRPMOverridesModal.vue";
+import AccountPoolFormModal from "@/components/admin/group/AccountPoolFormModal.vue";
+import GroupPoolRefsModal from "@/components/admin/group/GroupPoolRefsModal.vue";
 import GroupCapacityBadge from "@/components/common/GroupCapacityBadge.vue";
 import ReasoningEffortPolicyFields from "@/components/admin/group/ReasoningEffortPolicyFields.vue";
 import CodexManifestAccountsField from "@/components/admin/group/CodexManifestAccountsField.vue";
@@ -4548,6 +4664,12 @@ const statusOptions = computed(() => [
   { value: "inactive", label: t("admin.accounts.status.inactive") },
 ]);
 
+const kindOptions = computed(() => [
+  { value: "", label: t("admin.groups.kindFilter.allKinds") },
+  { value: "user", label: t("admin.groups.kindFilter.userGroup") },
+  { value: "pool", label: t("admin.groups.kindFilter.accountPool") },
+]);
+
 const exclusiveOptions = computed(() => [
   { value: "", label: t("admin.groups.allGroups") },
   { value: "true", label: t("admin.groups.exclusive") },
@@ -4610,13 +4732,14 @@ const subscriptionTypeOptions = computed(() => [
   { value: "subscription", label: t("admin.groups.subscription.subscription") },
 ]);
 
-// 降级分组选项（创建时）- 仅包含 anthropic 平台且未启用 claude_code_only 的分组
+// 降级分组选项（创建时）- 仅包含 anthropic 平台且未启用 claude_code_only 的用户分组
 const fallbackGroupOptions = computed(() => {
   const options: { value: number | null; label: string }[] = [
     { value: null, label: t("admin.groups.claudeCode.noFallback") },
   ];
   const eligibleGroups = groups.value.filter(
     (g) =>
+      (g.kind ?? "user") === "user" &&
       g.platform === "anthropic" &&
       !g.claude_code_only &&
       g.status === "active",
@@ -4635,6 +4758,7 @@ const fallbackGroupOptionsForEdit = computed(() => {
   const currentId = editingGroup.value?.id;
   const eligibleGroups = groups.value.filter(
     (g) =>
+      (g.kind ?? "user") === "user" &&
       g.platform === "anthropic" &&
       !g.claude_code_only &&
       g.status === "active" &&
@@ -4646,13 +4770,14 @@ const fallbackGroupOptionsForEdit = computed(() => {
   return options;
 });
 
-// 无效请求兜底分组选项（创建时）- 仅包含 anthropic 平台、非订阅且未配置兜底的分组
+// 无效请求兜底分组选项（创建时）- 仅包含 anthropic 平台、非订阅且未配置兜底的用户分组
 const invalidRequestFallbackOptions = computed(() => {
   const options: { value: number | null; label: string }[] = [
     { value: null, label: t("admin.groups.invalidRequestFallback.noFallback") },
   ];
   const eligibleGroups = groups.value.filter(
     (g) =>
+      (g.kind ?? "user") === "user" &&
       g.platform === "anthropic" &&
       g.status === "active" &&
       g.subscription_type !== "subscription" &&
@@ -4672,6 +4797,7 @@ const invalidRequestFallbackOptionsForEdit = computed(() => {
   const currentId = editingGroup.value?.id;
   const eligibleGroups = groups.value.filter(
     (g) =>
+      (g.kind ?? "user") === "user" &&
       g.platform === "anthropic" &&
       g.status === "active" &&
       g.subscription_type !== "subscription" &&
@@ -4687,18 +4813,23 @@ const invalidRequestFallbackOptionsForEdit = computed(() => {
 const canCopyAccountsFromGroup = (targetPlatform: GroupPlatform, sourcePlatform: GroupPlatform) =>
   targetPlatform === "composite" || sourcePlatform === targetPlatform;
 
+const getDirectAccountCount = (g: AdminGroup) =>
+  typeof g.direct_account_count === "number"
+    ? g.direct_account_count
+    : g.account_count || 0;
+
 const copyAccountsGroupLabel = (g: AdminGroup) => {
-  const count = g.account_count || 0;
+  const count = getDirectAccountCount(g);
   const platform = t("admin.groups.platforms." + g.platform, platformLabel(g.platform));
   return `${g.name} - ${platform} (${t("admin.groups.accountsCount", { count })})`;
 };
 
-// 复制账号的源分组选项（创建时）- 相同平台；composite 分组可汇总各平台账号
+// 复制账号的源分组选项（创建时）- 仅使用直属账号 > 0 的同平台分组；composite 分组可汇总各平台直属账号
 const copyAccountsGroupOptions = computed(() => {
   const eligibleGroups = groups.value.filter(
     (g) =>
       canCopyAccountsFromGroup(createForm.platform, g.platform) &&
-      (g.account_count || 0) > 0,
+      getDirectAccountCount(g) > 0,
   );
   return eligibleGroups.map((g) => ({
     value: g.id,
@@ -4706,13 +4837,13 @@ const copyAccountsGroupOptions = computed(() => {
   }));
 });
 
-// 复制账号的源分组选项（编辑时）- 相同平台；composite 分组可汇总各平台账号，排除自身
+// 复制账号的源分组选项（编辑时）- 仅使用直属账号 > 0 的同平台分组，排除自身
 const copyAccountsGroupOptionsForEdit = computed(() => {
   const currentId = editingGroup.value?.id;
   const eligibleGroups = groups.value.filter(
     (g) =>
       canCopyAccountsFromGroup(editForm.platform, g.platform) &&
-      (g.account_count || 0) > 0 &&
+      getDirectAccountCount(g) > 0 &&
       g.id !== currentId,
   );
   return eligibleGroups.map((g) => ({
@@ -4747,9 +4878,62 @@ const capacityMap = ref<
 const searchQuery = ref("");
 const filters = reactive({
   platform: "",
+  kind: "",
   status: "",
   is_exclusive: "",
 });
+const isPoolManagementEnabled = computed(
+  () => !authStore.isSimpleMode || groups.value.some((g) => g.kind !== undefined),
+);
+const injectedRouter = inject(routerKey, null);
+const currentVueInstance = getCurrentInstance();
+const navigateToPoolAccounts = (poolGroupId: number) => {
+  const target = {
+    path: "/admin/accounts",
+    query: {
+      source: "account-pool",
+      platform: "openai",
+      group: String(poolGroupId),
+    },
+  };
+  if (injectedRouter) {
+    void injectedRouter.push(target);
+    return;
+  }
+  const mockRouter = (currentVueInstance?.proxy as { $router?: { push?: (to: unknown) => unknown } } | null)?.$router;
+  if (mockRouter?.push) {
+    void mockRouter.push(target);
+  }
+};
+const showPoolFormModal = ref(false);
+const editingPool = ref<AdminGroup | null>(null);
+const showPoolRefsModal = ref(false);
+const poolRefsTargetGroup = ref<AdminGroup | null>(null);
+
+const openCreatePoolModal = () => {
+  editingPool.value = null;
+  showPoolFormModal.value = true;
+};
+const closePoolFormModal = () => {
+  showPoolFormModal.value = false;
+  editingPool.value = null;
+};
+const openPoolRefsModal = (group: AdminGroup) => {
+  poolRefsTargetGroup.value = group;
+  showPoolRefsModal.value = true;
+};
+const closePoolRefsModal = () => {
+  showPoolRefsModal.value = false;
+  poolRefsTargetGroup.value = null;
+};
+const handleViewPoolAccountsFromRefs = (poolGroupId: number) => {
+  closePoolRefsModal();
+  navigateToPoolAccounts(poolGroupId);
+};
+const handleKindFilterChange = () => {
+  pagination.page = 1;
+  loadGroups();
+};
 const pagination = reactive({
   page: 1,
   page_size: getPersistedPageSize(),
@@ -5507,6 +5691,11 @@ const deleteConfirmMessage = computed(() => {
   if (!deletingGroup.value) {
     return "";
   }
+  if (deletingGroup.value.kind === "pool") {
+    return t("admin.groups.poolDeleteConfirm", {
+      name: deletingGroup.value.name,
+    });
+  }
   if (deletingGroup.value.subscription_type === "subscription") {
     return t("admin.groups.deleteConfirmSubscription", {
       name: deletingGroup.value.name,
@@ -5567,6 +5756,7 @@ const loadGroups = async () => {
       pagination.page_size,
       {
         platform: (filters.platform as GroupPlatform) || undefined,
+        ...(filters.kind ? { kind: filters.kind as GroupKind } : {}),
         status: filters.status as any,
         is_exclusive: !authStore.isSimpleMode && filters.is_exclusive
           ? filters.is_exclusive === "true"
@@ -6015,6 +6205,11 @@ const handleCreateGroup = async () => {
 };
 
 const handleEdit = async (group: AdminGroup) => {
+  if (group.kind === "pool") {
+    editingPool.value = group;
+    showPoolFormModal.value = true;
+    return;
+  }
   editingGroup.value = group;
   editForm.name = group.name;
   editForm.description = group.description || "";
@@ -6623,17 +6818,29 @@ const handleDelete = (group: AdminGroup) => {
 
 const confirmDelete = async () => {
   if (!deletingGroup.value) return;
+  const isDeletingPool = deletingGroup.value.kind === "pool";
 
   try {
     await adminAPI.groups.delete(deletingGroup.value.id);
-    appStore.showSuccess(t("admin.groups.groupDeleted"));
+    appStore.showSuccess(
+      isDeletingPool ? t("admin.groups.poolDeleted") : t("admin.groups.groupDeleted"),
+    );
     showDeleteDialog.value = false;
     deletingGroup.value = null;
     loadGroups();
   } catch (error: any) {
-    appStore.showError(
-      error.response?.data?.detail || t("admin.groups.failedToDelete"),
-    );
+    const code =
+      error?.reason ||
+      error?.code ||
+      error?.response?.data?.reason ||
+      error?.response?.data?.code;
+    if (code === "POOL_GROUP_IN_USE") {
+      appStore.showError(t("admin.groups.poolInUseDeleteError"));
+    } else {
+      appStore.showError(
+        error.response?.data?.detail || t("admin.groups.failedToDelete"),
+      );
+    }
     console.error("Error deleting group:", error);
   }
 };
@@ -6817,8 +7024,11 @@ const handleClickOutside = (event: MouseEvent) => {
 // 打开排序弹窗
 const openSortModal = async () => {
   try {
-    // 获取所有分组（不分页）
-    const allGroups = await adminAPI.groups.getAll();
+    // 获取所有分组（含用户分组与号池，不分页）
+    const allGroups = await adminAPI.groups.getAll(undefined, {
+      kind: "all",
+      include_inactive: true,
+    });
     // 按 sort_order 排序
     sortableGroups.value = [...allGroups].sort(
       (a, b) => a.sort_order - b.sort_order,

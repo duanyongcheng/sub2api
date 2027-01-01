@@ -191,8 +191,20 @@ func groupCodexModelMetadata(
 	if modelID == "" {
 		return codexModelMetadataOverride{}, false
 	}
-	// 显式路由规则本身与平台无关，先取出来供后续两处判定共用。
-	routedAccountIDs := codexModelRoutingAccountIDs(group, modelID)
+	// 显式路由规则本身与平台无关，先取出来并与当前有效账号集求交集，避免已失效的路由 ID 屏蔽冲突检测。
+	rawRoutedAccountIDs := codexModelRoutingAccountIDs(group, modelID)
+	var routedAccountIDs []int64
+	if len(rawRoutedAccountIDs) > 0 && len(accounts) > 0 {
+		effectiveSet := make(map[int64]struct{}, len(accounts))
+		for i := range accounts {
+			effectiveSet[accounts[i].ID] = struct{}{}
+		}
+		for _, rid := range rawRoutedAccountIDs {
+			if _, ok := effectiveSet[rid]; ok {
+				routedAccountIDs = append(routedAccountIDs, rid)
+			}
+		}
+	}
 	routed := len(routedAccountIDs) > 0
 	upstreamModel := modelID
 	if platform == PlatformComposite {

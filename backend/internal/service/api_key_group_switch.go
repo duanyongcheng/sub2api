@@ -28,6 +28,9 @@ func (s *APIKeyService) SwitchGroup(ctx context.Context, keyID, userID, groupID 
 	if err != nil {
 		return nil, fmt.Errorf("get group: %w", err)
 	}
+	if group.IsPool() {
+		return nil, ErrPoolGroupNotBindable
+	}
 	if !group.IsActive() {
 		return nil, infraerrors.BadRequest("GROUP_NOT_ACTIVE", "target group is not active")
 	}

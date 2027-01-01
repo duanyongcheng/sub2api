@@ -90,4 +90,18 @@ describe('buildApiKeyGroupFilterOptions', () => {
   it('returns only the all-option when there are no groups', () => {
     expect(buildApiKeyGroupFilterOptions([], labels)).toEqual([{ value: null, label: 'All' }])
   })
+
+  it('excludes account pool groups (kind=pool) from user API key filter options', () => {
+    const groups = [
+      g({ id: 1, name: 'Plus Monthly', kind: 'user', is_exclusive: false }),
+      g({ id: 2, name: 'Plus Account Pool', kind: 'pool', is_exclusive: false }),
+      g({ id: 3, name: 'Inactive Pool', kind: 'pool', status: 'inactive' }),
+    ]
+    const opts = buildApiKeyGroupFilterOptions(groups, labels)
+    expect(opts).toEqual([
+      { value: null, label: 'All' },
+      { value: -2, label: 'Public', kind: 'group', disabled: true },
+      { value: 1, label: 'Plus Monthly' },
+    ])
+  })
 })

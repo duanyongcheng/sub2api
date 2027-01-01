@@ -140,7 +140,12 @@ describe("CodexManifestAccountsField", () => {
     expect(adminAPI.accounts.list).toHaveBeenCalledWith(
       1,
       20,
-      { search: "oauth", platform: "openai", group: "7" },
+      {
+        search: "oauth",
+        platform: "openai",
+        effective_group: "7",
+        purpose: "codex_manifest",
+      },
       expect.anything(),
     );
 

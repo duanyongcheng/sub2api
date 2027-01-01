@@ -53,7 +53,7 @@ func TestSimpleModeGroupIsolationSnapshot(t *testing.T) {
 	groupA, groupB := int64(10), int64(20)
 	repo := newBatchAccountQueryRepo()
 	svc := NewSchedulerSnapshotService(nil, nil, repo, nil, cfg)
-	bucket := svc.bucketFor(&groupB, PlatformOpenAI, SchedulerModeSingle)
+	bucket := svc.bucketForWithConfig(cfg, &groupB, PlatformOpenAI, SchedulerModeSingle)
 	require.Equal(t, groupB, bucket.GroupID)
 	require.ElementsMatch(t, []int64{groupA, groupB}, svc.normalizeGroupIDs([]int64{groupA, groupB}))
 	_, _, err := svc.ListSchedulableAccounts(context.Background(), &groupB, PlatformOpenAI, false)

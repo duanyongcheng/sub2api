@@ -29,6 +29,7 @@ type Group struct {
 	PeakEnd            string
 	PeakRateMultiplier float64
 	IsExclusive        bool
+	Kind               string
 	Status             string
 	Hydrated           bool // indicates the group was loaded from a trusted repository source
 	// DuplicateOperationID is internal persistence metadata used only to recover
@@ -138,10 +139,104 @@ type Group struct {
 	CreatedAt time.Time
 	UpdatedAt time.Time
 
-	AccountGroups           []AccountGroup
-	AccountCount            int64
-	ActiveAccountCount      int64
-	RateLimitedAccountCount int64
+	AccountGroups                []AccountGroup
+	DirectAccountCount           int64
+	AccountCount                 int64
+	AvailableAccountCount        int64
+	ActiveAccountCount           int64
+	RateLimitedAccountCount      int64
+	AuthFailed401Count           int64
+	OtherUnavailableAccountCount int64
+	PoolRefCount                 int64
+}
+
+type GroupHealthSummary struct {
+	DirectAccountCount           int64 `json:"direct_account_count"`
+	AccountCount                 int64 `json:"account_count"`
+	AvailableAccountCount        int64 `json:"available_account_count"`
+	ActiveAccountCount           int64 `json:"active_account_count"`
+	RateLimitedAccountCount      int64 `json:"rate_limited_account_count"`
+	AuthFailed401Count           int64 `json:"auth_failed_401_count"`
+	OtherUnavailableAccountCount int64 `json:"other_unavailable_account_count"`
+	PoolRefCount                 int64 `json:"pool_ref_count"`
+}
+
+type GroupPoolRefDetail struct {
+	PoolGroupID int64              `json:"pool_group_id"`
+	Name        string             `json:"name"`
+	Description string             `json:"description,omitempty"`
+	Platform    string             `json:"platform"`
+	Status      string             `json:"status"`
+	SortOrder   int                `json:"sort_order"`
+	CreatedAt   time.Time          `json:"created_at"`
+	Summary     GroupHealthSummary `json:"summary"`
+}
+
+type GroupPoolRefsView struct {
+	GroupID          int64                `json:"group_id"`
+	Refs             []GroupPoolRefDetail `json:"refs"`
+	EffectiveSummary GroupHealthSummary   `json:"effective_summary"`
+}
+
+type GroupPoolRefInput struct {
+	PoolGroupID int64 `json:"pool_group_id"`
+	SortOrder   int   `json:"sort_order"`
+}
+
+// NormalizeGroupKind defaults empty or legacy kind strings to GroupKindUser.
+func NormalizeGroupKind(kind string) string {
+	if strings.TrimSpace(kind) == GroupKindPool {
+		return GroupKindPool
+	}
+	return GroupKindUser
+}
+
+// ValidateGroupKind validates an explicit group kind parameter (empty defaults to user).
+func ValidateGroupKind(kind string) (string, error) {
+	trimmed := strings.TrimSpace(kind)
+	switch trimmed {
+	case "", GroupKindUser:
+		return GroupKindUser, nil
+	case GroupKindPool:
+		return GroupKindPool, nil
+	default:
+		return "", ErrInvalidGroupKind
+	}
+}
+
+func (g *Group) EffectiveKind() string {
+	if g == nil {
+		return GroupKindUser
+	}
+	return NormalizeGroupKind(g.Kind)
+}
+
+func (g *Group) IsPool() bool {
+	return g != nil && g.EffectiveKind() == GroupKindPool
+}
+
+func (g *Group) IsUserGroup() bool {
+	return g != nil && g.EffectiveKind() == GroupKindUser
+}
+
+func (g *Group) HealthSummary() GroupHealthSummary {
+	if g == nil {
+		return GroupHealthSummary{}
+	}
+	avail := g.AvailableAccountCount
+	if avail == 0 && g.ActiveAccountCount > 0 {
+		avail = g.ActiveAccountCount
+	}
+	return GroupHealthSummary{
+		DirectAccountCount:           g.DirectAccountCount,
+		AccountCount:                 g.AccountCount,
+		AvailableAccountCount:        avail,
+		ActiveAccountCount:           g.ActiveAccountCount,
+		RateLimitedAccountCount:      g.RateLimitedAccountCount,
+		AuthFailed401Count:           g.AuthFailed401Count,
+		OtherUnavailableAccountCount: g.OtherUnavailableAccountCount,
+		PoolRefCount:                 g.PoolRefCount,
+	}
 }
 
 // IsGroupBindableInSimpleMode is the shared policy for groups that may be

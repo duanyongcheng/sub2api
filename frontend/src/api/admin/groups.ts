@@ -6,7 +6,10 @@
 import { apiClient } from '../client'
 import type {
   AdminGroup,
+  GroupKind,
   GroupPlatform,
+  GroupPoolRefInput,
+  GroupPoolRefsResponse,
   CompositeModelRoute,
   CompositeModelRouteInput,
   CompositeRoutePreviewRequest,
@@ -33,6 +36,7 @@ export async function list(
   pageSize: number = 20,
   filters?: {
     platform?: GroupPlatform
+    kind?: GroupKind | 'all'
     status?: 'active' | 'inactive'
     is_exclusive?: boolean
     search?: string
@@ -57,11 +61,19 @@ export async function list(
 /**
  * Get all active groups (without pagination)
  * @param platform - Optional platform filter
- * @returns List of all active groups
+ * @param options - Optional kind and include_inactive filters
+ * @returns List of all matching groups
  */
-export async function getAll(platform?: GroupPlatform): Promise<AdminGroup[]> {
+export async function getAll(
+  platform?: GroupPlatform,
+  options?: { kind?: GroupKind | 'all'; include_inactive?: boolean }
+): Promise<AdminGroup[]> {
+  const params: Record<string, unknown> = {}
+  if (platform) params.platform = platform
+  if (options?.kind) params.kind = options.kind
+  if (options?.include_inactive !== undefined) params.include_inactive = options.include_inactive
   const { data } = await apiClient.get<AdminGroup[]>('/admin/groups/all', {
-    params: platform ? { platform } : undefined
+    params: Object.keys(params).length > 0 ? params : undefined
   })
   return data
 }
@@ -470,6 +482,21 @@ export async function getCapacitySummary(): Promise<
   return data
 }
 
+export async function getPoolRefs(id: number): Promise<GroupPoolRefsResponse> {
+  const { data } = await apiClient.get<GroupPoolRefsResponse>(`/admin/groups/${id}/pool-refs`)
+  return data
+}
+
+export async function updatePoolRefs(
+  id: number,
+  refs: GroupPoolRefInput[]
+): Promise<GroupPoolRefsResponse> {
+  const { data } = await apiClient.put<GroupPoolRefsResponse>(`/admin/groups/${id}/pool-refs`, {
+    refs
+  })
+  return data
+}
+
 export const groupsAPI = {
   list,
   getAll,
@@ -477,6 +504,8 @@ export const groupsAPI = {
   getAllIncludingInactive,
   getLiveCapability,
   getById,
+  getPoolRefs,
+  updatePoolRefs,
   getModelAllowlistCandidates,
   create,
   duplicate,

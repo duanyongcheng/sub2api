@@ -70,6 +70,10 @@ func (Group) Fields() []ent.Field {
 			Comment("高峰时段叠加倍率，仅在 peak_rate_enabled 且处于 [peak_start, peak_end) 时乘入文本倍率"),
 		field.Bool("is_exclusive").
 			Default(false),
+		field.String("kind").
+			MaxLen(20).
+			Default(domain.GroupKindUser).
+			Comment("分组角色：user 用户分组 / pool 内部账号池"),
 		field.String("status").
 			MaxLen(20).
 			Default(domain.StatusActive),
@@ -337,6 +341,7 @@ func (Group) Edges() []ent.Edge {
 func (Group) Indexes() []ent.Index {
 	return []ent.Index{
 		// name 字段已在 Fields() 中声明 Unique()，无需重复索引
+		index.Fields("kind"),
 		index.Fields("status"),
 		index.Fields("platform"),
 		index.Fields("subscription_type"),

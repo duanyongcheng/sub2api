@@ -175,6 +175,7 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 				group.FieldName,
 				group.FieldPlatform,
 				group.FieldIsExclusive,
+				group.FieldKind,
 				group.FieldStatus,
 				group.FieldSubscriptionType,
 				group.FieldRateMultiplier,
@@ -232,7 +233,8 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 				group.FieldProfitControlEnabled,
 				group.FieldProfitMinMargin,
 				group.FieldProfitSafetyBuffer,
-				// OpenAI 选号从 ctx 分组读取隐私门，漏选会放行未设置隐私的账号。
+				// OpenAI 选号从 ctx 分组读取隐私门与 OAuth 门，漏选会放行不符合策略的账号。
+				group.FieldRequireOauthOnly,
 				group.FieldRequirePrivacySet,
 			)
 		}).
@@ -987,6 +989,7 @@ func groupEntityToService(g *dbent.Group) *service.Group {
 		Platform:                        g.Platform,
 		RateMultiplier:                  g.RateMultiplier,
 		IsExclusive:                     g.IsExclusive,
+		Kind:                            service.NormalizeGroupKind(g.Kind),
 		Status:                          g.Status,
 		Hydrated:                        true,
 		DuplicateOperationID:            derefString(g.DuplicateOperationID),

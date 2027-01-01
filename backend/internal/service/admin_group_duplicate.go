@@ -94,11 +94,31 @@ func cloneGroupMessagesDispatchModelConfig(value OpenAIMessagesDispatchModelConf
 }
 
 func cloneGroupForDuplicate(source *Group, operationID string) *Group {
+	if source != nil && source.IsPool() {
+		return &Group{
+			Name:                         duplicateGroupName(source.Name, 1),
+			Description:                  source.Description,
+			I18n:                         cloneGroupI18nForDuplicate(source.I18n),
+			Platform:                     PlatformOpenAI,
+			Kind:                         GroupKindPool,
+			RateMultiplier:               1.0,
+			Status:                       duplicateGroupInactiveStatus,
+			DuplicateOperationID:         operationID,
+			SubscriptionType:             SubscriptionTypeStandard,
+			ImageRateMultiplier:          1.0,
+			BatchImageDiscountMultiplier: defaultBatchImageDiscountMultiplier,
+			BatchImageHoldMultiplier:     defaultBatchImageHoldMultiplier,
+			VideoRateMultiplier:          1.0,
+			PeakRateMultiplier:           1.0,
+			SortOrder:                    source.SortOrder,
+		}
+	}
 	return &Group{
 		Name:                            duplicateGroupName(source.Name, 1),
 		Description:                     source.Description,
 		I18n:                            cloneGroupI18nForDuplicate(source.I18n),
 		Platform:                        source.Platform,
+		Kind:                            source.EffectiveKind(),
 		RateMultiplier:                  source.RateMultiplier,
 		PeakRateEnabled:                 source.PeakRateEnabled,
 		PeakStart:                       source.PeakStart,
@@ -212,6 +232,9 @@ func (s *adminServiceImpl) DuplicateGroup(ctx context.Context, id int64, actorSc
 	if err != nil {
 		return nil, err
 	}
+	if source.IsPool() && s.cfg != nil && s.cfg.UsesSharedSimpleModePool() {
+		return nil, ErrPoolUnsupportedInSharedMode
+	}
 	if s.groupDuplicateRepo == nil {
 		return nil, errors.New("group duplicate repository is not configured")
 	}
@@ -224,6 +247,7 @@ func (s *adminServiceImpl) DuplicateGroup(ctx context.Context, id int64, actorSc
 		duplicate.CreatedAt = time.Time{}
 		duplicate.UpdatedAt = time.Time{}
 		if err := s.groupDuplicateRepo.CreateFromSource(ctx, duplicate, source.ID); err == nil {
+			s.invalidateGroupRelatedCaches(ctx, duplicate.ID)
 			hydrated, loadErr := s.groupRepo.GetByID(ctx, duplicate.ID)
 			if loadErr != nil {
 				return nil, fmt.Errorf("load duplicate group: %w", loadErr)

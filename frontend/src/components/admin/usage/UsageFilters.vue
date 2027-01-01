@@ -526,8 +526,12 @@ watch(
 onMounted(async () => {
   document.addEventListener('click', onDocumentClick)
   try {
-    const gs = await adminAPI.groups.list(1, 1000)
-    groupOptions.value.push(...gs.items.map((g: any) => ({ value: g.id, label: g.name })))
+    const gs = await adminAPI.groups.list(1, 1000, { kind: 'user' })
+    groupOptions.value.push(
+      ...gs.items
+        .filter((g: any) => (g.kind ?? 'user') === 'user')
+        .map((g: any) => ({ value: g.id, label: g.name }))
+    )
   } catch {
     // Ignore filter option loading errors (page still usable)
   }

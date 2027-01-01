@@ -258,7 +258,7 @@ func visiblePublicGroups(cfg *IQDetectionConfig, allowedGroups []Group) ([]int64
 	allowed := make(map[int64]*Group, len(allowedGroups))
 	for i := range allowedGroups {
 		g := &allowedGroups[i]
-		if g.ID > 0 {
+		if g.ID > 0 && !g.IsPool() {
 			allowed[g.ID] = g
 		}
 	}

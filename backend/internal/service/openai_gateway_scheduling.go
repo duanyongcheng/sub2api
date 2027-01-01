@@ -1044,7 +1044,7 @@ func (s *OpenAIGatewayService) selectAccountForModelWithExclusionsStickyHit(ctx 
 		return nil, false, noAvailableOpenAISelectionError(requestedModel, compactBlocked, filterStats.summary(""))
 	}
 
-	hydrated, err := s.schedulerSnapshot.hydrateSelectedAccount(ctx, groupID, selected)
+	hydrated, err := s.schedulerSnapshot.hydrateSelectedAccountWithConfig(ctx, s.cfg, groupID, selected)
 	if err != nil {
 		return nil, false, err
 	}
@@ -1120,7 +1120,7 @@ func (s *OpenAIGatewayService) tryStickySessionHit(ctx context.Context, groupID 
 		return nil
 	}
 	account = s.recheckSelectedOpenAIAccountFromDB(ctx, account, groupID, platform, requestedModel, requireCompact, requiredCapability)
-	if account == nil || !s.openAIAccountMatchesSchedulingGroup(account, groupID) {
+	if account == nil || !s.openAIAccountMatchesSchedulingGroupWithContext(ctx, account, groupID) {
 		_ = s.deleteStickySessionAccountID(ctx, groupID, sessionHash)
 		return nil
 	}
@@ -1252,6 +1252,8 @@ func (s *OpenAIGatewayService) isBetterAccount(candidate, current *Account) bool
 func (s *OpenAIGatewayService) SelectAccountWithLoadAwareness(ctx context.Context, groupID *int64, sessionHash string, requestedModel string, excludedIDs map[int64]struct{}) (*AccountSelectionResult, error) {
 	ctx = s.withOpenAIQuotaAutoPauseContext(ctx)
 	ctx = s.withOpenAIGroupPrivacyRequirement(ctx, groupID)
+	ctx = s.withOpenAIGroupOAuthOnlyRequirement(ctx, groupID)
+	ctx = withSelectionScheduledGroupID(ctx, groupID)
 	// 分组利润控制：legacy 公共入口同样装门，保证不经
 	// selectAccountWithScheduler 的调用方也无法绕过利润准入。
 	ctx = s.withOpenAIProfitControlGate(ctx, groupID)
@@ -1259,6 +1261,8 @@ func (s *OpenAIGatewayService) SelectAccountWithLoadAwareness(ctx context.Contex
 }
 
 func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Context, groupID *int64, platform string, sessionHash string, requestedModel string, excludedIDs map[int64]struct{}, requireCompact bool, requiredCapability OpenAIEndpointCapability, useUpstreamTokenCost bool, requiredTransport OpenAIUpstreamTransport) (*AccountSelectionResult, error) {
+	ctx = withSelectionScheduledGroupID(ctx, groupID)
+	ctx = s.withOpenAIGroupOAuthOnlyRequirement(ctx, groupID)
 	ctx = s.withOpenAIVideoSchedulingChannelContext(ctx, groupID)
 	platform = NormalizeOpenAICompatiblePlatform(platform)
 	if s.checkChannelPricingRestriction(ctx, groupID, requestedModel) {
@@ -1351,7 +1355,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 					account = s.recheckSelectedOpenAIAccountFromDB(ctx, account, groupID, platform, requestedModel, requireCompact, requiredCapability)
 					if account == nil {
 						_ = s.deleteStickySessionAccountID(ctx, groupID, sessionHash)
-					} else if !s.openAIAccountMatchesSchedulingGroup(account, groupID) {
+					} else if !s.openAIAccountMatchesSchedulingGroupWithContext(ctx, account, groupID) {
 						_ = s.deleteStickySessionAccountID(ctx, groupID, sessionHash)
 					} else if s.isOpenAIAccountRequestRuntimeBlocked(account, requestedModel) {
 						_ = s.deleteStickySessionAccountID(ctx, groupID, sessionHash)
@@ -1403,12 +1407,17 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 		return a
 	}
 	baseCandidateCount := 0
+	requiresOAuthOnly := s.openAIGroupRequiresOAuthOnly(ctx, groupID)
 	filterStats := openAISelectionFilterStats{pool: len(accounts)}
 	candidates := make([]*Account, 0, len(accounts))
 	for i := range accounts {
 		acc := &accounts[i]
 		if isExcluded(acc.ID) {
 			filterStats.exclude("excluded")
+			continue
+		}
+		if requiresOAuthOnly && acc.Type == AccountTypeAPIKey {
+			filterStats.exclude("oauth_only_required")
 			continue
 		}
 		// Scheduler snapshots can be temporarily stale (bucket rebuild is throttled);
@@ -1675,7 +1684,7 @@ func (s *OpenAIGatewayService) listSchedulableAccountsSinglePlatform(ctx context
 		return nil, nil
 	}
 	if s.schedulerSnapshot != nil {
-		accounts, _, err := s.schedulerSnapshot.ListSchedulableAccounts(ctx, groupID, platform, false)
+		accounts, _, err := s.schedulerSnapshot.listSchedulableAccountsWithConfig(ctx, s.cfg, groupID, platform, false)
 		if err != nil {
 			return accounts, err
 		}
@@ -1787,6 +1796,9 @@ func (s *OpenAIGatewayService) recheckSelectedOpenAIAccountFromDBBeforeProfit(ct
 	ctx = s.withOpenAIVideoSchedulingChannelContext(ctx, groupID)
 	platform = NormalizeOpenAICompatiblePlatform(platform)
 	if s.schedulerSnapshot == nil || s.accountRepo == nil {
+		if s.openAIGroupRequiresOAuthOnly(ctx, groupID) && account.Type == AccountTypeAPIKey {
+			return nil
+		}
 		if s.openAIGroupRequiresPrivacySet(ctx, groupID) && !account.IsPrivacySet() {
 			return nil
 		}
@@ -1809,7 +1821,10 @@ func (s *OpenAIGatewayService) recheckSelectedOpenAIAccountFromDBBeforeProfit(ct
 	if err != nil || latest == nil {
 		return nil
 	}
-	if !s.openAIAccountMatchesSchedulingGroup(latest, groupID) {
+	if !s.openAIAccountMatchesSchedulingGroupWithContext(ctx, latest, groupID) {
+		return nil
+	}
+	if s.openAIGroupRequiresOAuthOnly(ctx, groupID) && latest.Type == AccountTypeAPIKey {
 		return nil
 	}
 	if s.openAIGroupRequiresPrivacySet(ctx, groupID) && !latest.IsPrivacySet() {
@@ -1833,9 +1848,39 @@ func (s *OpenAIGatewayService) recheckSelectedOpenAIAccountFromDBBeforeProfit(ct
 	return latest
 }
 
-func (s *OpenAIGatewayService) openAIAccountMatchesSchedulingGroup(account *Account, groupID *int64) bool {
+// InvalidateEffectiveGroupCache clears the scheduler snapshot service's effective group cache.
+func (s *OpenAIGatewayService) InvalidateEffectiveGroupCache() {
+	if s != nil && s.schedulerSnapshot != nil {
+		s.schedulerSnapshot.InvalidateEffectiveGroupCache()
+	}
+}
+
+func (s *OpenAIGatewayService) openAIAccountMatchesSchedulingGroupWithContext(ctx context.Context, account *Account, groupID *int64) bool {
+	if account == nil {
+		return false
+	}
+	if s != nil && s.schedulerSnapshot != nil {
+		return s.schedulerSnapshot.AccountBelongsToEffectiveGroupWithConfig(ctx, s.cfg, account, groupID)
+	}
 	if s != nil && s.cfg.UsesSharedSimpleModePool() {
-		return account != nil
+		if len(account.Groups) > 0 {
+			foundPool := false
+			for _, g := range account.Groups {
+				if g == nil {
+					continue
+				}
+				if g.IsUserGroup() {
+					return true
+				}
+				if g.IsPool() {
+					foundPool = true
+				}
+			}
+			if foundPool {
+				return false
+			}
+		}
+		return true
 	}
 	return account.matchesSchedulingGroup(groupID)
 }
@@ -1897,7 +1942,8 @@ func (s *OpenAIGatewayService) isOpenAIAccountBlockedBySchedulingThreshold(ctx c
 }
 
 func (s *OpenAIGatewayService) newSelectionResult(ctx context.Context, groupID *int64, account *Account, acquired bool, release func(), waitPlan *AccountWaitPlan) (*AccountSelectionResult, error) {
-	hydrated, err := s.schedulerSnapshot.hydrateSelectedAccount(ctx, groupID, account)
+	ctx = withSelectionScheduledGroupIDAndConfig(ctx, groupID, s.cfg)
+	hydrated, err := s.schedulerSnapshot.hydrateSelectedAccountWithConfig(ctx, s.cfg, groupID, account)
 	if err != nil {
 		return nil, err
 	}

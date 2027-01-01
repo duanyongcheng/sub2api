@@ -554,6 +554,60 @@ export type GroupPlatform = AccountPlatform | 'composite'
 
 export type VideoModelPrices = Record<string, Record<string, number>>
 
+export type GroupKind = 'user' | 'pool'
+
+export interface GroupHealthSummary {
+  direct_account_count: number
+  account_count: number
+  available_account_count: number
+  active_account_count: number
+  rate_limited_account_count: number
+  auth_failed_401_count: number
+  other_unavailable_account_count: number
+  pool_ref_count: number
+}
+
+export interface GroupPoolRefItem {
+  pool_group_id: number
+  name: string
+  description?: string
+  platform: GroupPlatform
+  status: 'active' | 'inactive'
+  sort_order: number
+  created_at: string
+  summary: GroupHealthSummary
+}
+
+export interface GroupPoolRefsResponse {
+  group_id: number
+  refs: GroupPoolRefItem[]
+  effective_summary: GroupHealthSummary
+}
+
+export interface GroupPoolRefInput {
+  pool_group_id: number
+  sort_order?: number
+}
+
+export type AccountGroupBindMode = 'append' | 'remove' | 'replace'
+
+export interface BulkUpdateAccountFilters {
+  platform?: string
+  type?: string
+  status?: string
+  group?: string
+  search?: string
+  privacy_mode?: string
+}
+
+export interface BulkBindAccountsRequest {
+  account_ids?: number[]
+  filters?: BulkUpdateAccountFilters
+  group_ids: number[]
+  mode: AccountGroupBindMode
+  confirm_mixed_channel_risk?: boolean
+}
+
 export type SubscriptionType = 'standard' | 'subscription'
 
 export interface OpenAIMessagesDispatchModelConfig {
@@ -646,6 +700,7 @@ export interface Group {
 }
 
 export interface AdminGroup extends Group {
+  kind?: GroupKind
   // 管理端的 name / description 始终是原字段，各语言译文另放在 i18n 里
   i18n?: GroupI18n
   force_openai_fast: boolean
@@ -668,10 +723,15 @@ export interface AdminGroup extends Group {
   // 支持的模型系列（仅 antigravity 平台使用）
   supported_model_scopes?: string[]
 
-  // 分组下账号数量（仅管理员可见）
+  // 分组下账号数量与健康摘要（仅管理员可见）
+  direct_account_count?: number
   account_count?: number
+  available_account_count?: number
   active_account_count?: number
   rate_limited_account_count?: number
+  auth_failed_401_count?: number
+  other_unavailable_account_count?: number
+  pool_ref_count?: number
 
   // OpenAI Messages 调度配置（仅 openai 平台使用）
   default_mapped_model?: string
@@ -817,6 +877,7 @@ export interface UpdateApiKeyRequest {
 
 export interface CreateGroupRequest {
   name: string
+  kind?: GroupKind
   description?: string | null
   i18n?: GroupI18n
   platform?: GroupPlatform
@@ -885,6 +946,7 @@ export interface CreateGroupRequest {
 
 export interface UpdateGroupRequest {
   name?: string
+  kind?: GroupKind
   description?: string | null
   i18n?: GroupI18n
   platform?: GroupPlatform
@@ -1345,6 +1407,7 @@ export interface Account {
   rate_multiplier?: number // Account billing multiplier (>=0, 0 means free)
   status: 'active' | 'inactive' | 'error'
   error_message: string | null
+  blocking_error_code?: number | null
   last_used_at: string | null
   expires_at: number | null
   auto_pause_on_expired: boolean
@@ -1352,7 +1415,7 @@ export interface Account {
   updated_at: string
   proxy?: Proxy
   group_ids?: number[] // Groups this account belongs to
-  groups?: Group[] // Preloaded group objects
+  groups?: (Group | AdminGroup)[] // Preloaded group objects
 
   // Rate limit & scheduling fields
   schedulable: boolean

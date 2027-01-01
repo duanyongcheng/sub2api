@@ -67,6 +67,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 )
@@ -86,6 +87,42 @@ const (
 )
 
 type openAIProfitControlGateCtxKey struct{}
+
+type selectionScheduledGroupIDCtxKey struct{}
+
+type selectionScheduledGroupIDHolder struct {
+	groupID *int64
+	cfg     *config.Config
+}
+
+func withSelectionScheduledGroupID(ctx context.Context, groupID *int64) context.Context {
+	return withSelectionScheduledGroupIDAndConfig(ctx, groupID, nil)
+}
+
+func withSelectionScheduledGroupIDAndConfig(ctx context.Context, groupID *int64, cfg *config.Config) context.Context {
+	var cloned *int64
+	if groupID != nil {
+		v := *groupID
+		cloned = &v
+	}
+	if cfg == nil && ctx != nil {
+		if prev, ok := ctx.Value(selectionScheduledGroupIDCtxKey{}).(selectionScheduledGroupIDHolder); ok {
+			cfg = prev.cfg
+		}
+	}
+	return context.WithValue(ctx, selectionScheduledGroupIDCtxKey{}, selectionScheduledGroupIDHolder{groupID: cloned, cfg: cfg})
+}
+
+func scheduledGroupIDFromSelectionContext(ctx context.Context) (*int64, *config.Config, bool) {
+	if ctx == nil {
+		return nil, nil, false
+	}
+	holder, ok := ctx.Value(selectionScheduledGroupIDCtxKey{}).(selectionScheduledGroupIDHolder)
+	if !ok {
+		return nil, nil, false
+	}
+	return holder.groupID, holder.cfg, true
+}
 
 // openAIProfitControlSuppressCtxKey 标记本请求显式跳过利润门（独立图片/视频
 // 端点、Grok 媒体、count_tokens、live 等利润门范围外流量）。所有装门点看到该
@@ -277,18 +314,31 @@ func attachSelectionProfitGate(ctx context.Context, sel *AccountSelectionResult)
 	if sel == nil {
 		return nil
 	}
-	if gate, ok := ctx.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate); ok && gate != nil {
-		sel.profitGate = gate
+	if ctx != nil {
+		if gate, ok := ctx.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate); ok && gate != nil {
+			sel.profitGate = gate
+		}
+		if gid, cfg, ok := scheduledGroupIDFromSelectionContext(ctx); ok && !sel.hasScheduledGroup {
+			sel.scheduledGroupID = gid
+			sel.scheduledCfg = cfg
+			sel.hasScheduledGroup = true
+		}
 	}
 	return sel
 }
 
-// ContextWithSelectionProfitGate 把选号时真实生效的利润门重放到 ctx 上。
+// ContextWithSelectionProfitGate 把选号时真实生效的利润门与被调度分组重放到 ctx 上。
 // handler 在拿到选号结果后必须用返回的 ctx 做抢槽后终检
 // （ProfitControlVetoLatest / GatewayProfitControlVetoLatest）与准入后粘性
 // 绑定，否则这两步会因为看不到调度栈内安装的门而退化为空操作。
 func ContextWithSelectionProfitGate(ctx context.Context, sel *AccountSelectionResult) context.Context {
-	if sel == nil || sel.profitGate == nil {
+	if sel == nil {
+		return ctx
+	}
+	if sel.scheduledGroupID != nil || sel.scheduledCfg.SimpleModeGroupIsolationEnabled() || sel.scheduledCfg.UsesSharedSimpleModePool() {
+		ctx = withSelectionScheduledGroupIDAndConfig(ctx, sel.scheduledGroupID, sel.scheduledCfg)
+	}
+	if sel.profitGate == nil {
 		return ctx
 	}
 	if existing, ok := ctx.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate); ok && existing == sel.profitGate {

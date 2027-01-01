@@ -26,6 +26,7 @@ import (
 	dbpredicate "github.com/Wei-Shaw/sub2api/ent/predicate"
 	dbproxy "github.com/Wei-Shaw/sub2api/ent/proxy"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -157,6 +158,14 @@ func createAccountRecord(ctx context.Context, client *dbent.Client, account *ser
 		SetErrorMessage(account.ErrorMessage).
 		SetSchedulable(account.Schedulable).
 		SetAutoPauseOnExpired(account.AutoPauseOnExpired)
+
+	blockingCode := account.BlockingErrorCode
+	if blockingCode == nil && account.Status == service.StatusError {
+		blockingCode = service.ExtractBlockingErrorCode(account.ErrorMessage)
+	}
+	if blockingCode != nil {
+		builder.SetBlockingErrorCode(*blockingCode)
+	}
 
 	if account.RateMultiplier != nil {
 		builder.SetRateMultiplier(*account.RateMultiplier)
@@ -536,6 +545,16 @@ func (r *accountRepository) updateLockedAccount(
 		schedulable = false
 	}
 
+	var blockingCode *int
+	if account.Status == service.StatusError {
+		blockingCode = account.BlockingErrorCode
+		if blockingCode == nil {
+			blockingCode = service.ExtractBlockingErrorCode(account.ErrorMessage)
+		}
+	} else if account.TempUnschedulableUntil != nil && account.TempUnschedulableUntil.After(time.Now()) {
+		blockingCode = service.ExtractBlockingErrorCode(account.TempUnschedulableReason)
+	}
+
 	builder := client.Account.UpdateOneID(account.ID).
 		SetPlatform(account.Platform).
 		SetType(account.Type).
@@ -547,6 +566,11 @@ func (r *accountRepository) updateLockedAccount(
 		SetErrorMessage(account.ErrorMessage).
 		SetSchedulable(schedulable).
 		SetAutoPauseOnExpired(account.AutoPauseOnExpired)
+	if blockingCode != nil {
+		builder.SetBlockingErrorCode(*blockingCode)
+	} else {
+		builder.ClearBlockingErrorCode()
+	}
 
 	if settings.SetName {
 		builder.SetName(account.Name)
@@ -1173,7 +1197,7 @@ func (r *accountRepository) ListOpsAccountsForStats(ctx context.Context, platfor
 		q = q.Where(dbaccount.PlatformEQ(platformFilter))
 	}
 	if groupIDFilter != nil && *groupIDFilter > 0 {
-		q = q.Where(dbaccount.HasAccountGroupsWith(dbaccountgroup.GroupIDEQ(*groupIDFilter)))
+		q = q.Where(effectiveAccountGroupMemberPredicate(*groupIDFilter))
 	}
 
 	accounts, err := q.
@@ -1514,12 +1538,17 @@ func (r *accountRepository) BatchUpdateLastUsed(ctx context.Context, updates map
 }
 
 func (r *accountRepository) SetError(ctx context.Context, id int64, errorMsg string) error {
-	_, err := r.client.Account.Update().
+	upd := r.client.Account.Update().
 		Where(dbaccount.IDEQ(id)).
 		SetStatus(service.StatusError).
 		SetErrorMessage(errorMsg).
-		SetSchedulable(false).
-		Save(ctx)
+		SetSchedulable(false)
+	if code := service.ExtractBlockingErrorCode(errorMsg); code != nil {
+		upd.SetBlockingErrorCode(*code)
+	} else {
+		upd.ClearBlockingErrorCode()
+	}
+	_, err := upd.Save(ctx)
 	if err != nil {
 		return err
 	}
@@ -1541,6 +1570,7 @@ func (r *accountRepository) SetGrokCredentialErrorIfMatch(
 		UPDATE accounts AS a
 		SET status = $1,
 			error_message = $2,
+			blocking_error_code = CASE WHEN $2 ~ '(\(401\)|(^|[^0-9A-Za-z])(OAuth 401|HTTP 401|status 401|returned 401:|error code 401:)([^0-9]|$))' THEN 401 ELSE NULL END,
 			schedulable = false,
 			updated_at = NOW()
 		WHERE a.id = $3
@@ -1601,6 +1631,7 @@ func (r *accountRepository) SetGrokOAuthErrorIfCredentialsUnchanged(
 		UPDATE accounts AS a
 		SET status = $1,
 			error_message = $2,
+			blocking_error_code = CASE WHEN $2 ~ '(\(401\)|(^|[^0-9A-Za-z])(OAuth 401|HTTP 401|status 401|returned 401:|error code 401:)([^0-9]|$))' THEN 401 ELSE NULL END,
 			schedulable = FALSE,
 			updated_at = NOW()
 		WHERE a.id = $3
@@ -1746,6 +1777,7 @@ func (r *accountRepository) SetGrokOAuthRefreshErrorIfCredentialsUnchanged(
 		UPDATE accounts AS a
 		SET status = $1,
 			error_message = $2,
+			blocking_error_code = CASE WHEN $2 ~ '(\(401\)|(^|[^0-9A-Za-z])(OAuth 401|HTTP 401|status 401|returned 401:|error code 401:)([^0-9]|$))' THEN 401 ELSE NULL END,
 			schedulable = FALSE,
 			updated_at = NOW()
 		WHERE a.id = $3
@@ -1807,6 +1839,7 @@ func (r *accountRepository) SetGrokOAuthRefreshTempUnschedulableIfCredentialsUnc
 		UPDATE accounts AS a
 		SET temp_unschedulable_until = $1,
 			temp_unschedulable_reason = $2,
+			blocking_error_code = CASE WHEN $2 ~ '(\(401\)|(^|[^0-9A-Za-z])(OAuth 401|HTTP 401|status 401|returned 401:|error code 401:)([^0-9]|$)|"status_code"\s*:\s*401([^0-9]|$))' THEN 401 ELSE NULL END,
 			updated_at = NOW()
 		WHERE a.id = $3
 			AND a.deleted_at IS NULL
@@ -1931,6 +1964,7 @@ func (r *accountRepository) ClearError(ctx context.Context, id int64) error {
 		Where(dbaccount.IDEQ(id)).
 		SetStatus(service.StatusActive).
 		SetErrorMessage("").
+		ClearBlockingErrorCode().
 		Save(ctx)
 	if err != nil {
 		return err
@@ -2084,7 +2118,9 @@ func (r *accountRepository) BindGroups(ctx context.Context, accountID int64, gro
 }
 
 func (r *accountRepository) ListSchedulable(ctx context.Context) ([]service.Account, error) {
-	accounts, err := r.schedulableAccountsQuery(time.Now()).All(ctx)
+	accounts, err := r.schedulableAccountsQuery(time.Now()).
+		Where(notPoolOnlyAccountPredicate()).
+		All(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -2167,25 +2203,57 @@ func (r *accountRepository) ListSchedulableCapacityByGroupIDs(ctx context.Contex
 	}
 
 	rows, err := r.sql.QueryContext(ctx, `
+		WITH target_groups AS (
+			SELECT g.id, COALESCE(NULLIF(g.kind, ''), 'user') AS kind, g.require_oauth_only
+			FROM groups g
+			WHERE g.id = ANY($1) AND g.deleted_at IS NULL
+		),
+		effective_sources AS (
+			SELECT tg.id AS target_group_id, tg.id AS source_group_id, tg.require_oauth_only
+			FROM target_groups tg
+			UNION
+			SELECT tg.id AS target_group_id, gpr.pool_group_id AS source_group_id, tg.require_oauth_only
+			FROM target_groups tg
+			JOIN group_pool_refs gpr ON gpr.group_id = tg.id
+			JOIN groups pg ON pg.id = gpr.pool_group_id
+			WHERE tg.kind = 'user'
+			  AND pg.deleted_at IS NULL
+			  AND pg.kind = 'pool'
+			  AND pg.status = 'active'
+		),
+		dedup_accounts AS (
+			SELECT DISTINCT ON (es.target_group_id, a.id)
+				es.target_group_id AS group_id,
+				a.id AS account_id,
+				a.concurrency,
+				COALESCE(a.extra, '{}'::jsonb)::text AS extra,
+				a.session_window_start,
+				a.session_window_end,
+				COALESCE(a.session_window_status, '') AS session_window_status,
+				a.priority
+			FROM effective_sources es
+			JOIN account_groups ag ON ag.group_id = es.source_group_id
+			JOIN accounts a ON a.id = ag.account_id
+			WHERE a.deleted_at IS NULL
+				AND (NOT es.require_oauth_only OR a.type <> 'apikey')
+				AND a.status = $2
+				AND a.schedulable = TRUE
+				AND (a.temp_unschedulable_until IS NULL OR a.temp_unschedulable_until <= $3)
+				AND (a.expires_at IS NULL OR a.expires_at > $3 OR a.auto_pause_on_expired = FALSE)
+				AND (a.overload_until IS NULL OR a.overload_until <= $3)
+				AND (a.rate_limit_reset_at IS NULL OR a.rate_limit_reset_at <= $3)
+			ORDER BY es.target_group_id ASC, a.id ASC
+		)
 		SELECT
-			ag.group_id,
-			a.id AS account_id,
-			a.concurrency,
-			COALESCE(a.extra, '{}'::jsonb)::text AS extra,
-			a.session_window_start,
-			a.session_window_end,
-			COALESCE(a.session_window_status, '') AS session_window_status
-		FROM account_groups ag
-		JOIN accounts a ON a.id = ag.account_id
-		WHERE ag.group_id = ANY($1)
-			AND a.deleted_at IS NULL
-			AND a.status = $2
-			AND a.schedulable = TRUE
-			AND (a.temp_unschedulable_until IS NULL OR a.temp_unschedulable_until <= $3)
-			AND (a.expires_at IS NULL OR a.expires_at > $3 OR a.auto_pause_on_expired = FALSE)
-			AND (a.overload_until IS NULL OR a.overload_until <= $3)
-			AND (a.rate_limit_reset_at IS NULL OR a.rate_limit_reset_at <= $3)
-		ORDER BY ag.group_id ASC, ag.priority ASC, a.priority ASC, a.id ASC
+			group_id,
+			account_id,
+			concurrency,
+			extra,
+			session_window_start,
+			session_window_end,
+			session_window_status
+		FROM dedup_accounts
+		ORDER BY group_id ASC, priority ASC, account_id ASC
 	`, pq.Array(groupIDs), service.StatusActive, time.Now())
 	if err != nil {
 		return nil, err
@@ -2229,6 +2297,7 @@ func (r *accountRepository) ListSchedulableByPlatform(ctx context.Context, platf
 			dbaccount.PlatformEQ(platform),
 			dbaccount.StatusEQ(service.StatusActive),
 			dbaccount.SchedulableEQ(true),
+			notPoolOnlyAccountPredicate(),
 			tempUnschedulablePredicate(),
 			notExpiredPredicate(now),
 			dbaccount.Or(dbaccount.OverloadUntilIsNil(), dbaccount.OverloadUntilLTE(now)),
@@ -2263,6 +2332,7 @@ func (r *accountRepository) ListSchedulableByPlatforms(ctx context.Context, plat
 			dbaccount.PlatformIn(platforms...),
 			dbaccount.StatusEQ(service.StatusActive),
 			dbaccount.SchedulableEQ(true),
+			notPoolOnlyAccountPredicate(),
 			tempUnschedulablePredicate(),
 			notExpiredPredicate(now),
 			dbaccount.Or(dbaccount.OverloadUntilIsNil(), dbaccount.OverloadUntilLTE(now)),
@@ -2325,7 +2395,7 @@ func (r *accountRepository) ListSchedulableByGroupIDAndPlatforms(ctx context.Con
 	if len(platforms) == 0 {
 		return nil, nil
 	}
-	// 复用按分组查询逻辑，保证分组优先级 + 账号优先级的排序与筛选一致。
+	// 复用有效分组查询逻辑（直属账号 ∪ 活跃号池账号按 ID 去重），按账号自身 priority + id 稳定排序。
 	return r.queryAccountsByGroup(ctx, groupID, accountGroupQueryOptions{
 		status:      service.StatusActive,
 		schedulable: true,
@@ -2362,6 +2432,8 @@ func (r *accountRepository) ListModelAvailabilityCandidates(
 	}
 	if !includeGrouped {
 		preds = append(preds, dbaccount.Not(dbaccount.HasAccountGroups()))
+	} else {
+		preds = append(preds, notPoolOnlyAccountPredicate())
 	}
 	accounts, err := r.client.Account.Query().
 		Where(preds...).
@@ -2575,15 +2647,17 @@ func (r *accountRepository) SetOverloaded(ctx context.Context, id int64, until t
 }
 
 func (r *accountRepository) SetTempUnschedulable(ctx context.Context, id int64, until time.Time, reason string) error {
+	blockingCode := service.ExtractBlockingErrorCode(reason)
 	result, err := r.sql.ExecContext(ctx, `
 		UPDATE accounts
 		SET temp_unschedulable_until = $1,
 			temp_unschedulable_reason = $2,
+			blocking_error_code = $4,
 			updated_at = NOW()
 		WHERE id = $3
 			AND deleted_at IS NULL
 			AND (temp_unschedulable_until IS NULL OR temp_unschedulable_until < $1)
-	`, until, reason, id)
+	`, until, reason, id, blockingCode)
 	if err != nil {
 		return err
 	}
@@ -2616,6 +2690,7 @@ func (r *accountRepository) SetGrokCredentialTempUnschedulableIfMatch(
 				ELSE a.temp_unschedulable_until
 			END,
 			temp_unschedulable_reason = $2,
+			blocking_error_code = CASE WHEN $2 ~ '(\(401\)|(^|[^0-9A-Za-z])(OAuth 401|HTTP 401|status 401|returned 401:|error code 401:)([^0-9]|$)|"status_code"\s*:\s*401([^0-9]|$))' THEN 401 ELSE NULL END,
 			updated_at = NOW()
 		WHERE a.id = $3
 			AND a.deleted_at IS NULL
@@ -2654,6 +2729,7 @@ func (r *accountRepository) ClearTempUnschedulable(ctx context.Context, id int64
 		UPDATE accounts
 		SET temp_unschedulable_until = NULL,
 			temp_unschedulable_reason = NULL,
+			blocking_error_code = CASE WHEN status = 'error' THEN blocking_error_code ELSE NULL END,
 			updated_at = NOW()
 		WHERE id = $1
 			AND deleted_at IS NULL
@@ -3238,6 +3314,9 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 		setClauses = append(setClauses, "status = $"+itoa(idx))
 		args = append(args, *updates.Status)
 		idx++
+		if *updates.Status != service.StatusError {
+			setClauses = append(setClauses, "blocking_error_code = CASE WHEN temp_unschedulable_until > NOW() THEN blocking_error_code ELSE NULL END")
+		}
 	}
 	if updates.Schedulable != nil {
 		setClauses = append(setClauses, "schedulable = $"+itoa(idx))
@@ -3501,13 +3580,198 @@ type accountGroupQueryOptions struct {
 	platforms            []string // 允许的多个平台，空切片表示不进行平台过滤
 }
 
-func (r *accountRepository) queryAccountsByGroup(ctx context.Context, groupID int64, opts accountGroupQueryOptions) ([]service.Account, error) {
-	q := r.client.AccountGroup.Query().
-		Where(dbaccountgroup.GroupIDEQ(groupID))
+func notPoolOnlyAccountPredicate() dbpredicate.Account {
+	return dbaccount.Or(
+		dbaccount.Not(dbaccount.HasAccountGroups()),
+		dbaccount.HasGroupsWith(
+			dbgroup.KindEQ(service.GroupKindUser),
+			dbgroup.DeletedAtIsNil(),
+		),
+	)
+}
 
-	// 通过 account_groups 中间表查询账号，并按需叠加状态/平台/调度能力过滤。
-	preds := make([]dbpredicate.Account, 0, 6)
-	preds = append(preds, dbaccount.DeletedAtIsNil())
+func effectiveAccountGroupMemberPredicate(groupID int64) dbpredicate.Account {
+	return dbpredicate.Account(func(s *entsql.Selector) {
+		idCol := s.C(dbaccount.FieldID)
+		typeCol := s.C(dbaccount.FieldType)
+		s.Where(entsql.P(func(b *entsql.Builder) {
+			b.WriteString("EXISTS (SELECT 1 FROM groups tg JOIN account_groups ag ON (ag.group_id = tg.id OR (tg.kind = 'user' AND EXISTS (SELECT 1 FROM group_pool_refs gpr JOIN groups pg ON pg.id = gpr.pool_group_id WHERE gpr.group_id = tg.id AND gpr.pool_group_id = ag.group_id AND pg.deleted_at IS NULL AND pg.kind = 'pool' AND pg.status = 'active'))) WHERE tg.id = ")
+			b.Arg(groupID)
+			b.WriteString(" AND tg.deleted_at IS NULL AND ag.account_id = " + idCol + " AND (tg.kind <> 'user' OR NOT tg.require_oauth_only OR " + typeCol + " <> 'apikey'))")
+		}))
+	})
+}
+
+func (r *accountRepository) ListEffectiveWithFilters(
+	ctx context.Context,
+	params pagination.PaginationParams,
+	platform, accountType, status, search string,
+	userGroupID int64,
+	privacyMode string,
+) ([]service.Account, *pagination.PaginationResult, error) {
+	if userGroupID <= 0 {
+		return nil, nil, service.ErrGroupNotFound
+	}
+	if r.client != nil {
+		targetGroup, err := r.client.Group.Query().
+			Where(dbgroup.IDEQ(userGroupID)).
+			Only(ctx)
+		if err != nil {
+			return nil, nil, translatePersistenceError(err, service.ErrGroupNotFound, nil)
+		}
+		if service.NormalizeGroupKind(targetGroup.Kind) != service.GroupKindUser {
+			return nil, nil, service.ErrPoolGroupNotBindable
+		}
+	}
+
+	q := r.accountListFilteredQuery(platform, accountType, status, search, 0, privacyMode).
+		Where(effectiveAccountGroupMemberPredicate(userGroupID))
+	total, err := q.Clone().Count(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	accountsQuery := q.
+		Offset(params.Offset()).
+		Limit(params.Limit())
+	for _, order := range accountListOrder(params) {
+		accountsQuery = accountsQuery.Order(order)
+	}
+
+	accounts, err := accountsQuery.All(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	outAccounts, err := r.accountsToService(ctx, accounts)
+	if err != nil {
+		return nil, nil, err
+	}
+	return outAccounts, paginationResultFromTotal(int64(total), params), nil
+}
+
+func (r *accountRepository) BindGroupsWithMode(ctx context.Context, accountID int64, groupIDs []int64, mode string) error {
+	if scoped := r.accountTransactionScope(ctx); scoped != r {
+		return scoped.BindGroupsWithMode(ctx, accountID, groupIDs, mode)
+	}
+	normalizedMode := strings.ToLower(strings.TrimSpace(mode))
+	if normalizedMode == "" || normalizedMode == service.AccountGroupBindModeReplace {
+		return r.BindGroups(ctx, accountID, groupIDs)
+	}
+	if normalizedMode != service.AccountGroupBindModeAppend && normalizedMode != service.AccountGroupBindModeRemove {
+		return service.ErrInvalidGroupBindMode
+	}
+	if adminaccess.RestrictedFromContext(ctx) != nil {
+		return infraerrors.Forbidden("FORBIDDEN", "scoped admin key cannot bulk-bind groups")
+	}
+
+	uniqueTargets := uniquePositiveInt64s(groupIDs)
+	if len(uniqueTargets) == 0 {
+		return nil
+	}
+
+	tx, err := r.client.Tx(ctx)
+	if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
+		return err
+	}
+	var txClient *dbent.Client
+	if err == nil {
+		defer func() { _ = tx.Rollback() }()
+		txClient = tx.Client()
+	} else {
+		txClient = r.client
+	}
+
+	if _, err := txClient.Account.Query().Where(dbaccount.IDEQ(accountID)).ForUpdate().OnlyID(ctx); err != nil {
+		return translatePersistenceError(err, service.ErrAccountNotFound, nil)
+	}
+
+	existingEntries, err := txClient.AccountGroup.Query().
+		Where(dbaccountgroup.AccountIDEQ(accountID)).
+		Order(dbaccountgroup.ByPriority()).
+		All(ctx)
+	if err != nil {
+		return err
+	}
+	existingGroupIDs := make([]int64, 0, len(existingEntries))
+	existingSet := make(map[int64]struct{}, len(existingEntries))
+	maxPriority := 0
+	for _, entry := range existingEntries {
+		existingGroupIDs = append(existingGroupIDs, entry.GroupID)
+		existingSet[entry.GroupID] = struct{}{}
+		if entry.Priority > maxPriority {
+			maxPriority = entry.Priority
+		}
+	}
+
+	switch normalizedMode {
+	case service.AccountGroupBindModeAppend:
+		if err := lockLiveGroups(ctx, txClient, uniqueTargets); err != nil {
+			return err
+		}
+		builders := make([]*dbent.AccountGroupCreate, 0, len(uniqueTargets))
+		for _, gid := range uniqueTargets {
+			if _, already := existingSet[gid]; already {
+				continue
+			}
+			maxPriority++
+			builders = append(builders, txClient.AccountGroup.Create().
+				SetAccountID(accountID).
+				SetGroupID(gid).
+				SetPriority(maxPriority))
+		}
+		if len(builders) > 0 {
+			if err := txClient.AccountGroup.CreateBulk(builders...).
+				OnConflictColumns(dbaccountgroup.FieldAccountID, dbaccountgroup.FieldGroupID).
+				DoNothing().
+				Exec(ctx); err != nil {
+				return err
+			}
+		}
+	case service.AccountGroupBindModeRemove:
+		if _, err := txClient.AccountGroup.Delete().
+			Where(
+				dbaccountgroup.AccountIDEQ(accountID),
+				dbaccountgroup.GroupIDIn(uniqueTargets...),
+			).
+			Exec(ctx); err != nil {
+			return err
+		}
+	}
+
+	if tx != nil {
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+
+	payload := buildSchedulerGroupPayload(mergeGroupIDs(existingGroupIDs, uniqueTargets))
+	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountGroupsChanged, &accountID, nil, payload); err != nil {
+		logger.LegacyPrintf("repository.account", "[SchedulerOutbox] enqueue bind groups (%s) failed: account=%d err=%v", normalizedMode, accountID, err)
+	}
+	r.syncSchedulerAccountSnapshot(ctx, accountID)
+	return nil
+}
+
+func effectiveAccountGroupOrder(groupID int64) func(*entsql.Selector) {
+	gidLit := strconv.FormatInt(groupID, 10)
+	return func(s *entsql.Selector) {
+		idCol := s.C(dbaccount.FieldID)
+		priorityCol := s.C(dbaccount.FieldPriority)
+		s.OrderExpr(entsql.Expr(priorityCol + " ASC"))
+		s.OrderExpr(entsql.Expr(
+			"(SELECT MIN(ag.priority) FROM account_groups ag WHERE ag.account_id = " + idCol +
+				" AND (ag.group_id = " + gidLit +
+				" OR EXISTS (SELECT 1 FROM groups tg JOIN group_pool_refs gpr ON gpr.group_id = tg.id JOIN groups pg ON pg.id = gpr.pool_group_id WHERE tg.id = " + gidLit +
+				" AND tg.deleted_at IS NULL AND tg.kind = 'user' AND gpr.pool_group_id = ag.group_id AND pg.deleted_at IS NULL AND pg.kind = 'pool' AND pg.status = 'active'))) ASC NULLS LAST",
+		))
+		s.OrderBy(entsql.Asc(idCol))
+	}
+}
+
+func (r *accountRepository) queryAccountsByGroup(ctx context.Context, groupID int64, opts accountGroupQueryOptions) ([]service.Account, error) {
+	preds := make([]dbpredicate.Account, 0, 7)
+	preds = append(preds, effectiveAccountGroupMemberPredicate(groupID))
 	if opts.status != "" {
 		preds = append(preds, dbaccount.StatusEQ(opts.status))
 	}
@@ -3527,39 +3791,12 @@ func (r *accountRepository) queryAccountsByGroup(ctx context.Context, groupID in
 		}
 	}
 
-	if len(preds) > 0 {
-		q = q.Where(dbaccountgroup.HasAccountWith(preds...))
-	}
-
-	groups, err := q.
-		Order(
-			dbaccountgroup.ByPriority(),
-			dbaccountgroup.ByAccountField(dbaccount.FieldPriority),
-		).
-		WithAccount().
+	accounts, err := r.client.Account.Query().
+		Where(preds...).
+		Order(effectiveAccountGroupOrder(groupID)).
 		All(ctx)
 	if err != nil {
 		return nil, err
-	}
-
-	orderedIDs := make([]int64, 0, len(groups))
-	accountMap := make(map[int64]*dbent.Account, len(groups))
-	for _, ag := range groups {
-		if ag.Edges.Account == nil {
-			continue
-		}
-		if _, exists := accountMap[ag.AccountID]; exists {
-			continue
-		}
-		accountMap[ag.AccountID] = ag.Edges.Account
-		orderedIDs = append(orderedIDs, ag.AccountID)
-	}
-
-	accounts := make([]*dbent.Account, 0, len(orderedIDs))
-	for _, id := range orderedIDs {
-		if acc, ok := accountMap[id]; ok {
-			accounts = append(accounts, acc)
-		}
 	}
 
 	return r.accountsToService(ctx, accounts)
@@ -3833,6 +4070,7 @@ func accountEntityToService(m *dbent.Account) *service.Account {
 		LoadFactor:              m.LoadFactor,
 		Status:                  m.Status,
 		ErrorMessage:            derefString(m.ErrorMessage),
+		BlockingErrorCode:       m.BlockingErrorCode,
 		LastUsedAt:              m.LastUsedAt,
 		ExpiresAt:               m.ExpiresAt,
 		AutoPauseOnExpired:      m.AutoPauseOnExpired,

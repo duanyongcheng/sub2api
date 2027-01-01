@@ -677,6 +677,9 @@ func (s *IQDetectionService) UpdateConfig(
 			if getErr != nil || group == nil {
 				return nil, fmt.Errorf("%w: group %d does not exist", ErrIQDetectionInvalidConfig, gid)
 			}
+			if group.IsPool() {
+				return nil, ErrPoolGroupNotBindable
+			}
 			if !IsIQDetectionSupportedPlatform(group.Platform) {
 				return nil, fmt.Errorf("%w: group %q (%d) platform is %s, composite and typesafe groups are not supported", ErrIQDetectionInvalidConfig, group.Name, gid, group.Platform)
 			}
@@ -1501,7 +1504,7 @@ func (s *IQDetectionService) probeSingleGroup(
 				run.ErrorMessage = fmt.Sprintf("复核抽检账号 #%d 失败: %v", account.ID, err)
 				break
 			}
-			if current == nil || current.Platform != group.Platform || !containsInt64(current.GroupIDs, groupID) ||
+			if current == nil || current.Platform != group.Platform || !s.accountBelongsToEffectiveIQGroup(ctx, current, groupID) ||
 				!IQDetectionAccountAvailable(ctx, current, group, thresholds) {
 				eligible = append(eligible[:next], eligible[next+1:]...)
 				otherDrops++
@@ -1691,10 +1694,25 @@ func (s *IQDetectionService) listEligibleGroupAccountsDetailed(ctx context.Conte
 	trimmedModel := strings.TrimSpace(model)
 	ctx = withOpenAIQuotaAutoPauseSettings(ctx, s.settings.GetOpenAIQuotaAutoPauseSettings(ctx))
 	thresholds := s.settings.GetAccountSchedulingThresholds(ctx)
+	parentCache := make(map[int64]*Account)
+	parentLookup := func(parentID int64) *Account {
+		if cached, ok := parentCache[parentID]; ok {
+			return cached
+		}
+		if s.accountRepo == nil {
+			return nil
+		}
+		loaded, _ := s.accountRepo.GetByID(ctx, parentID)
+		parentCache[parentID] = loaded
+		return loaded
+	}
 	eligible := make([]Account, 0, len(accounts))
 	modelBlocked := 0
 	for _, acc := range accounts {
 		if !IQDetectionAccountAvailable(ctx, &acc, group, thresholds) {
+			continue
+		}
+		if !parentHealthyForShadow(&acc, parentLookup) {
 			continue
 		}
 		if trimmedModel != "" {
@@ -1748,6 +1766,9 @@ func (s *IQDetectionService) ListGroupAvailableModels(ctx context.Context, group
 	}
 	if group == nil {
 		return "", []string{}, fmt.Errorf("%w: group %d does not exist", ErrIQDetectionInvalidConfig, groupID)
+	}
+	if group.IsPool() {
+		return "", []string{}, ErrPoolGroupNotBindable
 	}
 
 	cfg, err := s.GetConfig(ctx)
@@ -1899,6 +1920,9 @@ func (s *IQDetectionService) ListEligibleGroupAccounts(ctx context.Context, grou
 	if group == nil {
 		return nil, fmt.Errorf("%w: group %d does not exist", ErrIQDetectionInvalidConfig, groupID)
 	}
+	if group.IsPool() {
+		return nil, ErrPoolGroupNotBindable
+	}
 	if !group.IsActive() || !IsIQDetectionSupportedPlatform(group.Platform) {
 		return []Account{}, nil
 	}
@@ -1907,6 +1931,21 @@ func (s *IQDetectionService) ListEligibleGroupAccounts(ctx context.Context, grou
 		return nil, err
 	}
 	return s.listEligibleGroupAccounts(ctx, group, ResolveIQDetectionGroupModel(cfg, groupID, group.Platform, ""))
+}
+
+func (s *IQDetectionService) accountBelongsToEffectiveIQGroup(ctx context.Context, account *Account, userGroupID int64) bool {
+	if account == nil || userGroupID <= 0 {
+		return false
+	}
+	if s != nil && s.groupRepo != nil {
+		if poolRepo, ok := s.groupRepo.(GroupPoolRefRepository); ok {
+			belongs, err := poolRepo.AccountBelongsToEffectiveGroup(ctx, account.ID, userGroupID)
+			if err == nil {
+				return belongs
+			}
+		}
+	}
+	return containsInt64(account.GroupIDs, userGroupID)
 }
 
 func (s *IQDetectionService) tryAcquireInFlight(key iqInFlightKey) bool {

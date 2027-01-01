@@ -295,6 +295,13 @@ func (s *adminServiceImpl) DuplicateAccount(ctx context.Context, id int64, actor
 	if err := s.ValidateAccountGroupBindings(ctx, groupIDs); err != nil {
 		return nil, err
 	}
+	targetGroups, _, err := s.loadAndValidateTargetBindingGroups(ctx, groupIDs)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateAccountAgainstTargetGroups(source.Platform, source.Type, targetGroups); err != nil {
+		return nil, err
+	}
 	proxyID := source.ProxyID
 	if source.ProxyFallbackOriginID != nil {
 		// Proxy fallback is transient runtime state; duplicate the configured origin.
@@ -358,8 +365,8 @@ func (s *adminServiceImpl) DuplicateAccount(ctx context.Context, id int64, actor
 	}
 	duplicate.AccountGroups = groups
 	duplicate.GroupIDs = groupIDs
-	AfterAccountCommit(ctx, func(context.Context) {
-		s.invalidateOpenAIVideoOptInCache()
+	AfterAccountCommit(ctx, func(commitCtx context.Context) {
+		s.invalidateGroupRelatedCaches(commitCtx, groupIDs...)
 	})
 	return duplicate, nil
 }
@@ -642,6 +649,13 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 	if err := s.ValidateAccountGroupBindings(ctx, groupIDs); err != nil {
 		return nil, err
 	}
+	targetGroups, _, err := s.loadAndValidateTargetBindingGroups(ctx, groupIDs)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateAccountAgainstTargetGroups(account.Platform, account.Type, targetGroups); err != nil {
+		return nil, err
+	}
 	if err := s.accountRepo.Create(ctx, account); err != nil {
 		return nil, err
 	}
@@ -653,8 +667,8 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 		}
 	}
 
-	AfterAccountCommit(ctx, func(_ context.Context) {
-		s.invalidateOpenAIVideoOptInCache()
+	AfterAccountCommit(ctx, func(commitCtx context.Context) {
+		s.invalidateGroupRelatedCaches(commitCtx, groupIDs...)
 		// OAuth 账号：创建后异步设置隐私。
 		// 使用 Ensure（幂等）而非 Force：新建账号 Extra 为空时效果相同，但更安全。
 		if account.Type == AccountTypeOAuth {
@@ -1023,6 +1037,7 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		account.AutoPauseOnExpired = *input.AutoPauseOnExpired
 	}
 
+	prevGroupIDs := append([]int64(nil), account.GroupIDs...)
 	// 先验证分组是否存在（在任何写操作之前）
 	if input.GroupIDs != nil {
 		if err := s.validateGroupIDsExist(ctx, *input.GroupIDs); err != nil {
@@ -1030,6 +1045,13 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		}
 		if err := s.ValidateAccountGroupBindings(ctx, *input.GroupIDs); err != nil {
 			return nil, err
+		}
+		targetGroups, _, bindErr := s.loadAndValidateTargetBindingGroups(ctx, *input.GroupIDs)
+		if bindErr != nil {
+			return nil, bindErr
+		}
+		if bindErr := validateAccountAgainstTargetGroups(account.Platform, account.Type, targetGroups); bindErr != nil {
+			return nil, bindErr
 		}
 
 		// 检查混合渠道风险（除非用户已确认）
@@ -1115,8 +1137,9 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 	if err != nil {
 		return nil, err
 	}
-	AfterAccountCommit(ctx, func(context.Context) {
-		s.invalidateOpenAIVideoOptInCache()
+	affectedGroups := append(prevGroupIDs, updated.GroupIDs...)
+	AfterAccountCommit(ctx, func(commitCtx context.Context) {
+		s.invalidateGroupRelatedCaches(commitCtx, affectedGroups...)
 	})
 	return updated, nil
 }
@@ -1231,12 +1254,19 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	if len(input.AccountIDs) == 0 {
 		return result, nil
 	}
+	var targetBindingGroups []*Group
+	needsAccountBindingCheck := false
 	if input.GroupIDs != nil {
 		if err := s.validateGroupIDsExist(ctx, *input.GroupIDs); err != nil {
 			return nil, err
 		}
 		if err := s.ValidateAccountGroupBindings(ctx, *input.GroupIDs); err != nil {
 			return nil, err
+		}
+		var bindErr error
+		targetBindingGroups, needsAccountBindingCheck, bindErr = s.loadAndValidateTargetBindingGroups(ctx, *input.GroupIDs)
+		if bindErr != nil {
+			return nil, bindErr
 		}
 	}
 	openAISettings, err := normalizeBulkOpenAISettings(input)
@@ -1250,7 +1280,7 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	// 避免多次 DB 查询。ollama_cloud 门禁需要读到「变更后状态」（credentials/extra 合并、
 	// status/schedulable 切换），所以携带这些输入时也必须预取。
 	var cachedTargets []*Account
-	if len(input.Credentials) > 0 || input.ProxyID != nil || needMixedChannelCheck || openAISettings.any() || input.ProbeEnabled != nil || input.RateMultiplier != nil || input.Schedulable != nil || input.Status != "" || len(input.Extra) > 0 {
+	if len(input.Credentials) > 0 || input.ProxyID != nil || needMixedChannelCheck || needsAccountBindingCheck || openAISettings.any() || input.ProbeEnabled != nil || input.RateMultiplier != nil || input.Schedulable != nil || input.Status != "" || len(input.Extra) > 0 {
 		loaded, err := s.accountRepo.GetByIDs(ctx, input.AccountIDs)
 		if err != nil {
 			return nil, err
@@ -1261,6 +1291,17 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	for _, account := range cachedTargets {
 		if account != nil {
 			targetsByID[account.ID] = account
+		}
+	}
+	if needsAccountBindingCheck {
+		for _, accountID := range input.AccountIDs {
+			account := targetsByID[accountID]
+			if account == nil {
+				continue
+			}
+			if err := validateAccountAgainstTargetGroups(account.Platform, account.Type, targetBindingGroups); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if openAISettings.any() {
@@ -1473,8 +1514,17 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 		result.Results = append(result.Results, entry)
 	}
 
-	AfterAccountCommit(ctx, func(context.Context) {
-		s.invalidateOpenAIVideoOptInCache()
+	affectedGroups := make([]int64, 0)
+	if input.GroupIDs != nil {
+		affectedGroups = append(affectedGroups, *input.GroupIDs...)
+	}
+	for _, acc := range cachedTargets {
+		if acc != nil {
+			affectedGroups = append(affectedGroups, acc.GroupIDs...)
+		}
+	}
+	AfterAccountCommit(ctx, func(commitCtx context.Context) {
+		s.invalidateGroupRelatedCaches(commitCtx, affectedGroups...)
 	})
 	return result, nil
 }
@@ -1609,8 +1659,8 @@ func (s *adminServiceImpl) DeleteAccount(ctx context.Context, id int64) error {
 	if err := s.accountRepo.Delete(ctx, id); err != nil {
 		return err
 	}
-	AfterAccountCommit(ctx, func(context.Context) {
-		s.invalidateOpenAIVideoOptInCache()
+	AfterAccountCommit(ctx, func(commitCtx context.Context) {
+		s.invalidateGroupRelatedCaches(commitCtx)
 	})
 	return nil
 }
@@ -1771,6 +1821,11 @@ func (s *adminServiceImpl) CreateShadow(ctx context.Context, parentID int64, opt
 	}
 	if err := s.ValidateAccountGroupBindings(ctx, groupIDs); err != nil {
 		return nil, err
+	}
+	if targetGroups, _, bindErr := s.loadAndValidateTargetBindingGroups(ctx, groupIDs); bindErr != nil {
+		return nil, bindErr
+	} else if bindErr := validateAccountAgainstTargetGroups(PlatformOpenAI, AccountTypeOAuth, targetGroups); bindErr != nil {
+		return nil, bindErr
 	}
 
 	// 4. 构造影子账号（安全不变量：Credentials 恒不含 auth token，仅含 model_mapping）。
@@ -1969,8 +2024,227 @@ func (s *adminServiceImpl) ValidateAccountGroupBindings(ctx context.Context, gro
 		if !IsGroupBindableInSimpleMode(group) {
 			return infraerrors.BadRequest("SIMPLE_MODE_GROUP_NOT_BINDABLE", "composite groups cannot be bound in simple mode")
 		}
+		if group != nil && group.IsPool() && s.cfg.UsesSharedSimpleModePool() {
+			return ErrPoolUnsupportedInSharedMode
+		}
 	}
 	return nil
+}
+
+func (s *adminServiceImpl) loadAndValidateTargetBindingGroups(ctx context.Context, groupIDs []int64) ([]*Group, bool, error) {
+	if len(groupIDs) == 0 || s.groupRepo == nil {
+		return nil, false, nil
+	}
+	seen := make(map[int64]struct{}, len(groupIDs))
+	groups := make([]*Group, 0, len(groupIDs))
+	needsAccountCheck := false
+	for _, groupID := range groupIDs {
+		if groupID <= 0 {
+			continue
+		}
+		if _, ok := seen[groupID]; ok {
+			continue
+		}
+		seen[groupID] = struct{}{}
+		group, err := s.groupRepo.GetByIDLite(ctx, groupID)
+		if err != nil {
+			return nil, false, fmt.Errorf("get group: %w", err)
+		}
+		if group == nil {
+			continue
+		}
+		if group.IsPool() {
+			if s.cfg != nil && s.cfg.UsesSharedSimpleModePool() {
+				return nil, false, ErrPoolUnsupportedInSharedMode
+			}
+			if group.Platform != PlatformOpenAI {
+				return nil, false, ErrPoolPlatformMismatch
+			}
+			needsAccountCheck = true
+		}
+		if group.RequireOAuthOnly && groupSupportsOAuthOnlyFilter(group.Platform) {
+			needsAccountCheck = true
+		}
+		groups = append(groups, group)
+	}
+	return groups, needsAccountCheck, nil
+}
+
+func validateAccountAgainstTargetGroups(accountPlatform, accountType string, groups []*Group) error {
+	for _, g := range groups {
+		if g == nil {
+			continue
+		}
+		if g.IsPool() && accountPlatform != "" && accountPlatform != PlatformOpenAI {
+			return ErrPoolPlatformMismatch
+		}
+		if g.RequireOAuthOnly && groupSupportsOAuthOnlyFilter(g.Platform) && accountType == AccountTypeAPIKey {
+			return infraerrors.BadRequest("OAUTH_ONLY_GROUP", fmt.Sprintf("分组 [%s] 仅允许 OAuth 账号，apikey 类型账号无法加入", g.Name))
+		}
+	}
+	return nil
+}
+
+func (s *adminServiceImpl) ListEffectiveAccounts(
+	ctx context.Context,
+	page, pageSize int,
+	platform, accountType, status, search string,
+	userGroupID int64,
+	privacyMode, purpose, sortBy, sortOrder string,
+) ([]Account, int64, error) {
+	if s.cfg != nil && s.cfg.UsesSharedSimpleModePool() {
+		return nil, 0, ErrPoolUnsupportedInSharedMode
+	}
+	if userGroupID <= 0 {
+		return nil, 0, infraerrors.BadRequest("INVALID_GROUP_FILTER", "effective_group must be a positive user group ID")
+	}
+	trimmedPurpose := strings.TrimSpace(purpose)
+	if trimmedPurpose != "" && trimmedPurpose != "codex_manifest" {
+		return nil, 0, infraerrors.BadRequest("INVALID_EFFECTIVE_GROUP_PURPOSE", "unsupported effective_group purpose")
+	}
+	if s.accountRepo == nil {
+		return nil, 0, errors.New("account repository not configured")
+	}
+	effRepo, ok := s.accountRepo.(AccountEffectiveGroupRepository)
+	if !ok {
+		return nil, 0, errors.New("account repository does not support effective group listing")
+	}
+	effectivePlatform := strings.TrimSpace(platform)
+	if trimmedPurpose == "codex_manifest" && effectivePlatform == "" {
+		effectivePlatform = PlatformOpenAI
+	}
+	params := pagination.PaginationParams{Page: page, PageSize: pageSize, SortBy: sortBy, SortOrder: sortOrder}
+	accounts, result, err := effRepo.ListEffectiveWithFilters(ctx, params, effectivePlatform, accountType, status, search, userGroupID, privacyMode)
+	if err != nil {
+		return nil, 0, err
+	}
+	return accounts, result.Total, nil
+}
+
+func (s *adminServiceImpl) BulkBindAccountGroups(ctx context.Context, input *BulkBindAccountsInput) (*BulkUpdateAccountsResult, error) {
+	if input == nil {
+		return nil, infraerrors.BadRequest("INVALID_REQUEST", "bulk bind input is required")
+	}
+	mode := strings.TrimSpace(input.Mode)
+	switch mode {
+	case AccountGroupBindModeAppend, AccountGroupBindModeRemove, AccountGroupBindModeReplace:
+	default:
+		return nil, ErrInvalidGroupBindMode
+	}
+	if (mode == AccountGroupBindModeAppend || mode == AccountGroupBindModeRemove) && len(input.GroupIDs) == 0 {
+		return nil, infraerrors.BadRequest("GROUP_IDS_REQUIRED", "group_ids is required for append and remove modes")
+	}
+	accountIDs := input.AccountIDs
+	if len(accountIDs) == 0 && input.Filters != nil {
+		resolved, err := s.resolveBulkUpdateTargetIDs(ctx, input.Filters)
+		if err != nil {
+			return nil, err
+		}
+		accountIDs = resolved
+	}
+	result := &BulkUpdateAccountsResult{
+		SuccessIDs: make([]int64, 0, len(accountIDs)),
+		FailedIDs:  make([]int64, 0, len(accountIDs)),
+		Results:    make([]BulkUpdateAccountResult, 0, len(accountIDs)),
+	}
+	if len(accountIDs) == 0 {
+		return result, nil
+	}
+	if len(input.GroupIDs) > 0 {
+		if err := s.validateGroupIDsExist(ctx, input.GroupIDs); err != nil {
+			return nil, err
+		}
+		if err := s.ValidateAccountGroupBindings(ctx, input.GroupIDs); err != nil {
+			return nil, err
+		}
+	}
+
+	var targetGroups []*Group
+	needsAccountBindingCheck := false
+	if mode != AccountGroupBindModeRemove && len(input.GroupIDs) > 0 {
+		var bindErr error
+		targetGroups, needsAccountBindingCheck, bindErr = s.loadAndValidateTargetBindingGroups(ctx, input.GroupIDs)
+		if bindErr != nil {
+			return nil, bindErr
+		}
+	}
+
+	needMixedChannelCheck := mode != AccountGroupBindModeRemove && len(input.GroupIDs) > 0 && !input.SkipMixedChannelCheck
+	needPrevGroupsForCache := s.modelsListCacheInvalidator != nil && mode == AccountGroupBindModeReplace
+	var cachedTargets []*Account
+	if needsAccountBindingCheck || needMixedChannelCheck || needPrevGroupsForCache {
+		loaded, err := s.accountRepo.GetByIDs(ctx, accountIDs)
+		if err != nil {
+			return nil, err
+		}
+		cachedTargets = loaded
+	}
+	targetsByID := make(map[int64]*Account, len(cachedTargets))
+	for _, acc := range cachedTargets {
+		if acc != nil {
+			targetsByID[acc.ID] = acc
+		}
+	}
+	if needsAccountBindingCheck {
+		for _, accountID := range accountIDs {
+			acc := targetsByID[accountID]
+			if acc == nil {
+				continue
+			}
+			if err := validateAccountAgainstTargetGroups(acc.Platform, acc.Type, targetGroups); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if needMixedChannelCheck {
+		for _, accountID := range accountIDs {
+			acc := targetsByID[accountID]
+			if acc == nil || acc.Platform == "" {
+				continue
+			}
+			if err := s.checkMixedChannelRisk(ctx, accountID, acc.Platform, input.GroupIDs); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	bindRepo, hasBindModeRepo := s.accountRepo.(AccountGroupBindModeRepository)
+	if !hasBindModeRepo && mode != AccountGroupBindModeReplace {
+		return nil, errors.New("account repository does not support group bind modes")
+	}
+
+	for _, accountID := range accountIDs {
+		entry := BulkUpdateAccountResult{AccountID: accountID}
+		var bindErr error
+		if hasBindModeRepo {
+			bindErr = bindRepo.BindGroupsWithMode(ctx, accountID, input.GroupIDs, mode)
+		} else {
+			bindErr = s.accountRepo.BindGroups(ctx, accountID, input.GroupIDs)
+		}
+		if bindErr != nil {
+			entry.Success = false
+			entry.Error = bindErr.Error()
+			result.Failed++
+			result.FailedIDs = append(result.FailedIDs, accountID)
+			result.Results = append(result.Results, entry)
+			continue
+		}
+		entry.Success = true
+		result.Success++
+		result.SuccessIDs = append(result.SuccessIDs, accountID)
+		result.Results = append(result.Results, entry)
+	}
+
+	affectedGroups := append([]int64(nil), input.GroupIDs...)
+	for _, acc := range cachedTargets {
+		if acc != nil {
+			affectedGroups = append(affectedGroups, acc.GroupIDs...)
+		}
+	}
+	AfterAccountCommit(ctx, func(commitCtx context.Context) {
+		s.invalidateGroupRelatedCaches(commitCtx, affectedGroups...)
+	})
+	return result, nil
 }
 
 // CheckMixedChannelRisk checks whether target groups contain mixed channels for the current account platform.

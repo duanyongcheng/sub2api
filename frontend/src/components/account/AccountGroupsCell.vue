@@ -7,6 +7,7 @@
         :key="group.id"
         :name="group.name"
         :platform="group.platform"
+        :kind="(group as AdminGroup).kind"
         :subscription-type="group.subscription_type"
         :rate-multiplier="group.rate_multiplier"
         :show-rate="false"
@@ -59,6 +60,7 @@
               :key="group.id"
               :name="group.name"
               :platform="group.platform"
+              :kind="(group as AdminGroup).kind"
               :subscription-type="group.subscription_type"
               :rate-multiplier="group.rate_multiplier"
               :show-rate="false"
@@ -84,10 +86,10 @@
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import GroupBadge from '@/components/common/GroupBadge.vue'
-import type { Group } from '@/types'
+import type { AdminGroup, Group } from '@/types'
 
 interface Props {
-  groups: Group[] | null | undefined
+  groups: (Group | AdminGroup)[] | null | undefined
   maxDisplay?: number
 }
 

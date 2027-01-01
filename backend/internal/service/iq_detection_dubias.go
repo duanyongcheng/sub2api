@@ -530,7 +530,7 @@ func (s *IQDetectionService) probeDubiasGroup(ctx context.Context, cfg *IQDetect
 				return iqDubiasAccountResult{attempted: true, err: err,
 					sample: IQDetectionSample{RunIndex: index + 1, AccountID: account.ID, Verdict: IQVerdictError, ErrorMessage: err.Error()}}
 			}
-			if current == nil || current.Platform != group.Platform || !slices.Contains(current.GroupIDs, group.ID) ||
+			if current == nil || current.Platform != group.Platform || !s.accountBelongsToEffectiveIQGroup(ctx, current, group.ID) ||
 				!IQDetectionAccountAvailable(ctx, current, group, thresholds) || !current.IsModelSupported(run.RequestedModel) {
 				return iqDubiasAccountResult{}
 			}

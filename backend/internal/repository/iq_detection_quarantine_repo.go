@@ -110,7 +110,7 @@ func lockIQAccount(ctx context.Context, tx *sql.Tx, id int64) (*iqAccountState, 
 		}
 	}
 	rows, err := tx.QueryContext(ctx, `
-		SELECT g.id, g.name, g.platform, g.status, g.require_oauth_only, g.require_privacy_set, ag.priority, ag.created_at
+		SELECT g.id, g.name, g.platform, COALESCE(NULLIF(g.kind, ''), 'user'), g.status, g.require_oauth_only, g.require_privacy_set, ag.priority, ag.created_at
 		FROM account_groups ag JOIN groups g ON g.id = ag.group_id
 		WHERE ag.account_id = $1 AND g.deleted_at IS NULL
 		ORDER BY g.id FOR SHARE OF g FOR UPDATE OF ag`, id)
@@ -120,7 +120,7 @@ func lockIQAccount(ctx context.Context, tx *sql.Tx, id int64) (*iqAccountState, 
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var group iqGroupBinding
-		if err := rows.Scan(&group.ID, &group.Name, &group.Platform, &group.Status, &group.RequireOAuthOnly,
+		if err := rows.Scan(&group.ID, &group.Name, &group.Platform, &group.Kind, &group.Status, &group.RequireOAuthOnly,
 			&group.RequirePrivacySet, &group.priority, &group.boundAt); err != nil {
 			return nil, err
 		}
@@ -138,7 +138,7 @@ func iqBindingSnapshot(groups []iqGroupBinding) (ids []int64, names []string, pr
 	return ids, names, priorities
 }
 
-// 只投影调度判断所需字段，避免移组时重复加载整个分组的凭证和代理。
+// 只投影调度判断所需字段，按账号去重展开直属与启用号池有效账号，避免移组时重复加载整个分组的凭证和代理。
 func iqAvailableCount(ctx context.Context, tx *sql.Tx, group *service.Group, floor int, thresholds map[string]int) (int, error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT a.platform, a.type, a.extra, a.expires_at, a.auto_pause_on_expired,
@@ -149,12 +149,30 @@ func iqAvailableCount(ctx context.Context, tx *sql.Tx, group *service.Group, flo
 		       a.overload_until, a.rate_limit_reset_at, a.temp_unschedulable_until, a.parent_account_id,
 		       COALESCE(p.platform,''), COALESCE(p.type,''), COALESCE(p.status,''),
 		       p.expires_at, COALESCE(p.auto_pause_on_expired, false), p.temp_unschedulable_until
-		FROM account_groups ag JOIN accounts a ON a.id = ag.account_id
+		FROM accounts a
 		LEFT JOIN accounts p ON p.id = a.parent_account_id AND p.deleted_at IS NULL
-		WHERE ag.group_id = $1 AND a.deleted_at IS NULL AND a.status = 'active' AND a.schedulable
+		WHERE a.deleted_at IS NULL AND a.status = 'active' AND a.schedulable
+		  AND EXISTS (
+		      SELECT 1
+		      FROM account_groups ag
+		      WHERE ag.account_id = a.id
+		        AND (
+		            ag.group_id = $1
+		            OR EXISTS (
+		                SELECT 1
+		                FROM group_pool_refs gpr
+		                JOIN groups pg ON pg.id = gpr.pool_group_id
+		                WHERE gpr.group_id = $1
+		                  AND gpr.pool_group_id = ag.group_id
+		                  AND pg.deleted_at IS NULL
+		                  AND pg.kind = 'pool'
+		                  AND pg.status = 'active'
+		            )
+		        )
+		  )
 		  AND (a.platform = $2 OR $2 = 'composite' OR
 		      ($2 IN ('anthropic', 'gemini') AND a.platform = 'antigravity' AND a.extra->'mixed_scheduling' = 'true'::jsonb))
-		ORDER BY a.id FOR SHARE OF a, ag`, group.ID, group.Platform)
+		ORDER BY a.id FOR SHARE OF a`, group.ID, group.Platform)
 	if err != nil {
 		return 0, err
 	}
@@ -228,6 +246,7 @@ func (r *iqDetectionRepository) QuarantineIQAccount(ctx context.Context, input s
 		    NULLIF((c.group_quarantine_groups ->> ($3::bigint)::text)::bigint, 0), c.quarantine_group_id)
 		WHERE c.id = 1 AND c.version = $1 AND c.auto_quarantine_enabled
 		  AND g.platform = $2 AND g.deleted_at IS NULL AND g.id <> $3
+		  AND COALESCE(NULLIF(g.kind, ''), 'user') = 'user'
 		FOR UPDATE OF c FOR SHARE OF g`, input.ConfigVersion, input.Platform, input.GroupID).
 		Scan(&quarantine.ID, &quarantine.Name, &quarantine.RequireOAuthOnly, &floor, &minutes, &keepSchedulable, &recheckPasses)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -244,25 +263,32 @@ func (r *iqDetectionRepository) QuarantineIQAccount(ctx context.Context, input s
 		return 0, false, nil
 	}
 	ids, names, priorities := iqBindingSnapshot(account.groups)
-	if !slices.Contains(ids, input.GroupID) || slices.Contains(ids, quarantine.ID) {
+	if len(ids) == 0 || slices.Contains(ids, quarantine.ID) {
 		return 0, false, nil
+	}
+	belongsToSource, err := iqAccountBelongsToEffectiveUserGroup(ctx, tx, input.GroupID, account.Type, ids)
+	if err != nil || !belongsToSource {
+		return 0, false, err
 	}
 
 	status := service.IQQuarantined
 	detail := input.ReasonDetail
-	for i := range account.groups {
-		group := &account.groups[i].Group
-		if !group.IsActive() || floor == 0 {
-			continue
-		}
-		available, err := iqAvailableCount(ctx, tx, group, floor, input.SchedulingThresholds)
+	if floor > 0 {
+		affectedGroups, err := iqListAffectedActiveUserGroups(ctx, tx, account.Type, ids)
 		if err != nil {
 			return 0, false, err
 		}
-		if available <= floor {
-			status = service.IQSkippedLowCapacity
-			detail = fmt.Sprintf("分组 %s (#%d) 可用 %d，保底 %d。%s", group.Name, group.ID, available, floor, detail)
-			break
+		for i := range affectedGroups {
+			group := &affectedGroups[i]
+			available, err := iqAvailableCount(ctx, tx, group, floor, input.SchedulingThresholds)
+			if err != nil {
+				return 0, false, err
+			}
+			if available <= floor {
+				status = service.IQSkippedLowCapacity
+				detail = fmt.Sprintf("分组 %s (#%d) 可用 %d，保底 %d。%s", group.Name, group.ID, available, floor, detail)
+				break
+			}
 		}
 	}
 	var logID int64
@@ -289,4 +315,78 @@ func (r *iqDetectionRepository) QuarantineIQAccount(ctx context.Context, input s
 		return 0, false, err
 	}
 	return logID, moved, nil
+}
+
+func iqAccountBelongsToEffectiveUserGroup(ctx context.Context, tx *sql.Tx, userGroupID int64, accountType string, directGroupIDs []int64) (bool, error) {
+	if userGroupID <= 0 || len(directGroupIDs) == 0 {
+		return false, nil
+	}
+	var belongs bool
+	err := tx.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM groups ug
+			WHERE ug.id = $1
+			  AND ug.deleted_at IS NULL
+			  AND COALESCE(NULLIF(ug.kind, ''), 'user') = 'user'
+			  AND (NOT ug.require_oauth_only OR $2::varchar <> 'apikey')
+			  AND (
+			      ug.id = ANY($3::bigint[])
+			      OR EXISTS (
+			          SELECT 1
+			          FROM group_pool_refs gpr
+			          JOIN groups pg ON pg.id = gpr.pool_group_id
+			          WHERE gpr.group_id = ug.id
+			            AND gpr.pool_group_id = ANY($3::bigint[])
+			            AND pg.deleted_at IS NULL
+			            AND pg.kind = 'pool'
+			            AND pg.status = 'active'
+			      )
+			  )
+		)
+	`, userGroupID, accountType, pq.Array(directGroupIDs)).Scan(&belongs)
+	return belongs, err
+}
+
+func iqListAffectedActiveUserGroups(ctx context.Context, tx *sql.Tx, accountType string, directGroupIDs []int64) ([]service.Group, error) {
+	if len(directGroupIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.QueryContext(ctx, `
+		SELECT g.id, g.name, g.platform, g.status, g.require_oauth_only, g.require_privacy_set
+		FROM groups g
+		WHERE g.deleted_at IS NULL
+		  AND g.status = 'active'
+		  AND COALESCE(NULLIF(g.kind, ''), 'user') = 'user'
+		  AND (NOT g.require_oauth_only OR $2::varchar <> 'apikey')
+		  AND (
+		      g.id = ANY($1::bigint[])
+		      OR EXISTS (
+		          SELECT 1
+		          FROM group_pool_refs gpr
+		          JOIN groups pg ON pg.id = gpr.pool_group_id
+		          WHERE gpr.group_id = g.id
+		            AND gpr.pool_group_id = ANY($1::bigint[])
+		            AND pg.deleted_at IS NULL
+		            AND pg.kind = 'pool'
+		            AND pg.status = 'active'
+		      )
+		  )
+		ORDER BY g.id ASC
+		FOR SHARE OF g
+	`, pq.Array(directGroupIDs), accountType)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	var groups []service.Group
+	for rows.Next() {
+		g := service.Group{Kind: service.GroupKindUser}
+		if err := rows.Scan(&g.ID, &g.Name, &g.Platform, &g.Status, &g.RequireOAuthOnly, &g.RequirePrivacySet); err != nil {
+			return nil, err
+		}
+		groups = append(groups, g)
+	}
+	return groups, rows.Err()
 }

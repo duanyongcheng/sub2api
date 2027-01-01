@@ -171,6 +171,7 @@ type Group struct {
 // 注意：普通用户接口不得返回 model_routing/account_count/account_groups 等内部信息。
 type AdminGroup struct {
 	Group
+	Kind string `json:"kind"`
 	// ForceOpenAIFast 是管理端请求策略，用户侧分组 DTO 无需暴露。
 	ForceOpenAIFast      bool `json:"force_openai_fast"`
 	ForceOpenAIUltrafast bool `json:"force_openai_ultrafast"`
@@ -200,11 +201,16 @@ type AdminGroup struct {
 	CodexModelsManifestConfig domain.GroupCodexModelsManifestConfig `json:"codex_models_manifest_config"`
 
 	// 支持的模型系列（仅 antigravity 平台使用）
-	SupportedModelScopes    []string       `json:"supported_model_scopes"`
-	AccountGroups           []AccountGroup `json:"account_groups,omitempty"`
-	AccountCount            int64          `json:"account_count,omitempty"`
-	ActiveAccountCount      int64          `json:"active_account_count,omitempty"`
-	RateLimitedAccountCount int64          `json:"rate_limited_account_count,omitempty"`
+	SupportedModelScopes         []string       `json:"supported_model_scopes"`
+	AccountGroups                []AccountGroup `json:"account_groups,omitempty"`
+	DirectAccountCount           int64          `json:"direct_account_count"`
+	AccountCount                 int64          `json:"account_count,omitempty"`
+	AvailableAccountCount        int64          `json:"available_account_count"`
+	ActiveAccountCount           int64          `json:"active_account_count,omitempty"`
+	RateLimitedAccountCount      int64          `json:"rate_limited_account_count,omitempty"`
+	AuthFailed401Count           int64          `json:"auth_failed_401_count"`
+	OtherUnavailableAccountCount int64          `json:"other_unavailable_account_count"`
+	PoolRefCount                 int64          `json:"pool_ref_count"`
 
 	// 分组排序
 	SortOrder int `json:"sort_order"`
@@ -232,6 +238,7 @@ type Account struct {
 	RateMultiplier          float64                        `json:"rate_multiplier"`
 	Status                  string                         `json:"status"`
 	ErrorMessage            string                         `json:"error_message"`
+	BlockingErrorCode       *int                           `json:"blocking_error_code,omitempty"`
 	LastUsedAt              *time.Time                     `json:"last_used_at"`
 	ExpiresAt               *int64                         `json:"expires_at"`
 	AutoPauseOnExpired      bool                           `json:"auto_pause_on_expired"`
@@ -327,8 +334,8 @@ type Account struct {
 	Proxy         *Proxy         `json:"proxy,omitempty"`
 	AccountGroups []AccountGroup `json:"account_groups,omitempty"`
 
-	GroupIDs []int64  `json:"group_ids,omitempty"`
-	Groups   []*Group `json:"groups,omitempty"`
+	GroupIDs []int64       `json:"group_ids,omitempty"`
+	Groups   []*AdminGroup `json:"groups,omitempty"`
 
 	// 仅账号详情填充。列表和公共 mapper 不计算，避免把目录诊断扩散到调度响应。
 	GrokModelDiagnostics *service.GrokModelDiagnostics `json:"grok_model_diagnostics,omitempty"`
@@ -361,6 +368,7 @@ type AccountListItem struct {
 	RateMultiplier          float64    `json:"rate_multiplier"`
 	Status                  string     `json:"status"`
 	ErrorMessage            string     `json:"error_message"`
+	BlockingErrorCode       *int       `json:"blocking_error_code,omitempty"`
 	LastUsedAt              *time.Time `json:"last_used_at"`
 	ExpiresAt               *int64     `json:"expires_at"`
 	AutoPauseOnExpired      bool       `json:"auto_pause_on_expired"`
@@ -437,8 +445,8 @@ type AccountGroup struct {
 	Priority  int       `json:"priority"`
 	CreatedAt time.Time `json:"created_at"`
 
-	Account *Account `json:"account,omitempty"`
-	Group   *Group   `json:"group,omitempty"`
+	Account *Account    `json:"account,omitempty"`
+	Group   *AdminGroup `json:"group,omitempty"`
 }
 
 type Proxy struct {

@@ -124,6 +124,12 @@ func (Account) Fields() []ent.Field {
 			Nillable().
 			SchemaType(map[string]string{dialect.Postgres: "text"}),
 
+		// blocking_error_code: 当前阻塞该账号的 HTTP 错误码（如 401），解除阻塞时清空
+		field.Int("blocking_error_code").
+			Optional().
+			Nillable().
+			Comment("当前阻塞账号的 HTTP 状态码（如 401）；解除错误或临时冷却后置空"),
+
 		// last_used_at: 最后使用时间，用于统计和调度
 		field.Time("last_used_at").
 			Optional().

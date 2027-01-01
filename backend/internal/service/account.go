@@ -41,6 +41,7 @@ type Account struct {
 	LoadFactor         *int // 调度负载因子；nil 表示使用 Concurrency
 	Status             string
 	ErrorMessage       string
+	BlockingErrorCode  *int
 	LastUsedAt         *time.Time
 	ExpiresAt          *time.Time
 	AutoPauseOnExpired bool
@@ -177,6 +178,81 @@ func (a *Account) matchesSchedulingGroup(groupID *int64) bool {
 		}
 	}
 	return false
+}
+
+// matchesAnyEffectiveGroup checks whether any direct binding on the account belongs
+// to the resolved effective group ID set (the user group itself + active referenced pools).
+func (a *Account) matchesAnyEffectiveGroup(effectiveGroupIDs []int64) bool {
+	if a == nil || len(effectiveGroupIDs) == 0 {
+		return false
+	}
+	for _, gid := range a.GroupIDs {
+		if slices.Contains(effectiveGroupIDs, gid) {
+			return true
+		}
+	}
+	for _, binding := range a.AccountGroups {
+		if slices.Contains(effectiveGroupIDs, binding.GroupID) {
+			return true
+		}
+	}
+	return false
+}
+
+// ExtractBlockingErrorCode returns a non-nil HTTP status code pointer (currently 401)
+// when an error message or temp-unschedulable reason represents an account-blocking 401.
+func ExtractBlockingErrorCode(msg string) *int {
+	trimmed := strings.TrimSpace(msg)
+	if trimmed == "" {
+		return nil
+	}
+	if strings.HasPrefix(trimmed, "{") {
+		var parsed struct {
+			StatusCode int `json:"status_code"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &parsed); err == nil {
+			if parsed.StatusCode == 401 {
+				code := 401
+				return &code
+			}
+			if parsed.StatusCode > 0 {
+				return nil
+			}
+		}
+	}
+	if containsHTTP401Marker(trimmed) {
+		code := 401
+		return &code
+	}
+	return nil
+}
+
+func containsHTTP401Marker(s string) bool {
+	if strings.Contains(s, "(401)") {
+		return true
+	}
+	lower := strings.ToLower(s)
+	for _, marker := range []string{"oauth 401", "http 401", "status 401", "returned 401:", "error code 401:"} {
+		idx := strings.Index(lower, marker)
+		for idx != -1 {
+			beforeOK := idx == 0 || !isASCIILetterOrDigit(lower[idx-1])
+			end := idx + len(marker)
+			afterOK := end == len(lower) || marker[len(marker)-1] == ':' || !isASCIIDigit(lower[end])
+			if beforeOK && afterOK {
+				return true
+			}
+			next := strings.Index(lower[idx+1:], marker)
+			if next == -1 {
+				break
+			}
+			idx += 1 + next
+		}
+	}
+	return false
+}
+
+func isASCIILetterOrDigit(b byte) bool {
+	return isASCIIDigit(b) || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
 }
 
 func (a *Account) IsActive() bool {

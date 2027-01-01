@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -660,8 +661,11 @@ type AccountSelectionResult struct {
 	// 调度栈之外做抢槽后终检与准入后粘性绑定。
 	profitGate *openAIProfitControlGate
 	// EffectiveGroup 与 SelectionCtx 携带 ClaudeCodeOnly 降级切换后实际生效的分组与选号上下文。
-	EffectiveGroup *Group
-	SelectionCtx   context.Context
+	EffectiveGroup    *Group
+	SelectionCtx      context.Context
+	scheduledGroupID  *int64
+	scheduledCfg      *config.Config
+	hasScheduledGroup bool
 }
 
 // ProfitGateActive 报告本次选号是否处于利润门之下。
@@ -1529,7 +1533,16 @@ func mixedListingModelAllowed(groupPlatform, model string) bool {
 
 func (s *GatewayService) listModelCatalogAccounts(ctx context.Context, groupID *int64) ([]Account, error) {
 	if groupID != nil {
-		return s.accountRepo.ListSchedulableByGroupID(ctx, *groupID)
+		accounts, err := s.accountRepo.ListSchedulableByGroupID(ctx, *groupID)
+		if err != nil || len(accounts) == 0 {
+			return accounts, err
+		}
+		if s.gatewayGroupRequiresOAuthOnly(ctx, nil, groupID) {
+			accounts = slices.DeleteFunc(accounts, func(a Account) bool {
+				return a.Type == AccountTypeAPIKey
+			})
+		}
+		return accounts, nil
 	}
 	if s.cfg.SimpleModeGroupIsolationEnabled() {
 		return s.accountRepo.ListSchedulableUngroupedByPlatforms(ctx, domain.ConcretePlatformIDs())
