@@ -487,9 +487,16 @@
 
               <p class="text-xs text-gray-500 dark:text-gray-400">
                 {{ t('admin.accounts.selectedModels', { count: allowedModels.length }) }}
-                <span v-if="allowedModels.length === 0">{{
+                <span v-if="allowedModels.length === 0 && configuredModelMappingsCount === 0">{{
                   t('admin.accounts.supportsAllModels')
                 }}</span>
+              </p>
+              <p
+                v-if="configuredModelMappingsCount > 0"
+                data-testid="active-model-mappings-summary"
+                class="mt-1 text-xs text-purple-600 dark:text-purple-400"
+              >
+                {{ t('admin.accounts.activeModelMappingsSummary', { count: configuredModelMappingsCount }) }}
               </p>
             </div>
 
@@ -512,6 +519,22 @@
                   </svg>
                   {{ t('admin.accounts.mapRequestModels') }}
                 </p>
+              </div>
+
+              <div
+                v-if="allowedModels.length > 0"
+                data-testid="active-whitelist-models-summary"
+                class="mb-3 flex items-center justify-between gap-2 rounded-lg bg-primary-50 px-3 py-2 text-xs text-primary-700 dark:bg-primary-900/20 dark:text-primary-300"
+              >
+                <span>{{ t('admin.accounts.activeWhitelistModelsSummary', { count: allowedModels.length }) }}</span>
+                <button
+                  type="button"
+                  data-testid="clear-active-whitelist"
+                  class="shrink-0 font-medium underline hover:no-underline"
+                  @click="allowedModels = []"
+                >
+                  {{ t('admin.accounts.clearWhitelistModels') }}
+                </button>
               </div>
 
               <!-- Model Mapping List -->
@@ -1726,6 +1749,7 @@ import ModelWhitelistSelector from '@/components/account/ModelWhitelistSelector.
 import Icon from '@/components/icons/Icon.vue'
 import {
   buildModelMappingObject as buildModelMappingPayload,
+  countValidModelMappings,
   getPresetMappingsByPlatform
 } from '@/composables/useModelWhitelist'
 import HeaderOverrideEditor from '@/components/account/HeaderOverrideEditor.vue'
@@ -2170,9 +2194,11 @@ const removeErrorCode = (code: number) => {
   }
 }
 
+const configuredModelMappingsCount = computed(() => countValidModelMappings(modelMappings.value))
+
 const buildModelMappingObject = (): Record<string, string> | null => {
   return buildModelMappingPayload(
-    modelRestrictionMode.value,
+    'combined',
     allowedModels.value,
     modelMappings.value
   )
@@ -2298,22 +2324,11 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
   }
 
   if (enableModelRestriction.value && !isOpenAIModelRestrictionDisabled.value) {
-    // 统一使用 model_mapping 字段
-    if (modelRestrictionMode.value === 'whitelist') {
-      // 白名单模式：将模型转换为 model_mapping 格式（key=value）
-      // 空白名单表示“支持所有模型”，需显式发送空对象以覆盖已有限制。
-      const mapping: Record<string, string> = {}
-      for (const m of allowedModels.value) {
-        mapping[m] = m
-      }
-      credentials.model_mapping = mapping
-      credentialsChanged = true
-    } else {
-      // 映射模式下空配置同样表示“支持所有模型”。
-      const modelMapping = buildModelMappingObject()
-      credentials.model_mapping = modelMapping ?? {}
-      credentialsChanged = true
-    }
+    // 统一使用 model_mapping 字段：同时保留白名单身份映射和显式模型映射；
+    // 均为空时表示“支持所有模型”，需显式发送空对象以覆盖已有限制。
+    const modelMapping = buildModelMappingObject()
+    credentials.model_mapping = modelMapping ?? {}
+    credentialsChanged = true
     if (props.selectedPlatforms.includes('ollama_cloud')) {
       ensureExtra().allowed_models = null
     }

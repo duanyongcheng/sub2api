@@ -619,6 +619,20 @@ export interface ModelMappingEntry {
   to: string
 }
 
+export function countValidModelMappings(modelMappings?: ModelMappingEntry[] | null): number {
+  if (!Array.isArray(modelMappings)) return 0
+  let count = 0
+  for (const entry of modelMappings) {
+    const from = entry.from.trim()
+    const to = entry.to.trim()
+    if (!from || !to) continue
+    if (!isValidWildcardPattern(from)) continue
+    if (to.includes('*')) continue
+    count += 1
+  }
+  return count
+}
+
 export function splitModelMappingObject(
   modelMapping?: Record<string, unknown> | null
 ): { allowedModels: string[]; modelMappings: ModelMappingEntry[] } {
