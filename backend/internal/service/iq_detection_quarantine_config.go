@@ -77,9 +77,6 @@ func (s *IQDetectionService) validateIQQuarantineGroups(ctx context.Context, cfg
 			if sourceErr != nil || source == nil || targetErr != nil || target == nil {
 				return fmt.Errorf("%w: group_quarantine_groups references a missing group", ErrIQDetectionInvalidConfig)
 			}
-			if source.IsPool() || target.IsPool() {
-				return ErrPoolGroupNotBindable
-			}
 			if cfg.RecoveryGroupID != nil && *cfg.RecoveryGroupID == targetID {
 				return fmt.Errorf("%w: recovery group must differ from quarantine target", ErrIQDetectionInvalidConfig)
 			}
@@ -87,9 +84,6 @@ func (s *IQDetectionService) validateIQQuarantineGroups(ctx context.Context, cfg
 				recovery, err := s.groupRepo.GetByIDLite(ctx, *cfg.RecoveryGroupID)
 				if err != nil || recovery == nil {
 					return fmt.Errorf("%w: invalid recovery group", ErrIQDetectionInvalidConfig)
-				}
-				if recovery.IsPool() {
-					return ErrPoolGroupNotBindable
 				}
 				if !recovery.IsActive() || recovery.Platform != target.Platform {
 					return fmt.Errorf("%w: invalid recovery group", ErrIQDetectionInvalidConfig)
@@ -110,9 +104,6 @@ func (s *IQDetectionService) validateIQQuarantineGroups(ctx context.Context, cfg
 	if err != nil || quarantine == nil {
 		return fmt.Errorf("%w: quarantine_group_id %d does not exist", ErrIQDetectionInvalidConfig, *cfg.QuarantineGroupID)
 	}
-	if quarantine.IsPool() {
-		return ErrPoolGroupNotBindable
-	}
 	if !IsIQDetectionSupportedPlatform(quarantine.Platform) {
 		return fmt.Errorf("%w: quarantine_group_id has unsupported platform %q", ErrIQDetectionInvalidConfig, quarantine.Platform)
 	}
@@ -122,9 +113,6 @@ func (s *IQDetectionService) validateIQQuarantineGroups(ctx context.Context, cfg
 	recovery, err := s.groupRepo.GetByIDLite(ctx, *cfg.RecoveryGroupID)
 	if err != nil || recovery == nil {
 		return fmt.Errorf("%w: recovery_group_id %d does not exist", ErrIQDetectionInvalidConfig, *cfg.RecoveryGroupID)
-	}
-	if recovery.IsPool() {
-		return ErrPoolGroupNotBindable
 	}
 	if !recovery.IsActive() || recovery.Platform != quarantine.Platform {
 		return fmt.Errorf("%w: recovery_group_id must be active and on the same platform as quarantine_group_id", ErrIQDetectionInvalidConfig)

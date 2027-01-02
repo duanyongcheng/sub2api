@@ -5,7 +5,9 @@
         {{ t('iqDetection.overview.colGroup') }}
         <select v-model="groupId" class="input mt-1 w-full" data-testid="iq-manual-group" :disabled="busy">
           <option v-if="!groupId" :value="0" disabled>{{ t('common.selectOption') }}</option>
-          <option v-for="group in groups" :key="group.id" :value="group.id">{{ group.name }} · #{{ group.id }}</option>
+          <option v-for="group in groups" :key="group.id" :value="group.id">
+            {{ group.name }}{{ group.kind === 'pool' ? ` [${t('admin.groups.kindBadge.pool')}]` : '' }} · #{{ group.id }}
+          </option>
         </select>
       </label>
       <div class="grid gap-2 min-[480px]:grid-cols-2">
@@ -110,7 +112,7 @@ import type { IQDetectionEffort, IQDetectionGroupAccount, IQDetectionRunMode, IQ
 const props = defineProps<{ initialGroupId: number; busy: boolean }>()
 const emit = defineEmits<{ close: []; submit: [input: IQDetectionRunNowInput] }>()
 const { t } = useI18n()
-const groups = ref<{ id: number; name: string; platform: string }[]>([])
+const groups = ref<{ id: number; name: string; platform: string; kind?: 'user' | 'pool' }[]>([])
 const groupId = ref(0)
 const modes: IQDetectionRunMode[] = ['group_sample', 'account_patrol']
 const mode = ref<IQDetectionRunMode>('group_sample')
@@ -143,7 +145,7 @@ onMounted(async () => {
   try {
     const items = await fetchAllIQDetectionGroups(catalog.signal)
     if (catalog.signal.aborted) return
-    groups.value = items.map(({ id, name, platform }) => ({ id, name, platform }))
+    groups.value = items.map(({ id, name, platform, kind }) => ({ id, name, platform, kind }))
     const target = props.initialGroupId || items[0]?.id
     if (target && items.some(group => group.id === target)) groupId.value = target
     else failure.value = t('common.noGroupsAvailable')

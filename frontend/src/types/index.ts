@@ -596,6 +596,7 @@ export interface BulkUpdateAccountFilters {
   type?: string
   status?: string
   group?: string
+  effective_group?: string
   search?: string
   privacy_mode?: string
 }
@@ -732,6 +733,8 @@ export interface AdminGroup extends Group {
   auth_failed_401_count?: number
   other_unavailable_account_count?: number
   pool_ref_count?: number
+  referenced_pool_ids?: number[]
+  referencing_group_ids?: number[]
 
   // OpenAI Messages 调度配置（仅 openai 平台使用）
   default_mapped_model?: string

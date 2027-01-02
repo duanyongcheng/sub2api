@@ -146,7 +146,7 @@ export async function fetchAllIQDetectionGroups(signal?: AbortSignal): Promise<A
       const resp = await adminAPI.groups.list(
         page,
         pageSize,
-        { kind: 'user', sort_by: 'sort_order', sort_order: 'asc' },
+        { kind: 'all', sort_by: 'sort_order', sort_order: 'asc' },
         { signal }
       )
       signal?.throwIfAborted()
@@ -157,7 +157,9 @@ export async function fetchAllIQDetectionGroups(signal?: AbortSignal): Promise<A
     }
     if (collected.size === total) {
       return Array.from(collected.values()).filter(
-        (group) => (group.kind ?? 'user') === 'user' && isIQDetectionSupportedPlatform(group.platform)
+        (group) =>
+          ((group.kind ?? 'user') === 'user' || group.kind === 'pool') &&
+          isIQDetectionSupportedPlatform(group.platform)
       )
     }
   }

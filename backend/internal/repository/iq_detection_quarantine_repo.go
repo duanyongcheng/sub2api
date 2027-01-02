@@ -246,7 +246,7 @@ func (r *iqDetectionRepository) QuarantineIQAccount(ctx context.Context, input s
 		    NULLIF((c.group_quarantine_groups ->> ($3::bigint)::text)::bigint, 0), c.quarantine_group_id)
 		WHERE c.id = 1 AND c.version = $1 AND c.auto_quarantine_enabled
 		  AND g.platform = $2 AND g.deleted_at IS NULL AND g.id <> $3
-		  AND COALESCE(NULLIF(g.kind, ''), 'user') = 'user'
+		  AND COALESCE(NULLIF(g.kind, ''), 'user') IN ('user', 'pool')
 		FOR UPDATE OF c FOR SHARE OF g`, input.ConfigVersion, input.Platform, input.GroupID).
 		Scan(&quarantine.ID, &quarantine.Name, &quarantine.RequireOAuthOnly, &floor, &minutes, &keepSchedulable, &recheckPasses)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -277,6 +277,13 @@ func (r *iqDetectionRepository) QuarantineIQAccount(ctx context.Context, input s
 		affectedGroups, err := iqListAffectedActiveUserGroups(ctx, tx, account.Type, ids)
 		if err != nil {
 			return 0, false, err
+		}
+		for i := range account.groups {
+			b := &account.groups[i]
+			if b.ID == input.GroupID && b.IsPool() && b.IsActive() {
+				affectedGroups = append([]service.Group{b.Group}, affectedGroups...)
+				break
+			}
 		}
 		for i := range affectedGroups {
 			group := &affectedGroups[i]
@@ -317,8 +324,8 @@ func (r *iqDetectionRepository) QuarantineIQAccount(ctx context.Context, input s
 	return logID, moved, nil
 }
 
-func iqAccountBelongsToEffectiveUserGroup(ctx context.Context, tx *sql.Tx, userGroupID int64, accountType string, directGroupIDs []int64) (bool, error) {
-	if userGroupID <= 0 || len(directGroupIDs) == 0 {
+func iqAccountBelongsToEffectiveUserGroup(ctx context.Context, tx *sql.Tx, sourceGroupID int64, accountType string, directGroupIDs []int64) (bool, error) {
+	if sourceGroupID <= 0 || len(directGroupIDs) == 0 {
 		return false, nil
 	}
 	var belongs bool
@@ -328,23 +335,31 @@ func iqAccountBelongsToEffectiveUserGroup(ctx context.Context, tx *sql.Tx, userG
 			FROM groups ug
 			WHERE ug.id = $1
 			  AND ug.deleted_at IS NULL
-			  AND COALESCE(NULLIF(ug.kind, ''), 'user') = 'user'
-			  AND (NOT ug.require_oauth_only OR $2::varchar <> 'apikey')
 			  AND (
-			      ug.id = ANY($3::bigint[])
-			      OR EXISTS (
-			          SELECT 1
-			          FROM group_pool_refs gpr
-			          JOIN groups pg ON pg.id = gpr.pool_group_id
-			          WHERE gpr.group_id = ug.id
-			            AND gpr.pool_group_id = ANY($3::bigint[])
-			            AND pg.deleted_at IS NULL
-			            AND pg.kind = 'pool'
-			            AND pg.status = 'active'
+			      (
+			          COALESCE(NULLIF(ug.kind, ''), 'user') = 'pool'
+			          AND ug.id = ANY($3::bigint[])
+			      )
+			      OR (
+			          COALESCE(NULLIF(ug.kind, ''), 'user') = 'user'
+			          AND (NOT ug.require_oauth_only OR $2::varchar <> 'apikey')
+			          AND (
+			              ug.id = ANY($3::bigint[])
+			              OR EXISTS (
+			                  SELECT 1
+			                  FROM group_pool_refs gpr
+			                  JOIN groups pg ON pg.id = gpr.pool_group_id
+			                  WHERE gpr.group_id = ug.id
+			                    AND gpr.pool_group_id = ANY($3::bigint[])
+			                    AND pg.deleted_at IS NULL
+			                    AND pg.kind = 'pool'
+			                    AND pg.status = 'active'
+			              )
+			          )
 			      )
 			  )
 		)
-	`, userGroupID, accountType, pq.Array(directGroupIDs)).Scan(&belongs)
+	`, sourceGroupID, accountType, pq.Array(directGroupIDs)).Scan(&belongs)
 	return belongs, err
 }
 

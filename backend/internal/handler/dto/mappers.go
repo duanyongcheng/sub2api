@@ -171,6 +171,8 @@ func groupFromServiceAdminShallow(g *service.Group) *AdminGroup {
 		AuthFailed401Count:           summary.AuthFailed401Count,
 		OtherUnavailableAccountCount: summary.OtherUnavailableAccountCount,
 		PoolRefCount:                 summary.PoolRefCount,
+		ReferencedPoolIDs:            append([]int64(nil), g.ReferencedPoolIDs...),
+		ReferencingGroupIDs:          append([]int64(nil), g.ReferencingGroupIDs...),
 		SortOrder:                    g.SortOrder,
 	}
 }

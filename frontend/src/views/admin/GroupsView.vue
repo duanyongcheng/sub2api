@@ -479,7 +479,7 @@
                 <span class="text-xs">{{ t("common.edit") }}</span>
               </button>
               <button type="button" data-testid="group-fingerprint"
-                v-if="row.kind !== 'pool' && !authStore.isSimpleMode && !['composite', 'typesafe'].includes(row.platform)"
+                v-if="!authStore.isSimpleMode && !['composite', 'typesafe'].includes(row.platform)"
                 @click="$router.push(`/admin/iq-detection?fingerprint_group=${row.id}`)"
                 class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-ink-2 hover:bg-surface-3 hover:text-primary-600"
               >

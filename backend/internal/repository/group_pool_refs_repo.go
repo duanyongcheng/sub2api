@@ -296,7 +296,61 @@ func (r *groupRepository) ListAllByKind(
 			applyGroupHealthSummary(&outGroups[i], summaries[outGroups[i].ID])
 		}
 	}
+	r.populateGroupPoolRefRelations(ctx, outGroups)
 	return outGroups, nil
+}
+
+func (r *groupRepository) populateGroupPoolRefRelations(ctx context.Context, groups []service.Group) {
+	if r == nil || r.sql == nil || len(groups) == 0 {
+		return
+	}
+	groupIDs := make([]int64, 0, len(groups))
+	indexByID := make(map[int64]int, len(groups))
+	for i := range groups {
+		if groups[i].ID <= 0 {
+			continue
+		}
+		groupIDs = append(groupIDs, groups[i].ID)
+		indexByID[groups[i].ID] = i
+	}
+	if len(groupIDs) == 0 {
+		return
+	}
+
+	rows, err := r.sql.QueryContext(ctx, `
+		SELECT gpr.group_id, gpr.pool_group_id
+		FROM group_pool_refs gpr
+		JOIN groups ug ON ug.id = gpr.group_id AND ug.deleted_at IS NULL AND COALESCE(NULLIF(ug.kind, ''), 'user') = 'user'
+		JOIN groups pg ON pg.id = gpr.pool_group_id AND pg.deleted_at IS NULL AND pg.kind = 'pool'
+		WHERE gpr.group_id = ANY($1) OR gpr.pool_group_id = ANY($1)
+		ORDER BY gpr.sort_order ASC, gpr.id ASC
+	`, pq.Array(groupIDs))
+	if err != nil {
+		return
+	}
+	defer func() { _ = rows.Close() }()
+
+	referencingSeen := make(map[int64]map[int64]struct{})
+	for rows.Next() {
+		var userGroupID, poolGroupID int64
+		if err := rows.Scan(&userGroupID, &poolGroupID); err != nil {
+			return
+		}
+		if idx, ok := indexByID[userGroupID]; ok && !groups[idx].IsPool() {
+			groups[idx].ReferencedPoolIDs = append(groups[idx].ReferencedPoolIDs, poolGroupID)
+		}
+		if idx, ok := indexByID[poolGroupID]; ok && groups[idx].IsPool() {
+			seen := referencingSeen[poolGroupID]
+			if seen == nil {
+				seen = make(map[int64]struct{})
+				referencingSeen[poolGroupID] = seen
+			}
+			if _, exists := seen[userGroupID]; !exists {
+				seen[userGroupID] = struct{}{}
+				groups[idx].ReferencingGroupIDs = append(groups[idx].ReferencingGroupIDs, userGroupID)
+			}
+		}
+	}
 }
 
 func (r *groupRepository) GetPoolRefsView(ctx context.Context, userGroupID int64) (*service.GroupPoolRefsView, error) {

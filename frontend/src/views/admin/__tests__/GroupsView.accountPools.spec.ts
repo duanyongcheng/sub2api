@@ -307,8 +307,11 @@ describe('GroupsView account pools integration', () => {
     expect(poolRow.find('.cell-usage').text()).toBe('—')
     expect(poolRow.find('[data-testid="group-rate-multipliers"]').exists()).toBe(false)
     expect(poolRow.find('[data-testid="group-rpm-overrides"]').exists()).toBe(false)
-    expect(poolRow.find('[data-testid="group-fingerprint"]').exists()).toBe(false)
+    expect(poolRow.find('[data-testid="group-fingerprint"]').exists()).toBe(true)
     expect(poolRow.find('[data-testid="group-manage-pools"]').exists()).toBe(false)
+
+    await poolRow.get('[data-testid="group-fingerprint"]').trigger('click')
+    expect(routerPush).toHaveBeenCalledWith('/admin/iq-detection?fingerprint_group=21')
 
     // View pool accounts navigates with source=account-pool
     await poolRow.get('[data-testid="group-view-pool-accounts"]').trigger('click')

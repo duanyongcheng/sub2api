@@ -501,6 +501,13 @@
                         <span class="font-semibold text-ink">
                           {{ group.group_name }}
                         </span>
+                        <span
+                          v-if="group.group_kind === 'pool'"
+                          data-testid="iq-overview-pool-badge"
+                          class="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300"
+                        >
+                          {{ t('admin.groups.kindBadge.pool') }}
+                        </span>
                         <span class="font-mono text-[11px] text-ink-3">#{{ group.group_id }}</span>
                         <span
                           v-if="group.platform"
@@ -821,6 +828,12 @@
                   <div class="min-w-0">
                     <div class="flex flex-wrap items-center gap-1.5">
                       <span class="font-semibold text-ink">{{ group.group_name }}</span>
+                      <span
+                        v-if="group.group_kind === 'pool'"
+                        class="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300"
+                      >
+                        {{ t('admin.groups.kindBadge.pool') }}
+                      </span>
                       <span class="font-mono text-[11px] text-ink-3">#{{ group.group_id }}</span>
                       <span
                         v-if="group.platform"

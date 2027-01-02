@@ -1181,3 +1181,90 @@ func TestIQDetection_StartManualRunAsyncPanicRecoveryAndShutdown(t *testing.T) {
 		require.Empty(t, g.InFlightBenchmarks)
 	}
 }
+
+func TestIQDetection_PoolGroupsNativeSupportAndHiddenFromUsers(t *testing.T) {
+	ctx := context.Background()
+	repo := newIQDetectionRepoMemoryStub()
+	groupRepo := &iqDetectionGroupRepoStub{
+		groups: map[int64]*Group{
+			10: {ID: 10, Name: "VIP OpenAI", Kind: GroupKindUser, Platform: PlatformOpenAI, Status: StatusActive},
+			21: {ID: 21, Name: "Plus Account Pool", Kind: GroupKindPool, Platform: PlatformOpenAI, Status: StatusActive},
+			99: {ID: 99, Name: "Degraded Pool", Kind: GroupKindPool, Platform: PlatformOpenAI, Status: StatusActive},
+		},
+	}
+	accountRepo := &iqDetectionAccountRepoStub{
+		byGroup: map[int64][]Account{
+			10: {{ID: 101, Name: "vip-acc", Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive, Schedulable: true}},
+			21: {{ID: 201, Name: "pool-acc-1", Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive, Schedulable: true}},
+		},
+	}
+	prober := &iqDetectionProberStub{
+		fn: func(_ context.Context, _ *Account, model string, _ string, _ string) (*IQDetectionProbeResult, error) {
+			return &IQDetectionProbeResult{
+				AnswerText:    "21",
+				ResponseModel: model,
+				InputTokens:   20,
+				OutputTokens:  5,
+			}, nil
+		},
+	}
+
+	svc := NewIQDetectionService(repo, groupRepo, accountRepo, prober)
+	quarantineID := int64(99)
+
+	updated, err := svc.UpdateConfig(ctx, IQDetectionConfig{
+		Enabled:                   true,
+		UserVisible:               true,
+		IntervalMinutes:           60,
+		BenchmarkTypes:            []string{IQBenchmarkCandyLogic},
+		GroupIDs:                  []int64{10, 21},
+		GroupUserVisible:          map[int64]bool{10: true, 21: true},
+		QuarantineGroupID:         &quarantineID,
+		QuarantineDurationMinutes: 60,
+		QuarantineMinAvailable:    1,
+		Model:                     "gpt-5.4",
+		ReasoningEffort:           "medium",
+		TestsPerGroup:             1,
+	}, 1, 1)
+	require.NoError(t, err)
+	require.Equal(t, false, updated.GroupUserVisible[21], "pool group must always be forced to group_user_visible=false")
+	require.Equal(t, true, updated.GroupUserVisible[10])
+
+	defaultModel, models, err := svc.ListGroupAvailableModels(ctx, 21)
+	require.NoError(t, err)
+	require.Equal(t, "gpt-5.4", defaultModel)
+	require.Contains(t, models, "gpt-5.4")
+
+	eligible, err := svc.ListEligibleGroupAccounts(ctx, 21)
+	require.NoError(t, err)
+	require.Len(t, eligible, 1)
+	require.Equal(t, int64(201), eligible[0].ID)
+
+	batchRes, err := svc.RunNow(ctx, IQDetectionRunNowInput{GroupIDs: []int64{10, 21}})
+	require.NoError(t, err)
+	require.Equal(t, 2, batchRes.ExecutedGroups)
+	require.Len(t, batchRes.Runs, 2)
+
+	adminOverview, err := svc.GetOverview(ctx)
+	require.NoError(t, err)
+	require.Len(t, adminOverview.Groups, 2)
+	require.Equal(t, GroupKindUser, adminOverview.Groups[0].GroupKind)
+	require.Equal(t, GroupKindPool, adminOverview.Groups[1].GroupKind)
+	require.Equal(t, 1, adminOverview.Groups[1].SchedulableAccountCount)
+
+	// Even if caller passes pool group inside allowedGroups, public endpoints must strictly exclude it.
+	allowedWithPool := []Group{*groupRepo.groups[10], *groupRepo.groups[21]}
+	pubOverview, err := svc.GetPublicOverview(ctx, allowedWithPool)
+	require.NoError(t, err)
+	require.Len(t, pubOverview.Groups, 1)
+	require.Equal(t, int64(10), pubOverview.Groups[0].GroupID)
+
+	pubRuns, total, err := svc.ListPublicRuns(ctx, allowedWithPool, IQDetectionRunFilter{Page: 1, PageSize: 20})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), total)
+	require.Len(t, pubRuns, 1)
+	require.Equal(t, int64(10), pubRuns[0].GroupID)
+
+	_, _, err = svc.ListPublicRuns(ctx, allowedWithPool, IQDetectionRunFilter{GroupID: 21, Page: 1, PageSize: 20})
+	require.ErrorIs(t, err, ErrIQDetectionGroupNotVisible)
+}

@@ -71,7 +71,12 @@ describe('IQ detection admin API', () => {
 
   it('checks the full catalogue before filtering, retries duplicate pages and follows the server page size', async () => {
     const signal = new AbortController().signal
-    const first = Array.from({ length: 1000 }, (_, i) => ({ id: i + 1, platform: 'openai', status: 'active' }))
+    const first = Array.from({ length: 1000 }, (_, i) => ({
+      id: i + 1,
+      platform: 'openai',
+      status: 'active',
+      ...(i === 0 ? { kind: 'pool' as const } : {})
+    }))
     const inactive = { id: 1001, platform: 'openai', status: 'inactive' }
     const unsupported = [{ id: 1002, platform: 'typesafe' }, { id: 1003, platform: 'composite' }]
     const responses = [
@@ -87,6 +92,7 @@ describe('IQ detection admin API', () => {
     ])
     for (const [, , filter, options] of list.mock.calls) {
       expect(filter).not.toHaveProperty('status')
+      expect(filter).toHaveProperty('kind', 'all')
       expect(options.signal).toBe(signal)
     }
   })

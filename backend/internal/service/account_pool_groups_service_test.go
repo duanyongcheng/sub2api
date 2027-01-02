@@ -387,8 +387,12 @@ func (r *poolTestEffectiveAccountRepo) ListByGroup(ctx context.Context, groupID 
 	return r.ListModelAvailabilityCandidates(ctx, &groupID, []string{PlatformOpenAI, PlatformAnthropic, PlatformGemini, PlatformAntigravity, PlatformGrok}, false)
 }
 
-func (r *poolTestEffectiveAccountRepo) ListEffectiveWithFilters(ctx context.Context, params pagination.PaginationParams, platform, accountType, status, search string, userGroupID int64, privacyMode string) ([]Account, *pagination.PaginationResult, error) {
-	items, err := r.ListModelAvailabilityCandidates(ctx, &userGroupID, []string{platform}, false)
+func (r *poolTestEffectiveAccountRepo) ListEffectiveWithFilters(ctx context.Context, params pagination.PaginationParams, platform, _, _, _ string, userGroupID int64, _ string) ([]Account, *pagination.PaginationResult, error) {
+	platforms := []string{PlatformOpenAI, PlatformAnthropic, PlatformGemini, PlatformAntigravity, PlatformGrok}
+	if platform != "" {
+		platforms = []string{platform}
+	}
+	items, err := r.ListModelAvailabilityCandidates(ctx, &userGroupID, platforms, false)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -776,6 +780,11 @@ func TestAdminService_AccountPoolGuardsMigrationAndManifest(t *testing.T) {
 		require.Equal(t, int64(2), total)
 		require.Len(t, items, 2)
 		require.Equal(t, []int64{501, 601}, []int64{items[0].ID, items[1].ID})
+
+		mgmtItems, mgmtTotal, err := adminSvc.ListEffectiveAccounts(ctx, 1, 20, "", "", "", "", 11, "", "account_management", "", "")
+		require.NoError(t, err)
+		require.Equal(t, int64(2), mgmtTotal)
+		require.Len(t, mgmtItems, 2)
 
 		_, _, err = adminSvc.ListEffectiveAccounts(ctx, 1, 20, PlatformOpenAI, "", "", "", 11, "", "unknown_purpose", "", "")
 		require.Error(t, err)

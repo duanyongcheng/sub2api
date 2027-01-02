@@ -135,6 +135,13 @@
               <div class="flex items-center gap-1.5 text-[12.5px] font-semibold" :class="row.enrolled ? 'text-ink' : 'text-ink-2'">
                 <span class="truncate" :class="{ 'text-amber-700 dark:text-amber-300': row.stale }">{{ row.name }}</span>
                 <span
+                  v-if="row.isPool"
+                  data-testid="iq-matrix-pool-badge"
+                  class="shrink-0 rounded bg-indigo-100 px-1.5 py-px text-[10px] font-semibold text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300"
+                >
+                  {{ t('admin.groups.kindBadge.pool') }}
+                </span>
+                <span
                   v-if="row.reserved"
                   class="shrink-0 rounded px-1.5 py-px text-[10px] font-bold text-amber-700 ring-1 ring-inset ring-amber-600/25 dark:text-amber-300"
                 >
@@ -177,7 +184,10 @@
               </button>
             </td>
             <td class="whitespace-nowrap border-b border-edge px-3 py-2 align-middle text-[11.5px]">
-              <template v-if="!row.reserved && row.enrolled">
+              <template v-if="row.isPool && !row.reserved">
+                <span class="text-ink-3" data-testid="iq-matrix-pool-locked-visible">{{ t('iqDetection.settings.matrix.visiblePoolLocked') }}</span>
+              </template>
+              <template v-else-if="!row.reserved && row.enrolled">
                 <span v-if="row.visible" class="font-semibold text-emerald-700 dark:text-emerald-300">{{ t('iqDetection.settings.matrix.visibleOn') }}</span>
                 <span v-else class="text-ink-3">{{ t('iqDetection.settings.matrix.visibleOff') }}</span>
               </template>
@@ -220,6 +230,7 @@ interface MatrixRow {
   id: number
   name: string
   platform: string
+  isPool: boolean
   meta: string
   stale: boolean
   reserved: boolean
@@ -273,7 +284,7 @@ const rows = computed<MatrixRow[]>(() => {
   const cfg = ctx.draft.value
   if (!cfg) return []
   const globalTarget = cfg.auto_quarantine_enabled ? ctx.quarantineGroup.value : undefined
-  const build = (id: number, name: string, platform: string, meta: string, stale: boolean): MatrixRow => {
+  const build = (id: number, name: string, platform: string, isPool: boolean, meta: string, stale: boolean): MatrixRow => {
     const settings = ctx.getGroupSettings(id)
     const enrolled = isGroupEnrolled(settings)
     const reserved = ctx.isReservedGroup(id)
@@ -286,21 +297,22 @@ const rows = computed<MatrixRow[]>(() => {
         : globalTarget ? t('iqDetection.settings.matrix.inheritTarget') : '—'
     }
     return {
-      id, name, platform, meta, stale, reserved, enrolled, settings, targetLabel,
-      visible: cfg.user_visible === true && cfg.group_user_visible[id] !== false,
-      searchText: `${name} ${id} ${platform} ${platformLabel(platform)}`.toLowerCase()
+      id, name, platform, isPool, meta, stale, reserved, enrolled, settings, targetLabel,
+      visible: !isPool && cfg.user_visible === true && cfg.group_user_visible[id] !== false,
+      searchText: `${name} ${id} ${platform} ${platformLabel(platform)} ${isPool ? 'pool 号池' : ''}`.toLowerCase()
     }
   }
   const out = ctx.catalogGroups.value.map((group) => {
+    const isPool = group.kind === 'pool'
     const accounts = group.active_account_count ?? group.account_count ?? 0
     const parts = [`#${group.id}`, platformLabel(group.platform)]
-    if (typeof group.rate_multiplier === 'number') parts.push(`${group.rate_multiplier}x`)
+    if (!isPool && typeof group.rate_multiplier === 'number') parts.push(`${group.rate_multiplier}x`)
     parts.push(t('iqDetection.settings.matrix.accounts', { count: accounts }))
     if (group.status !== 'active') parts.push(t('iqDetection.groupStatus.inactive'))
-    return build(group.id, group.name, group.platform, parts.join(' · '), false)
+    return build(group.id, group.name, group.platform, isPool, parts.join(' · '), false)
   })
   for (const id of ctx.staleSelectedIds.value) {
-    out.unshift(build(id, t('iqDetection.settings.matrix.staleName', { id }), '', `#${id}`, true))
+    out.unshift(build(id, t('iqDetection.settings.matrix.staleName', { id }), '', false, `#${id}`, true))
   }
   return out
 })
