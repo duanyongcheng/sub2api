@@ -388,6 +388,7 @@ export default {
       roundsShort: '{n} 轮',
       visibleOn: '● 公开',
       visibleOff: '不公开',
+      visiblePoolLocked: '仅后台（号池）',
       inheritTarget: '继承全局',
       groupSettings: '分组设置',
       editCell: '编辑 {group} 的{benchmark}',
@@ -410,6 +411,7 @@ export default {
       visibleTitle: '向用户公开',
       visibleHint: '在 /monitor 显示此组检测结果',
       visibleDisabledHint: '需先在「用户公开」中开启对用户公开',
+      visiblePoolLockedHint: '号池检测结果仅管理员后台可见，永远不会向用户端公开',
       targetTitle: '指定降智分组',
       notEnrolledHint: '该分组尚未启用任何检测项，分组设置在启用检测后才会保存。'
     },

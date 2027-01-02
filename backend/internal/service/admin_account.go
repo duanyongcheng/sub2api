@@ -1600,14 +1600,28 @@ func (s *adminServiceImpl) resolveBulkUpdateTargetIDs(ctx context.Context, filte
 	if filters == nil {
 		return nil, nil
 	}
+	trimmedGroup := strings.TrimSpace(filters.Group)
+	trimmedEffectiveGroup := strings.TrimSpace(filters.EffectiveGroup)
+	if trimmedGroup != "" && trimmedEffectiveGroup != "" {
+		return nil, infraerrors.BadRequest("INVALID_GROUP_FILTER", "group and effective_group cannot be combined")
+	}
+
+	effectiveGroupID := int64(0)
+	if trimmedEffectiveGroup != "" {
+		parsedEffectiveID, err := strconv.ParseInt(trimmedEffectiveGroup, 10, 64)
+		if err != nil || parsedEffectiveID <= 0 {
+			return nil, infraerrors.BadRequest("INVALID_GROUP_FILTER", "invalid effective_group filter")
+		}
+		effectiveGroupID = parsedEffectiveID
+	}
 
 	groupID := int64(0)
-	switch strings.TrimSpace(filters.Group) {
+	switch trimmedGroup {
 	case "":
 	case "ungrouped":
 		groupID = AccountListGroupUngrouped
 	default:
-		parsedGroupID, err := strconv.ParseInt(strings.TrimSpace(filters.Group), 10, 64)
+		parsedGroupID, err := strconv.ParseInt(trimmedGroup, 10, 64)
 		if err != nil {
 			return nil, fmt.Errorf("invalid group filter: %w", err)
 		}
@@ -1619,19 +1633,41 @@ func (s *adminServiceImpl) resolveBulkUpdateTargetIDs(ctx context.Context, filte
 	accountIDs := make([]int64, 0, pageSize)
 
 	for {
-		accounts, total, err := s.ListAccounts(
-			ctx,
-			page,
-			pageSize,
-			filters.Platform,
-			filters.Type,
-			filters.Status,
-			filters.Search,
-			groupID,
-			filters.PrivacyMode,
-			"",
-			"",
+		var (
+			accounts []Account
+			total    int64
+			err      error
 		)
+		if effectiveGroupID > 0 {
+			accounts, total, err = s.ListEffectiveAccounts(
+				ctx,
+				page,
+				pageSize,
+				filters.Platform,
+				filters.Type,
+				filters.Status,
+				filters.Search,
+				effectiveGroupID,
+				filters.PrivacyMode,
+				"account_management",
+				"",
+				"",
+			)
+		} else {
+			accounts, total, err = s.ListAccounts(
+				ctx,
+				page,
+				pageSize,
+				filters.Platform,
+				filters.Type,
+				filters.Status,
+				filters.Search,
+				groupID,
+				filters.PrivacyMode,
+				"",
+				"",
+			)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -2099,7 +2135,7 @@ func (s *adminServiceImpl) ListEffectiveAccounts(
 		return nil, 0, infraerrors.BadRequest("INVALID_GROUP_FILTER", "effective_group must be a positive user group ID")
 	}
 	trimmedPurpose := strings.TrimSpace(purpose)
-	if trimmedPurpose != "" && trimmedPurpose != "codex_manifest" {
+	if trimmedPurpose != "codex_manifest" && trimmedPurpose != "account_management" {
 		return nil, 0, infraerrors.BadRequest("INVALID_EFFECTIVE_GROUP_PURPOSE", "unsupported effective_group purpose")
 	}
 	if s.accountRepo == nil {

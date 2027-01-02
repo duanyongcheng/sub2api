@@ -148,6 +148,8 @@ type Group struct {
 	AuthFailed401Count           int64
 	OtherUnavailableAccountCount int64
 	PoolRefCount                 int64
+	ReferencedPoolIDs            []int64
+	ReferencingGroupIDs          []int64
 }
 
 type GroupHealthSummary struct {

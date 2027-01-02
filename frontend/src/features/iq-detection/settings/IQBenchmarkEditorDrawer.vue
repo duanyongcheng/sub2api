@@ -50,13 +50,19 @@
                   {{ t('iqDetection.settings.drawer.visibleTitle') }}
                 </div>
                 <p class="mt-0.5 text-[11px] text-ink-3">
-                  {{ userVisibleEnabled ? t('iqDetection.settings.drawer.visibleHint') : t('iqDetection.settings.drawer.visibleDisabledHint') }}
+                  {{
+                    isPoolGroup
+                      ? t('iqDetection.settings.drawer.visiblePoolLockedHint')
+                      : userVisibleEnabled
+                        ? t('iqDetection.settings.drawer.visibleHint')
+                        : t('iqDetection.settings.drawer.visibleDisabledHint')
+                  }}
                 </p>
               </div>
               <Toggle
                 class="disabled:cursor-not-allowed disabled:opacity-40"
-                :model-value="userVisibleEnabled && state.visible"
-                :disabled="!userVisibleEnabled"
+                :model-value="!isPoolGroup && userVisibleEnabled && state.visible"
+                :disabled="isPoolGroup || !userVisibleEnabled"
                 aria-labelledby="iq-drawer-visible-label"
                 data-testid="iq-drawer-visible"
                 @update:model-value="state.visible = $event"
@@ -149,6 +155,9 @@ const ctx = useIQSettingsContext()
 const state = ref<DrawerState | null>(null)
 
 const userVisibleEnabled = computed(() => ctx.draft.value?.user_visible === true)
+const isPoolGroup = computed(() =>
+  state.value?.mode === 'cell' && ctx.groupById.value.get(state.value.groupId)?.kind === 'pool'
+)
 
 watch(
   () => props.request,
@@ -159,7 +168,8 @@ watch(
     }
     if (request.mode === 'cell') {
       const key = String(request.groupId)
-      const visible = ctx.draft.value.group_user_visible[key] !== false
+      const isPool = ctx.groupById.value.get(request.groupId)?.kind === 'pool'
+      const visible = !isPool && ctx.draft.value.group_user_visible[key] !== false
       const target = ctx.draft.value.group_quarantine_groups[key] ?? null
       state.value = {
         mode: 'cell',
@@ -269,7 +279,11 @@ function apply() {
   if (!current) return
   if (current.mode === 'cell') {
     ctx.setGroupSettings(current.groupId, current.settings)
-    if (current.visible !== current.initialVisible) ctx.setGroupVisible(current.groupId, current.visible)
+    if (isPoolGroup.value) {
+      ctx.setGroupVisible(current.groupId, false)
+    } else if (current.visible !== current.initialVisible) {
+      ctx.setGroupVisible(current.groupId, current.visible)
+    }
     if (current.target !== current.initialTarget) ctx.setGroupTarget(current.groupId, current.target)
     emit('applied', { mode: 'cell', count: 1 })
   } else {

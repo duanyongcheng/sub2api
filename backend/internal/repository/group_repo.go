@@ -556,6 +556,7 @@ func (r *groupRepository) listWithFiltersQuery(ctx context.Context, q *dbent.Gro
 			applyGroupHealthSummary(&outGroups[i], summaries[outGroups[i].ID])
 		}
 	}
+	r.populateGroupPoolRefRelations(ctx, outGroups)
 
 	return outGroups, paginationResultFromTotal(int64(total), params), nil
 }
@@ -640,6 +641,7 @@ func (r *groupRepository) listWithAccountCountSort(ctx context.Context, q *dbent
 			outGroups[idx] = *g
 		}
 	}
+	r.populateGroupPoolRefRelations(ctx, outGroups)
 
 	return outGroups, paginationResultFromTotal(int64(total), params), nil
 }

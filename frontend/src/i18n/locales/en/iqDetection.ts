@@ -388,6 +388,7 @@ export default {
       roundsShort: '{n} rounds',
       visibleOn: '● Public',
       visibleOff: 'Private',
+      visiblePoolLocked: 'Admin only (pool)',
       inheritTarget: 'Inherit global',
       groupSettings: 'Group settings',
       editCell: 'Edit {benchmark} for {group}',
@@ -410,6 +411,7 @@ export default {
       visibleTitle: 'Visible to users',
       visibleHint: 'Show this group’s results on /monitor',
       visibleDisabledHint: 'Turn on user visibility first in “User visibility”',
+      visiblePoolLockedHint: 'Account pool check results are admin-only and never exposed to users',
       targetTitle: 'Dedicated quarantine group',
       notEnrolledHint: 'This group has no enabled checks yet; group settings are saved once a check is enabled.'
     },

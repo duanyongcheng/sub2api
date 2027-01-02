@@ -251,6 +251,7 @@ export interface IQDetectionRun {
 export interface IQDetectionGroupStatus {
   group_id: number
   group_name: string
+  group_kind?: 'user' | 'pool'
   platform: string
   configured_model?: string
   configured_benchmarks?: IQDetectionBenchmarkType[]

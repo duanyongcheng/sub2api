@@ -175,6 +175,148 @@
         </div>
       </template>
       <template #table>
+        <div
+          v-if="selectedPoolReferencingUserGroup"
+          data-testid="accounts-referenced-pools-bar"
+          class="mb-3 rounded-xl border border-indigo-200/80 bg-indigo-50/45 px-3.5 py-2.5 dark:border-indigo-800/50 dark:bg-indigo-950/25"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-1.5 text-xs text-gray-700 dark:text-gray-200">
+              <svg
+                class="h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-400"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.75"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <ellipse cx="12" cy="5" rx="8" ry="3" />
+                <path d="M4 5v6c0 1.66 3.58 3 8 3s8-1.34 8-3V5" />
+                <path d="M4 11v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6" />
+              </svg>
+              <span class="font-medium">
+                {{
+                  t('admin.accounts.referencedPoolsBarSummary', {
+                    pools:
+                      selectedPoolReferencingUserGroup.referenced_pool_ids?.length ||
+                      selectedPoolReferencingUserGroup.pool_ref_count ||
+                      referencedPoolsForSelectedGroup.length
+                  })
+                }}
+              </span>
+              <span class="font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
+                {{
+                  selectedPoolReferencingUserGroup.available_account_count ??
+                  selectedPoolReferencingUserGroup.active_account_count ??
+                  0
+                }}
+              </span>
+              <span class="tabular-nums text-gray-500 dark:text-gray-400">
+                / {{ selectedPoolReferencingUserGroup.account_count ?? 0 }}
+              </span>
+            </div>
+
+            <div
+              data-testid="accounts-pool-scope-switch"
+              role="group"
+              class="inline-flex rounded-lg border border-gray-200 bg-white p-0.5 text-xs dark:border-dark-600 dark:bg-dark-800"
+            >
+              <button
+                type="button"
+                data-testid="accounts-scope-effective"
+                :aria-pressed="groupAccountScope === 'effective'"
+                class="rounded-md px-2.5 py-1 font-semibold tabular-nums transition-colors"
+                :class="
+                  groupAccountScope === 'effective'
+                    ? 'bg-primary-50 text-primary-700 dark:bg-primary-900/40 dark:text-primary-300'
+                    : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200'
+                "
+                @click="setGroupAccountScope('effective')"
+              >
+                {{
+                  t('admin.accounts.poolScopeEffective', {
+                    count: selectedPoolReferencingUserGroup.account_count ?? 0
+                  })
+                }}
+              </button>
+              <button
+                type="button"
+                data-testid="accounts-scope-direct"
+                :aria-pressed="groupAccountScope === 'direct'"
+                class="rounded-md px-2.5 py-1 font-semibold tabular-nums transition-colors"
+                :class="
+                  groupAccountScope === 'direct'
+                    ? 'bg-primary-50 text-primary-700 dark:bg-primary-900/40 dark:text-primary-300'
+                    : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200'
+                "
+                @click="setGroupAccountScope('direct')"
+              >
+                {{
+                  t('admin.accounts.poolScopeDirect', {
+                    count: selectedPoolReferencingUserGroup.direct_account_count ?? 0
+                  })
+                }}
+              </button>
+            </div>
+          </div>
+
+          <div
+            v-if="referencedPoolsForSelectedGroup.length > 0"
+            class="mt-2 flex flex-wrap items-center justify-between gap-2"
+          >
+            <div class="flex flex-wrap items-center gap-1.5">
+              <button
+                v-for="pool in referencedPoolsForSelectedGroup"
+                :key="pool.id"
+                type="button"
+                data-testid="accounts-referenced-pool-pill"
+                :data-pool-id="pool.id"
+                :aria-pressed="focusedReferencedPoolId === pool.id"
+                class="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs tabular-nums transition-colors"
+                :class="
+                  focusedReferencedPoolId === pool.id
+                    ? 'border-indigo-500 bg-indigo-100/80 text-indigo-900 dark:border-indigo-400 dark:bg-indigo-900/50 dark:text-indigo-100'
+                    : 'border-gray-200 bg-white text-gray-800 hover:border-indigo-300 dark:border-dark-600 dark:bg-dark-800 dark:text-gray-200 dark:hover:border-indigo-500/60'
+                "
+                @click="toggleFocusedReferencedPool(pool.id)"
+              >
+                <span
+                  class="h-1.5 w-1.5 shrink-0 rounded-full"
+                  :class="pool.status === 'active' ? 'bg-emerald-500' : 'bg-amber-500'"
+                />
+                <span class="font-semibold">{{ pool.name }}</span>
+                <span
+                  class="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 dark:bg-indigo-900/50 dark:text-indigo-300"
+                >
+                  {{ t('admin.accounts.poolBadge') }}
+                </span>
+                <span v-if="pool.status !== 'active'" class="text-[11px] text-amber-700 dark:text-amber-300">
+                  {{ t('admin.accounts.referencedPoolInactive') }}
+                </span>
+                <span v-else class="text-[11px] text-gray-500 dark:text-gray-400">
+                  {{ t('admin.accounts.referencedPoolAvailStat') }}
+                  <strong class="font-semibold text-emerald-600 dark:text-emerald-400">
+                    {{ pool.available_account_count ?? pool.active_account_count ?? 0 }}
+                  </strong>/{{ pool.account_count ?? 0 }}
+                </span>
+              </button>
+            </div>
+            <button
+              v-if="focusedReferencedPoolId !== null"
+              type="button"
+              data-testid="accounts-clear-pool-focus"
+              class="text-[11px] font-semibold text-indigo-600 hover:underline dark:text-indigo-400"
+              @click="clearFocusedReferencedPool"
+            >
+              {{ t('admin.accounts.referencedPoolsClearFilter') }}
+            </button>
+            <span v-else class="text-[11px] text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.referencedPoolsBarFilterHint') }}
+            </span>
+          </div>
+        </div>
         <AccountBulkActionsBar
           :selected-ids="selIds"
           :total-results="pagination.total"
@@ -317,7 +459,12 @@
             />
           </template>
           <template #cell-groups="{ row }">
-            <AccountGroupsCell :groups="accountGroupsForRow(row)" :max-display="4" />
+            <AccountGroupsCell
+              :groups="accountGroupsForRow(row)"
+              :supply-source="accountSupplySourceForRow(row)"
+              :referencing-groups-by-pool-id="referencingGroupsByPoolID"
+              :max-display="4"
+            />
           </template>
           <template #header-usage="{ column }">
             <div class="flex items-center">
@@ -470,11 +617,19 @@
               <p class="mx-auto mt-1.5 max-w-lg text-xs text-gray-500 dark:text-gray-400">
                 {{
                   t('admin.accounts.poolSuppliedEmptyDesc', {
-                    pools: selectedPoolSuppliedUserGroup.pool_ref_count ?? 0,
+                    pools: selectedPoolSuppliedUserGroup.pool_ref_count ?? selectedPoolSuppliedUserGroup.referenced_pool_ids?.length ?? 0,
                     total: selectedPoolSuppliedUserGroup.account_count ?? 0
                   })
                 }}
               </p>
+              <button
+                type="button"
+                data-testid="accounts-empty-show-effective"
+                class="btn btn-primary btn-sm mt-3"
+                @click="setGroupAccountScope('effective')"
+              >
+                {{ t('admin.accounts.poolSuppliedShowEffective') }}
+              </button>
             </div>
           </template>
         </DataTable>
@@ -551,7 +706,7 @@ import type { SelectOption } from '@/components/common/Select.vue'
 import AccountStatusIndicator from '@/components/account/AccountStatusIndicator.vue'
 import AccountUsageCell from '@/components/account/AccountUsageCell.vue'
 import AccountTodayStatsCell from '@/components/account/AccountTodayStatsCell.vue'
-import AccountGroupsCell from '@/components/account/AccountGroupsCell.vue'
+import AccountGroupsCell, { type AccountGroupSupplySource } from '@/components/account/AccountGroupsCell.vue'
 import AccountCapacityCell from '@/components/account/AccountCapacityCell.vue'
 import UpstreamBillingRateCell from '@/components/account/UpstreamBillingRateCell.vue'
 import AccountPriorityCell from '@/components/account/AccountPriorityCell.vue'
@@ -578,6 +733,40 @@ const accountRoute = inject(routeLocationKey, null)
 const proxies = ref<AccountProxy[]>([])
 const groups = ref<AdminGroup[]>([])
 const groupsByID = computed(() => new Map(groups.value.map(group => [group.id, group])))
+const groupAccountScope = ref<'effective' | 'direct'>('effective')
+const focusedReferencedPoolId = ref<number | null>(null)
+const fallbackPoolRefsByGroupID = ref<Record<number, AdminGroup[]>>({})
+const loadingFallbackPoolRefs = new Set<number>()
+
+const groupHasReferencedPools = (group: AdminGroup | undefined | null): group is AdminGroup => {
+  if (!group || (group.kind ?? 'user') !== 'user') return false
+  return (group.referenced_pool_ids?.length ?? 0) > 0 || (group.pool_ref_count ?? 0) > 0
+}
+
+const referencingGroupsByPoolID = computed<Map<number, AdminGroup[]>>(() => {
+  const map = new Map<number, AdminGroup[]>()
+  const addRef = (poolId: number, userGroup: AdminGroup) => {
+    const existing = map.get(poolId) ?? []
+    if (!existing.some(g => g.id === userGroup.id)) {
+      existing.push(userGroup)
+      map.set(poolId, existing)
+    }
+  }
+  for (const group of groups.value) {
+    if (group.kind === 'pool') {
+      for (const ugId of group.referencing_group_ids ?? []) {
+        const ug = groupsByID.value.get(ugId)
+        if (ug && (ug.kind ?? 'user') === 'user') addRef(group.id, ug)
+      }
+    } else {
+      for (const poolId of group.referenced_pool_ids ?? []) {
+        addRef(poolId, group)
+      }
+    }
+  }
+  return map
+})
+
 const accountGroupsForRow = (account: Pick<AccountListItem, 'group_ids'>): AdminGroup[] => {
   const groupIDs = account.group_ids ?? []
   if (groupIDs.length === 0) return []
@@ -599,6 +788,7 @@ type AccountBulkEditTarget =
         type?: string
         status?: string
         group?: string
+        effective_group?: string
         search?: string
         privacy_mode?: string
         sort_by?: string
@@ -1176,6 +1366,33 @@ const syncAccountListDerivedParams = () => {
   requestParams.include_scheduler_score = shouldIncludeSchedulerScore() ? '1' : '0'
 }
 
+const resolvePoolReferencingGroupFromRaw = (rawGroupValue: unknown): AdminGroup | null => {
+  const rawGroup = typeof rawGroupValue === 'string' ? rawGroupValue.trim() : ''
+  if (!rawGroup || rawGroup === 'ungrouped' || !/^\d+$/.test(rawGroup)) return null
+  const group = groupsByID.value.get(Number(rawGroup))
+  return groupHasReferencedPools(group) ? group : null
+}
+
+const buildAccountListRequestFilters = (rawParams: Record<string, any>) => {
+  const next = { ...rawParams }
+  const poolUserGroup = resolvePoolReferencingGroupFromRaw(next.group)
+  if (poolUserGroup && groupAccountScope.value === 'effective') {
+    if (focusedReferencedPoolId.value !== null) {
+      next.group = String(focusedReferencedPoolId.value)
+      delete next.effective_group
+      delete next.purpose
+    } else {
+      delete next.group
+      next.effective_group = String(poolUserGroup.id)
+      next.purpose = 'account_management'
+    }
+  } else {
+    delete next.effective_group
+    delete next.purpose
+  }
+  return next
+}
+
 const {
   items: accounts,
   loading,
@@ -1187,7 +1404,8 @@ const {
   handlePageChange: baseHandlePageChange,
   handlePageSizeChange: baseHandlePageSizeChange
 } = useTableLoader<AccountListItem, any>({
-  fetchFn: adminAPI.accounts.list,
+  fetchFn: (page, pageSize, requestFilters, options) =>
+    adminAPI.accounts.list(page, pageSize, buildAccountListRequestFilters(requestFilters ?? {}), options),
   initialParams: {
     ...loadInitialAccountFilterValues(),
     type: '',
@@ -1259,16 +1477,132 @@ const resetAutoRefreshCache = () => {
   upstreamBillingRateETag.value = null
 }
 
-const selectedPoolSuppliedUserGroup = computed<AdminGroup | null>(() => {
-  const rawGroup = String((params as any).group ?? '').trim()
-  if (!rawGroup || rawGroup === 'ungrouped' || !/^\d+$/.test(rawGroup)) return null
-  const group = groupsByID.value.get(Number(rawGroup))
-  if (!group || (group.kind ?? 'user') !== 'user') return null
-  if ((group.direct_account_count ?? 0) > 0) return null
-  if ((group.pool_ref_count ?? 0) > 0 || (group.account_count ?? 0) > 0) {
-    return group
+const selectedPoolReferencingUserGroup = computed<AdminGroup | null>(() =>
+  resolvePoolReferencingGroupFromRaw((params as any).group)
+)
+
+const ensureFallbackPoolRefsLoaded = async (group: AdminGroup) => {
+  if ((group.referenced_pool_ids?.length ?? 0) > 0 || (group.pool_ref_count ?? 0) <= 0) return
+  if (fallbackPoolRefsByGroupID.value[group.id] || loadingFallbackPoolRefs.has(group.id)) return
+  if (typeof adminAPI.groups?.getPoolRefs !== 'function') return
+  loadingFallbackPoolRefs.add(group.id)
+  try {
+    const resp = await adminAPI.groups.getPoolRefs(group.id)
+    const resolved = (resp?.refs ?? []).map((item) => {
+      const existing = groupsByID.value.get(item.pool_group_id)
+      if (existing) return existing
+      return {
+        id: item.pool_group_id,
+        name: item.name,
+        description: item.description ?? null,
+        platform: item.platform,
+        kind: 'pool' as const,
+        status: item.status,
+        direct_account_count: item.summary.direct_account_count,
+        account_count: item.summary.account_count,
+        available_account_count: item.summary.available_account_count,
+        active_account_count: item.summary.active_account_count,
+        rate_limited_account_count: item.summary.rate_limited_account_count,
+        auth_failed_401_count: item.summary.auth_failed_401_count,
+        other_unavailable_account_count: item.summary.other_unavailable_account_count,
+        pool_ref_count: 0,
+        sort_order: item.sort_order
+      } as AdminGroup
+    })
+    fallbackPoolRefsByGroupID.value = {
+      ...fallbackPoolRefsByGroupID.value,
+      [group.id]: resolved
+    }
+  } catch (error) {
+    console.error('Failed to load referenced pools for account filter bar:', error)
+  } finally {
+    loadingFallbackPoolRefs.delete(group.id)
   }
-  return null
+}
+
+watch(
+  () => String((params as any).group ?? '').trim(),
+  () => {
+    focusedReferencedPoolId.value = null
+    groupAccountScope.value = 'effective'
+  }
+)
+
+watch(
+  selectedPoolReferencingUserGroup,
+  (group) => {
+    if (group) void ensureFallbackPoolRefsLoaded(group)
+  },
+  { immediate: true }
+)
+
+const referencedPoolsForSelectedGroup = computed<AdminGroup[]>(() => {
+  const group = selectedPoolReferencingUserGroup.value
+  if (!group) return []
+  const ids = group.referenced_pool_ids ?? []
+  if (ids.length > 0) {
+    return ids
+      .map(id => groupsByID.value.get(id))
+      .filter((pool): pool is AdminGroup => Boolean(pool))
+  }
+  return fallbackPoolRefsByGroupID.value[group.id] ?? []
+})
+
+const isEffectiveGroupQueryActive = computed(() =>
+  Boolean(selectedPoolReferencingUserGroup.value && groupAccountScope.value === 'effective' && focusedReferencedPoolId.value === null)
+)
+
+const setGroupAccountScope = (scope: 'effective' | 'direct') => {
+  if (groupAccountScope.value === scope && (scope === 'direct' || focusedReferencedPoolId.value === null)) return
+  groupAccountScope.value = scope
+  if (scope === 'direct') focusedReferencedPoolId.value = null
+  clearSelection()
+  pagination.page = 1
+  reload()
+}
+
+const toggleFocusedReferencedPool = (poolId: number) => {
+  focusedReferencedPoolId.value = focusedReferencedPoolId.value === poolId ? null : poolId
+  groupAccountScope.value = 'effective'
+  clearSelection()
+  pagination.page = 1
+  reload()
+}
+
+const clearFocusedReferencedPool = () => {
+  if (focusedReferencedPoolId.value === null) return
+  focusedReferencedPoolId.value = null
+  clearSelection()
+  pagination.page = 1
+  reload()
+}
+
+const accountSupplySourceForRow = (account: Pick<AccountListItem, 'group_ids'>): AccountGroupSupplySource | null => {
+  const selectedGroup = selectedPoolReferencingUserGroup.value
+  if (!selectedGroup || groupAccountScope.value !== 'effective') return null
+  const rowGroupIDs = account.group_ids ?? []
+  if (rowGroupIDs.includes(selectedGroup.id)) {
+    return { kind: 'direct', label: t('admin.accounts.supplySourceDirect') }
+  }
+  const matchedPools = referencedPoolsForSelectedGroup.value.filter(pool => rowGroupIDs.includes(pool.id))
+  if (matchedPools.length === 0) return null
+  if (matchedPools.length === 1) {
+    return { kind: 'pool', label: t('admin.accounts.supplySourceFromPool', { name: matchedPools[0].name }) }
+  }
+  return {
+    kind: 'pool',
+    label: t('admin.accounts.supplySourceFromPoolsCount', {
+      name: matchedPools[0].name,
+      more: matchedPools.length - 1
+    })
+  }
+}
+
+const selectedPoolSuppliedUserGroup = computed<AdminGroup | null>(() => {
+  const group = selectedPoolReferencingUserGroup.value
+  if (!group || groupAccountScope.value !== 'direct') return null
+  if ((group.direct_account_count ?? 0) > 0) return null
+  return group
 })
 
 type AccountLoadOptions = {
@@ -1366,6 +1700,7 @@ const applyUpstreamBillingRateSnapshots = async (
 }
 
 const refreshUpstreamBillingRates = async (force = false) => {
+  if (isEffectiveGroupQueryActive.value) return
   if (upstreamBillingRateRefreshing.value || loading.value || accounts.value.length === 0) return
   if (!force && (
     probingUpstreamBilling.size > 0 ||
@@ -1578,16 +1913,17 @@ const refreshAccountsIncrementally = async () => {
     const result = await adminAPI.accounts.listWithEtag(
       pagination.page,
       pagination.page_size,
-      toRaw(params) as {
+      buildAccountListRequestFilters(toRaw(params) as Record<string, any>) as {
         platform?: string
         type?: string
         status?: string
         privacy_mode?: string
         group?: string
+        effective_group?: string
+        purpose?: string
         search?: string
         sort_by?: string
         sort_order?: AccountSortOrder
-
       },
       { etag: autoRefreshETag.value }
     )
@@ -2179,13 +2515,16 @@ const handleBulkToggleSchedulable = async (schedulable: boolean) => {
   }
 }
 const buildBulkEditFilterSnapshot = () => {
-  const rawParams = toRaw(params) as Record<string, unknown>
+  const rawParams = buildAccountListRequestFilters(toRaw(params) as Record<string, any>)
   const sortOrder: AccountSortOrder = rawParams.sort_order === 'desc' ? 'desc' : 'asc'
   return {
     platform: typeof rawParams.platform === 'string' ? rawParams.platform : '',
     type: typeof rawParams.type === 'string' ? rawParams.type : '',
     status: typeof rawParams.status === 'string' ? rawParams.status : '',
-    group: typeof rawParams.group === 'string' ? rawParams.group : '',
+    ...(typeof rawParams.group === 'string' && rawParams.group ? { group: rawParams.group } : { group: '' }),
+    ...(typeof rawParams.effective_group === 'string' && rawParams.effective_group
+      ? { effective_group: rawParams.effective_group, purpose: 'account_management' }
+      : {}),
     search: typeof rawParams.search === 'string' ? rawParams.search : '',
     privacy_mode: typeof rawParams.privacy_mode === 'string' ? rawParams.privacy_mode : '',
     sort_by: typeof rawParams.sort_by === 'string' ? rawParams.sort_by : '',
@@ -2295,6 +2634,16 @@ const accountMatchesCurrentFilters = (account: Account) => {
     const groupIds = account.group_ids ?? account.groups?.map((group) => group.id) ?? []
     if (filters.group === ACCOUNT_UNGROUPED_GROUP_QUERY_VALUE) {
       if (groupIds.length > 0) return false
+    } else if (selectedPoolReferencingUserGroup.value && groupAccountScope.value === 'effective') {
+      if (focusedReferencedPoolId.value !== null) {
+        if (!groupIds.includes(focusedReferencedPoolId.value)) return false
+      } else {
+        const matchesDirect = groupIds.includes(selectedPoolReferencingUserGroup.value.id)
+        const matchesActivePool = referencedPoolsForSelectedGroup.value.some(
+          pool => pool.status === 'active' && groupIds.includes(pool.id)
+        )
+        if (!matchesDirect && !matchesActivePool) return false
+      }
     } else if (!groupIds.includes(Number(filters.group))) {
       return false
     }
@@ -2704,6 +3053,11 @@ onMounted(async () => {
   ])
   if (groupsResult.status === 'fulfilled') {
     groups.value = groupsResult.value
+    if (selectedPoolReferencingUserGroup.value && groupAccountScope.value === 'effective') {
+      reload().catch((error) => {
+        console.error('Failed to reload effective pool accounts after groups loaded:', error)
+      })
+    }
   } else {
     console.error('Failed to load groups:', groupsResult.reason)
   }

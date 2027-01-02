@@ -154,6 +154,8 @@ type simpleModeGroupResponse struct {
 	AuthFailed401Count           *int64    `json:"auth_failed_401_count,omitempty"`
 	OtherUnavailableAccountCount *int64    `json:"other_unavailable_account_count,omitempty"`
 	PoolRefCount                 *int64    `json:"pool_ref_count,omitempty"`
+	ReferencedPoolIDs            []int64   `json:"referenced_pool_ids,omitempty"`
+	ReferencingGroupIDs          []int64   `json:"referencing_group_ids,omitempty"`
 	SortOrder                    int       `json:"sort_order"`
 	CreatedAt                    time.Time `json:"created_at"`
 	UpdatedAt                    time.Time `json:"updated_at"`
@@ -179,6 +181,8 @@ func groupForSimpleModeWithConfig(group *service.Group, cfg *config.Config) *sim
 		resp.AuthFailed401Count = &summary.AuthFailed401Count
 		resp.OtherUnavailableAccountCount = &summary.OtherUnavailableAccountCount
 		resp.PoolRefCount = &summary.PoolRefCount
+		resp.ReferencedPoolIDs = append([]int64(nil), group.ReferencedPoolIDs...)
+		resp.ReferencingGroupIDs = append([]int64(nil), group.ReferencingGroupIDs...)
 	}
 	return resp
 }

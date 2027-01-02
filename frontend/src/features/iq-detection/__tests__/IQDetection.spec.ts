@@ -1623,6 +1623,45 @@ describe('IQDetectionSettingsPanel', () => {
       group_ids: [10, 30], quarantine_group_id: null, recovery_group_id: null
     }))
   })
+
+  it('supports enrolling account pool groups while locking user visibility to admin-only', async () => {
+    apiMocks.fetchAllIQDetectionGroups.mockResolvedValue([
+      { id: 10, name: 'VIP User Group', kind: 'user', platform: 'openai', status: 'active', account_count: 5 },
+      { id: 21, name: 'Plus Shared Pool', kind: 'pool', platform: 'openai', status: 'active', account_count: 20 },
+      { id: 30, name: 'Quarantine Target', kind: 'user', platform: 'openai', status: 'active', account_count: 2 }
+    ])
+    const wrapper = mountMatrix({
+      user_visible: true,
+      group_ids: [10],
+      quarantine_group_id: 30
+    })
+    await flushPromises()
+
+    const poolRow = wrapper.get('[data-testid="iq-matrix-row-21"]')
+    expect(poolRow.find('[data-testid="iq-matrix-pool-badge"]').exists()).toBe(true)
+    expect(poolRow.get('[data-testid="iq-matrix-pool-locked-visible"]').text()).toContain('仅后台')
+
+    // Enable dubias_fingerprint on pool #21 and verify group settings drawer disables user visibility toggle
+    await cellOf(wrapper, 21, 'dubias_fingerprint').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="iq-editor-enabled"]').trigger('click')
+    await wrapper.get('[data-testid="iq-drawer-tab-group"]').trigger('click')
+    const visToggle = wrapper.get('[data-testid="iq-drawer-visible"]')
+    expect(visToggle.attributes('disabled') !== undefined || visToggle.attributes('aria-disabled') === 'true' || visToggle.classes().includes('cursor-not-allowed') || (visToggle.element as HTMLButtonElement).disabled).toBe(true)
+    expect(wrapper.get('[data-testid="iq-drawer-group-settings"]').text()).toContain('仅管理员后台可见')
+
+    await wrapper.get('[data-testid="iq-drawer-apply"]').trigger('click')
+    await wrapper.get('[data-testid="iq-save-config-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(apiMocks.updateIQDetectionConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        group_ids: [10, 21],
+        group_user_visible: expect.objectContaining({ '21': false })
+      })
+    )
+    wrapper.unmount()
+  })
 })
 
 describe('Pelican SVG benchmark sandbox, gallery, and manual override', () => {

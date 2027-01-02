@@ -298,7 +298,8 @@ export function useIQSettingsDraft() {
 
   function groupOption(group: AdminGroup): SelectOption {
     const status = group.status === 'active' ? '' : ' · ' + t('iqDetection.groupStatus.inactive')
-    return { value: group.id, label: `${platformLabel(group.platform)} · ${group.name} #${group.id}${status}` }
+    const poolTag = group.kind === 'pool' ? ` [${t('admin.groups.kindBadge.pool')}]` : ''
+    return { value: group.id, label: `${platformLabel(group.platform)} · ${group.name}${poolTag} #${group.id}${status}` }
   }
 
   function groupSelectLabel(label: string, group?: AdminGroup): string {
@@ -425,10 +426,16 @@ export function useIQSettingsDraft() {
     const groupIds = cfg.group_ids.filter((id) => enrolled[String(id)])
     const legacy = legacyFieldsFromSettings(enrolled, defaultModelFor)
     const base: IQDetectionConfig = { ...rest, group_ids: groupIds }
+    const fp = fingerprintSettings(base)
+    for (const id of groupIds) {
+      if (groupById.value.get(id)?.kind === 'pool') {
+        fp.group_user_visible[String(id)] = false
+      }
+    }
     const benchmarkTypes = legacy.benchmark_types.length ? legacy.benchmark_types : resolveConfigBenchmarkTypes(cfg)
     return {
       ...base,
-      ...fingerprintSettings(base),
+      ...fp,
       group_benchmark_settings: enrolled,
       group_benchmarks: legacy.group_benchmarks,
       group_models: legacy.group_models,

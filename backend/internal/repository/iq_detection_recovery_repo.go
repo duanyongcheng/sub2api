@@ -136,7 +136,7 @@ func (p *iqPendingRecovery) targets(ctx context.Context, tx *sql.Tx, fallback *i
 	err = tx.QueryRowContext(ctx, `
 		SELECT id, name, require_oauth_only FROM groups
 		WHERE id = $1 AND deleted_at IS NULL AND platform = $2 AND status = 'active'
-		  AND COALESCE(NULLIF(kind, ''), 'user') = 'user'
+		  AND COALESCE(NULLIF(kind, ''), 'user') IN ('user', 'pool')
 		FOR SHARE`,
 		*fallback, p.platform).Scan(&target.ID, &target.Name, &target.RequireOAuthOnly)
 	if errors.Is(err, sql.ErrNoRows) {

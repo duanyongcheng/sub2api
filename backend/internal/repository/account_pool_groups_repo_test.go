@@ -340,4 +340,100 @@ func TestIQDetectionRepository_QuarantineSharedPoolEnforcesFloorAcrossAllReferen
 		require.False(t, strings.Contains("11", "21"))
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
+
+	t.Run("enforces pool own capacity floor when probing pool group directly", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+
+		repo := NewIQDetectionRepository(db)
+		mock.ExpectBegin()
+		mock.ExpectQuery("FROM iq_detection_config c JOIN groups g").
+			WithArgs(1, "openai", int64(21)).
+			WillReturnRows(sqlmock.NewRows([]string{
+				"id", "name", "require_oauth_only", "quarantine_min_available",
+				"quarantine_duration_minutes", "quarantine_keep_schedulable", "recheck_passes",
+			}).AddRow(int64(99), "Quarantine Pool", false, 2, 60, false, 0))
+
+		mock.ExpectQuery("FROM accounts WHERE id = \\$1 AND deleted_at IS NULL FOR UPDATE").
+			WithArgs(int64(501)).
+			WillReturnRows(sqlmock.NewRows([]string{
+				"id", "name", "platform", "type", "status", "schedulable",
+				"schedulable_disabled_at", "expires_at", "auto_pause_on_expired", "extra", "models",
+			}).AddRow(int64(501), "shared-plus-501", "openai", "oauth", "active", true, nil, nil, false, []byte(`{}`), nil))
+
+		mock.ExpectQuery("FROM account_groups ag JOIN groups g ON g.id = ag.group_id").
+			WithArgs(int64(501)).
+			WillReturnRows(sqlmock.NewRows([]string{
+				"id", "name", "platform", "kind", "status", "require_oauth_only", "require_privacy_set", "priority", "created_at",
+			}).AddRow(int64(21), "Plus Pool", "openai", "pool", "active", false, false, int64(37), time.Now()))
+
+		mock.ExpectQuery("SELECT EXISTS").
+			WithArgs(int64(21), "oauth", pq.Array([]int64{21})).
+			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+
+		// No active user groups reference pool 21 yet, so only pool 21's own floor is checked!
+		mock.ExpectQuery("SELECT g.id, g.name, g.platform, g.status, g.require_oauth_only, g.require_privacy_set FROM groups g").
+			WithArgs(pq.Array([]int64{21}), "oauth").
+			WillReturnRows(sqlmock.NewRows([]string{
+				"id", "name", "platform", "status", "require_oauth_only", "require_privacy_set",
+			}))
+
+		availCols := []string{
+			"platform", "type", "extra", "expires_at", "auto_pause_on_expired", "threshold_fields",
+			"overload_until", "rate_limit_reset_at", "temp_unschedulable_until", "parent_account_id",
+			"p_platform", "p_type", "p_status", "p_expires_at", "p_auto_pause", "p_temp_unsched",
+		}
+		mock.ExpectQuery("FROM accounts a LEFT JOIN accounts p").
+			WithArgs(int64(21), "openai").
+			WillReturnRows(sqlmock.NewRows(availCols).
+				AddRow("openai", "oauth", []byte(`{}`), nil, false, []byte(`{}`), nil, nil, nil, nil, "", "", "", nil, false, nil).
+				AddRow("openai", "oauth", []byte(`{}`), nil, false, []byte(`{}`), nil, nil, nil, nil, "", "", "", nil, false, nil))
+
+		mock.ExpectQuery("INSERT INTO iq_detection_quarantine_logs").
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(7003)))
+		mock.ExpectCommit()
+
+		logID, moved, err := repo.QuarantineIQAccount(ctx, service.IQDetectionQuarantineInput{
+			AccountID:     501,
+			GroupID:       21,
+			Platform:      "openai",
+			ConfigVersion: 1,
+			BenchmarkType: service.IQBenchmarkDubiasFingerprint,
+			TriggerReason: "fingerprint_mismatch",
+			ReasonDetail:  "mismatch",
+		})
+		require.NoError(t, err)
+		require.Equal(t, int64(7003), logID)
+		require.False(t, moved, "pool's own floor must prevent draining unreferenced pool")
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+}
+
+func TestGroupRepository_PopulateGroupPoolRefRelations(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	repo := &groupRepository{sql: db}
+	groups := []service.Group{
+		{ID: 11, Name: "VIP", Kind: service.GroupKindUser},
+		{ID: 12, Name: "Promo", Kind: service.GroupKindUser},
+		{ID: 21, Name: "Plus Pool", Kind: service.GroupKindPool},
+		{ID: 22, Name: "Team Pool", Kind: service.GroupKindPool},
+	}
+
+	mock.ExpectQuery("SELECT gpr.group_id, gpr.pool_group_id FROM group_pool_refs gpr").
+		WithArgs(pq.Array([]int64{11, 12, 21, 22})).
+		WillReturnRows(sqlmock.NewRows([]string{"group_id", "pool_group_id"}).
+			AddRow(int64(11), int64(21)).
+			AddRow(int64(11), int64(22)).
+			AddRow(int64(12), int64(21)))
+
+	repo.populateGroupPoolRefRelations(context.Background(), groups)
+	require.Equal(t, []int64{21, 22}, groups[0].ReferencedPoolIDs)
+	require.Equal(t, []int64{21}, groups[1].ReferencedPoolIDs)
+	require.Equal(t, []int64{11, 12}, groups[2].ReferencingGroupIDs)
+	require.Equal(t, []int64{11}, groups[3].ReferencingGroupIDs)
+	require.NoError(t, mock.ExpectationsWereMet())
 }

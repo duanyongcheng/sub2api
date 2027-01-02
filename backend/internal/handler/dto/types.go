@@ -211,6 +211,8 @@ type AdminGroup struct {
 	AuthFailed401Count           int64          `json:"auth_failed_401_count"`
 	OtherUnavailableAccountCount int64          `json:"other_unavailable_account_count"`
 	PoolRefCount                 int64          `json:"pool_ref_count"`
+	ReferencedPoolIDs            []int64        `json:"referenced_pool_ids,omitempty"`
+	ReferencingGroupIDs          []int64        `json:"referencing_group_ids,omitempty"`
 
 	// 分组排序
 	SortOrder int `json:"sort_order"`

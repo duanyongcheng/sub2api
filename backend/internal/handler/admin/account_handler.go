@@ -183,12 +183,13 @@ type BulkUpdateAccountsRequest struct {
 }
 
 type BulkUpdateAccountFilters struct {
-	Platform    string `json:"platform"`
-	Type        string `json:"type"`
-	Status      string `json:"status"`
-	Group       string `json:"group"`
-	Search      string `json:"search"`
-	PrivacyMode string `json:"privacy_mode"`
+	Platform       string `json:"platform"`
+	Type           string `json:"type"`
+	Status         string `json:"status"`
+	Group          string `json:"group"`
+	EffectiveGroup string `json:"effective_group,omitempty"`
+	Search         string `json:"search"`
+	PrivacyMode    string `json:"privacy_mode"`
 }
 
 type BulkBindAccountsRequest struct {
@@ -2562,12 +2563,13 @@ func toServiceBulkUpdateAccountFilters(filters *BulkUpdateAccountFilters) *servi
 		return nil
 	}
 	return &service.BulkUpdateAccountFilters{
-		Platform:    filters.Platform,
-		Type:        filters.Type,
-		Status:      filters.Status,
-		Group:       filters.Group,
-		Search:      filters.Search,
-		PrivacyMode: filters.PrivacyMode,
+		Platform:       filters.Platform,
+		Type:           filters.Type,
+		Status:         filters.Status,
+		Group:          filters.Group,
+		EffectiveGroup: filters.EffectiveGroup,
+		Search:         filters.Search,
+		PrivacyMode:    filters.PrivacyMode,
 	}
 }
 

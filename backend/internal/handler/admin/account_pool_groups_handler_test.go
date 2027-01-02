@@ -102,7 +102,7 @@ func (s *poolAwareStubAdminService) ListEffectiveAccounts(_ context.Context, _, 
 	if s.effectiveErr != nil {
 		return nil, 0, s.effectiveErr
 	}
-	if purpose != "codex_manifest" {
+	if purpose != "codex_manifest" && purpose != "account_management" {
 		return nil, 0, service.ErrPoolGroupNotBindable
 	}
 	return s.effectiveAccounts, int64(len(s.effectiveAccounts)), nil
@@ -253,11 +253,16 @@ func TestAccountHandler_EffectiveGroupAndBulkBind(t *testing.T) {
 	r.ServeHTTP(recMissingPurpose, httptest.NewRequest(http.MethodGet, "/api/v1/admin/accounts?effective_group=11", nil))
 	require.Equal(t, http.StatusBadRequest, recMissingPurpose.Code)
 
-	// 2. effective_group=11&purpose=codex_manifest returns pool-supplied account 501!
+	// 2. effective_group=11&purpose=codex_manifest (and purpose=account_management) returns pool-supplied account 501!
 	recEffective := httptest.NewRecorder()
 	r.ServeHTTP(recEffective, httptest.NewRequest(http.MethodGet, "/api/v1/admin/accounts?effective_group=11&purpose=codex_manifest", nil))
 	require.Equal(t, http.StatusOK, recEffective.Code)
 	require.Contains(t, recEffective.Body.String(), `"pool-oauth-501"`)
+
+	recAccountMgmt := httptest.NewRecorder()
+	r.ServeHTTP(recAccountMgmt, httptest.NewRequest(http.MethodGet, "/api/v1/admin/accounts?effective_group=11&purpose=account_management", nil))
+	require.Equal(t, http.StatusOK, recAccountMgmt.Code)
+	require.Contains(t, recAccountMgmt.Body.String(), `"pool-oauth-501"`)
 
 	// 3. POST /api/v1/admin/accounts/bulk-bind with append mode
 	bindBody := `{"account_ids":[501,502],"group_ids":[21],"mode":"append"}`

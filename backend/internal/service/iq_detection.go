@@ -169,6 +169,7 @@ type IQDetectionRun struct {
 type IQDetectionGroupStatus struct {
 	GroupID                 int64                      `json:"group_id"`
 	GroupName               string                     `json:"group_name"`
+	GroupKind               string                     `json:"group_kind,omitempty"`
 	Platform                string                     `json:"platform"`
 	ConfiguredModel         string                     `json:"configured_model,omitempty"`
 	ConfiguredBenchmarks    []string                   `json:"configured_benchmarks,omitempty"`
@@ -677,11 +678,14 @@ func (s *IQDetectionService) UpdateConfig(
 			if getErr != nil || group == nil {
 				return nil, fmt.Errorf("%w: group %d does not exist", ErrIQDetectionInvalidConfig, gid)
 			}
-			if group.IsPool() {
-				return nil, ErrPoolGroupNotBindable
-			}
 			if !IsIQDetectionSupportedPlatform(group.Platform) {
 				return nil, fmt.Errorf("%w: group %q (%d) platform is %s, composite and typesafe groups are not supported", ErrIQDetectionInvalidConfig, group.Name, gid, group.Platform)
+			}
+			if group.IsPool() {
+				if normalized.GroupUserVisible == nil {
+					normalized.GroupUserVisible = make(map[int64]bool)
+				}
+				normalized.GroupUserVisible[gid] = false
 			}
 			prunedModels[gid] = ResolveIQDetectionGroupModel(&normalized, gid, group.Platform, "")
 			prunedBenchmarks[gid] = ResolveIQDetectionGroupBenchmarks(&normalized, gid)
@@ -832,6 +836,7 @@ func (s *IQDetectionService) GetOverview(ctx context.Context) (*IQDetectionOverv
 		if s.groupRepo != nil {
 			if g, getErr := s.groupRepo.GetByIDLite(ctx, gid); getErr == nil && g != nil {
 				item.GroupName = g.Name
+				item.GroupKind = g.EffectiveKind()
 				item.Platform = g.Platform
 				item.GroupStatus = g.Status
 				item.ConfiguredModel = ResolveIQDetectionGroupModel(cfg, gid, g.Platform, "")
@@ -1767,9 +1772,6 @@ func (s *IQDetectionService) ListGroupAvailableModels(ctx context.Context, group
 	if group == nil {
 		return "", []string{}, fmt.Errorf("%w: group %d does not exist", ErrIQDetectionInvalidConfig, groupID)
 	}
-	if group.IsPool() {
-		return "", []string{}, ErrPoolGroupNotBindable
-	}
 
 	cfg, err := s.GetConfig(ctx)
 	if err != nil {
@@ -1920,9 +1922,6 @@ func (s *IQDetectionService) ListEligibleGroupAccounts(ctx context.Context, grou
 	if group == nil {
 		return nil, fmt.Errorf("%w: group %d does not exist", ErrIQDetectionInvalidConfig, groupID)
 	}
-	if group.IsPool() {
-		return nil, ErrPoolGroupNotBindable
-	}
 	if !group.IsActive() || !IsIQDetectionSupportedPlatform(group.Platform) {
 		return []Account{}, nil
 	}
@@ -1933,19 +1932,22 @@ func (s *IQDetectionService) ListEligibleGroupAccounts(ctx context.Context, grou
 	return s.listEligibleGroupAccounts(ctx, group, ResolveIQDetectionGroupModel(cfg, groupID, group.Platform, ""))
 }
 
-func (s *IQDetectionService) accountBelongsToEffectiveIQGroup(ctx context.Context, account *Account, userGroupID int64) bool {
-	if account == nil || userGroupID <= 0 {
+func (s *IQDetectionService) accountBelongsToEffectiveIQGroup(ctx context.Context, account *Account, groupID int64) bool {
+	if account == nil || groupID <= 0 {
 		return false
+	}
+	if containsInt64(account.GroupIDs, groupID) {
+		return true
 	}
 	if s != nil && s.groupRepo != nil {
 		if poolRepo, ok := s.groupRepo.(GroupPoolRefRepository); ok {
-			belongs, err := poolRepo.AccountBelongsToEffectiveGroup(ctx, account.ID, userGroupID)
+			belongs, err := poolRepo.AccountBelongsToEffectiveGroup(ctx, account.ID, groupID)
 			if err == nil {
 				return belongs
 			}
 		}
 	}
-	return containsInt64(account.GroupIDs, userGroupID)
+	return false
 }
 
 func (s *IQDetectionService) tryAcquireInFlight(key iqInFlightKey) bool {
